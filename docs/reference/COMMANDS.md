@@ -35,3 +35,4 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
   scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
 - Faults, one at a time: `uv run scripts/ops/netns_chaos.py --scenario 1..7|all` (stop budget, full disk, a tenant on the card, flapping link, coordinator
   killed and reclaimed, a file damaged at rest, clock skew). It runs `DSCP_WORKER`, or the checkout's debug build.
+- A slow uplink, binary against binary: `uv run scripts/ops/netns_uplink.py --binary master=PATH --binary branch=PATH [--steps 100] [--repeat 2]` runs the pilot's job with node-a behind 5 Mbit/s and 130 ms (Tailscale's relay) and prints node-a's barrier wait beyond the floor per run. GPU: a night window only.
