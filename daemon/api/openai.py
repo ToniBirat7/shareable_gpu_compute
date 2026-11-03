@@ -84,7 +84,9 @@ class ChatBody(BaseModel):
     stream: bool = False
     stream_options: StreamOptions | None = None
     stop: str | list[str] | None = None
-    seed: int | None = None
+    # What `torch.Generator.manual_seed` takes, and what passes through the
+    # supervisor's JSON as an integer: one outside it ended the served model.
+    seed: int | None = Field(None, ge=-(2**63), le=2**63 - 1)
     n: int = 1
     tools: list[Any] | None = None
     logprobs: bool | None = None

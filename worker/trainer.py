@@ -3267,6 +3267,13 @@ def serve(
             emit(event="answered", job_id=args.job_id, request=rid, status=502,
                  error=str(exc)[:300])
             return
+        except (ValueError, OverflowError, RuntimeError) as exc:
+            # Anything else in this one request the first stage cannot take
+            # (a seed torch refuses) is that request's answer, not the end of
+            # the model everyone is using (I1).
+            emit(event="answered", job_id=args.job_id, request=rid, status=400,
+                 error=str(exc)[:300])
+            return
         if down is not None:
             down.send_json(opening)
         talks[b] = Talk(
