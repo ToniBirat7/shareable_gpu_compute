@@ -270,25 +270,57 @@ class TextStream:
     up to the last whole one. And an answer that might be starting a stop
     sequence is not shown until it is known not to be: a client must never see
     the stop string, or the first half of it.
+
+    **Incremental.** Each token decodes the few ids since the last whole
+    character, beside the few before them for context (a tokenizer drops a
+    word's leading space when it decodes the word alone), and stop strings are
+    searched for only where a new one could have begun. Decoding the whole
+    answer again for every token, and searching all of it, cost the square of
+    its length on every row of the batch (I12).
     """
 
     def __init__(self, tok: Any, stop: list[str] | None = None) -> None:
         self.tok = tok
         self.stop = [s for s in (stop or []) if s]
         self.ids: list[int] = []
+        # The ids decoded into `text`: `[prefix, read)` is the context for the next.
+        self.prefix = 0
+        self.read = 0
+        self.text = ""
+        # How far `text` has been searched for a stop string, and where one began.
+        self.searched = 0
+        self.cut: int | None = None
         self.sent = 0
         self.stopped = False
 
+    def _decode(self, ids: list[int]) -> str:
+        text: str = self.tok.decode(ids, skip_special_tokens=True)
+        return text
+
+    def _grow(self, final: bool) -> None:
+        if self.read >= len(self.ids):
+            return
+        before = self._decode(self.ids[self.prefix:self.read])
+        after = self._decode(self.ids[self.prefix:])
+        if len(after) > len(before) and (final or not after.endswith("\ufffd")):
+            self.text += after[len(before):]
+            self.prefix, self.read = self.read, len(self.ids)
+
     def _visible(self, final: bool) -> str:
-        text: str = self.tok.decode(self.ids, skip_special_tokens=True)
-        cuts = [i for i in (text.find(s) for s in self.stop) if i >= 0]
+        if self.cut is not None:
+            return self.text[:self.cut]
+        self._grow(final)
+        text = self.text
+        longest = max((len(s) for s in self.stop), default=0)
+        start = max(0, self.searched - longest + 1)
+        self.searched = len(text)
+        cuts = [i for i in (text.find(s, start) for s in self.stop) if i >= 0]
         if cuts:
             self.stopped = True
-            return text[:min(cuts)]
+            self.cut = min(cuts)
+            return text[:self.cut]
         if final:
             return text
-        if text.endswith("\ufffd"):
-            text = text.rstrip("\ufffd")
         hold = max(
             (n for s in self.stop for n in range(1, len(s)) if text.endswith(s[:n])),
             default=0,
