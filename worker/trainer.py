@@ -1711,6 +1711,18 @@ def loss_fn(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     )
 
 
+def update_is_finite(grad_norm: float, loss: float | None) -> bool:
+    """Whether a stage may apply this update.
+
+    Every stage asks, not only the last: a NaN loss sends NaN gradients back
+    through every boundary (D32 passes non-finite tensors unchanged), and a
+    stage that only the last one protected stepped on them, so its weights
+    became NaN and every later step was NaN too. The gradient norm is what
+    an earlier stage can see; the loss is the last stage's own reading.
+    """
+    return math.isfinite(grad_norm) and (loss is None or math.isfinite(loss))
+
+
 def chunked_loss(
     model: Any, hidden: torch.Tensor, labels: torch.Tensor, chunk: int
 ) -> torch.Tensor:
@@ -2887,10 +2899,12 @@ def train(args, device: torch.device) -> int:
             # all-reduce to compute one would be a boundary exchange per step for a
             # scalar. Per-stage clipping is what a pipeline can actually do, and it
             # is what stops one bad batch from moving the adapter a long way.
+            # Measured even with clipping off (an infinite bound scales by 1),
+            # because the norm is how a stage that is not the last one learns
+            # its gradient is not finite.
             with acct.spend("compute", settle=True):
-                grad_norm = float(
-                    torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
-                ) if args.max_grad_norm > 0 else 0.0
+                grad_norm = float(torch.nn.utils.clip_grad_norm_(
+                    trainable, args.max_grad_norm if args.max_grad_norm > 0 else math.inf))
 
             # A spike is the orchestrator's decision - it owns the checkpoints and
             # the data schedule - but a *non-finite* one is not a decision at all.
@@ -2899,9 +2913,9 @@ def train(args, device: torch.device) -> int:
             # checkpoint. So the update is skipped locally and reported; whether to
             # rewind is still decided upstream.
             mean = update_loss / args.microbatches
-            if last and detector is not None and not math.isfinite(mean):
+            if not update_is_finite(grad_norm, mean if last and detector is not None else None):
                 opt.zero_grad(set_to_none=True)
-                note(f"step {absolute}: loss is {mean}; not stepping")
+                note(f"step {absolute}: loss {mean}, gradient norm {grad_norm}; not stepping")
             else:
                 with acct.spend("compute", settle=True):
                     opt.step()

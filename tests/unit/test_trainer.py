@@ -16,6 +16,7 @@ checkpoint, which is an integration concern and a several-gigabyte image.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1506,6 +1507,16 @@ def test_the_chunked_loss_produces_the_same_gradients(model):
         trainer.chunked_loss(model, hidden, labels, chunk).backward()
         grads.append(hidden.grad.clone())
     torch.testing.assert_close(grads[0], grads[1], rtol=1e-4, atol=1e-6)
+
+
+def test_every_stage_refuses_a_non_finite_update():
+    """Only the last stage used to skip a step with a NaN loss; the stages
+    before it received the NaN gradient and applied it (T1)."""
+    assert trainer.update_is_finite(0.7, 2.3)
+    assert trainer.update_is_finite(0.7, None)           # not the last stage
+    assert not trainer.update_is_finite(math.nan, None)  # an earlier stage, NaN arrived
+    assert not trainer.update_is_finite(math.inf, None)
+    assert not trainer.update_is_finite(0.7, math.nan)   # the last stage's own loss
 
 
 def test_a_fully_masked_batch_is_nan_either_way(model):
