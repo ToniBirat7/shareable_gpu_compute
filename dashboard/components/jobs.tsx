@@ -6,7 +6,7 @@ import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import {
-  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor,
+  OWNER_ONLY, V1, authHeaders, compact, download, fetcher, jobTone, nodeColor, stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -343,10 +343,26 @@ function OuterSync({ job }: { job: Job }) {
   );
 }
 
+/** A job's ledger entries, summed per machine and kind, in first-paid order. */
+function settled(entries: { node_id: string; kind: string; credits: number; verified: boolean }[]) {
+  const by = new Map<string, { node_id: string; kind: string; credits: number; verified: boolean; count: number }>();
+  for (const e of entries) {
+    const k = `${e.node_id}-${e.kind}`;
+    const row = by.get(k) ?? { node_id: e.node_id, kind: e.kind, credits: 0, verified: true, count: 0 };
+    row.credits += e.credits;
+    row.verified &&= e.verified;
+    row.count += 1;
+    by.set(k, row);
+  }
+  return [...by.values()];
+}
+
 export function JobRow({
   job, selected, onSelect,
 }: { job: Job; selected: boolean; onSelect: () => void }) {
-  const stages = job.plan?.assignments.flatMap((g) => g.stages) ?? [];
+  // Progress, not the layer split: with one stage a group the split is a full
+  // bar on every job, finished or not. The split is on the job's own page.
+  const { done, total } = stepsDone(job);
   return (
     <button
       onClick={onSelect}
@@ -361,16 +377,11 @@ export function JobRow({
         <Chip tone={jobTone(job.state)}>{job.state}</Chip>
       </div>
       <div className="num mt-0.5 text-[10.5px] text-[var(--ink-muted)]">{job.job_id}</div>
-      {stages.length > 0 && (
+      {job.mode !== "generate" && total > 0 && (
         <div className="mt-2">
-          <Span
-            total={job.layers}
-            parts={stages.map((s) => ({
-              key: s.node_id,
-              size: s.layers[1] - s.layers[0],
-              color: nodeColor(s.node_id),
-            }))}
-          />
+          <Span total={total} parts={[{
+            key: "done", size: done, color: "var(--signal)", title: `${done} of ${total} steps`,
+          }]} />
         </div>
       )}
     </button>
@@ -772,7 +783,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
               value={job.optimizer === "adamw8bit" ? "AdamW, 8-bit moments" : "AdamW"}
             />
           )}
-          {job.boundary_codec === "int8" && job.mode !== "generate" && (
+          {job.boundary_codec === "int8" && job.mode !== "generate" && (job.plan?.stages_per_group ?? 0) > 1 && (
             // Said, because it is part of how the run was trained: every
             // activation and gradient between stages was rounded to 8 bits.
             <Row label="Between stages" value="int8, a scale per token" />
@@ -794,7 +805,8 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           </div>
         )}
         <OuterSync job={job} />
-        {job.plan && (
+        {/* One stage a group has no boundary to describe. */}
+        {job.plan && job.plan.stages_per_group > 1 && (
           <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
             <Row label="Activation per boundary" value={`${compact(job.plan.activation_bytes)}B`} />
             <Row
@@ -853,7 +865,10 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           }
           footer="Verified here means the stage's step count matched the group that ran beside it in lockstep. It is not a check of the arithmetic, which needs the same microbatch computed twice, and nothing recomputes anything yet."
         >
-          {credits.entries.map((e) => (
+          {/* One row per machine and kind. A machine is paid at every
+              settlement (each re-plan, wake and rollback), and the pilot's job
+              listed one machine eleven times under one React key. */}
+          {settled(credits.entries).map((e) => (
             <Row
               key={`${e.node_id}-${e.kind}`}
               label={
@@ -861,6 +876,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                   <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(e.node_id) }} />
                   {e.node_id}
                   <span className="overline text-[8.5px]">{e.kind}</span>
+                  {e.count > 1 && <span className="num text-[10px] text-[var(--ink-muted)]">{e.count} settlements</span>}
                   {!e.verified && <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>}
                 </span>
               }

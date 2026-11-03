@@ -691,3 +691,25 @@ def test_a_stage_over_its_card_hands_layers_to_one_with_room():
     by_node = {s.node_id: s for s in plan.groups[0].stages}
     for p in peers:
         assert by_node[p.node_id].bytes_required / GB <= p.usable_gb
+
+
+def test_a_group_of_one_stage_has_no_link_to_be_unmeasured():
+    """The pilot's job, two groups of one stage, said all week that some links had
+    never been measured and its boundary time was unknown. It has no boundary."""
+    import math
+
+    from daemon.scheduler.topology import Group, Plan, Stage
+
+    def stage(node, lo, hi):
+        return Stage(node, lo, hi, holds_embedding=lo == 0, holds_head=hi == 24, bytes_required=1)
+
+    one = Plan(groups=(Group(0, (stage("c", 0, 24),), 0.0), Group(1, (stage("a", 0, 24),), 0.0)),
+               stages_per_group=1, unassigned=(), activation_bytes=2_000_000)
+    assert not one.has_unmeasured_links
+    assert one.slowest_boundary_seconds() == 0.0
+
+    two = Plan(groups=(Group(0, (stage("c", 0, 12), stage("a", 12, 24)), 0.0),),
+               stages_per_group=2, unassigned=(), activation_bytes=2_000_000)
+    assert two.has_unmeasured_links
+    assert math.isinf(two.slowest_boundary_seconds())
+

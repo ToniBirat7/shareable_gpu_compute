@@ -222,6 +222,8 @@ class Plan:
         """
         worst = 0.0
         for g in self.groups:
+            if len(g.stages) < 2:
+                continue    # one stage has no boundary, measured or not
             if g.slowest_link_mb_s <= 0:
                 # Unmeasured, not fast. Skipping it used to make a plan built
                 # entirely on unmeasured links report zero communication cost,
@@ -235,7 +237,9 @@ class Plan:
 
     @property
     def has_unmeasured_links(self) -> bool:
-        return any(g.slowest_link_mb_s <= 0 for g in self.groups)
+        # A group of one stage has no link at all, and its 0.0 is "no hops",
+        # not "unmeasured": the pilot's 2 x 1 job carried the warning all week.
+        return any(g.slowest_link_mb_s <= 0 and len(g.stages) > 1 for g in self.groups)
 
 
 class TopologyError(ValueError):

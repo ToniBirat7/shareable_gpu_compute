@@ -1,6 +1,6 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
-import { healthTone, jobTone, nodeColor, poolable, shortGpu, yieldText } from "@dash/lib/orchestrator";
+import { healthTone, jobTone, nodeColor, poolable, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -79,12 +79,7 @@ function JobRow({ job, me }: { job: Job; me?: string }) {
   const stages = job.plan?.assignments[0]?.stages ?? [];
   const curve = Object.values(job.progress.losses)[0]?.points ?? [];
   const last = curve[curve.length - 1];
-  // Steps done, counted as the dashboard counts them (a stage's step is the
-  // last it finished, from 0). Not past the job's own total: a stage's record
-  // can read beyond it, and a summary row is not where that is diagnosed.
-  const total = job.steps ?? 0;
-  const ran = Math.max(0, ...job.progress.stages.map((s) => s.step + 1));
-  const done = !total ? ran : job.state === "done" ? total : Math.min(ran, total);
+  const { done, total } = stepsDone(job);
   const steps = job.mode !== "generate" && total > 0;
   // Any group's stage, not only the first group's: the pilot's node-a holds group 1.
   const mine = (job.plan?.assignments ?? []).some((g) => g.stages.some((s) => s.node_id === me));

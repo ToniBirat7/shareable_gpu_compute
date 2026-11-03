@@ -380,6 +380,17 @@ export const CAT = [
  *  in the ledger, and a colour that means `lab-b` in one place and `lab-d` in
  *  another is worse than no colour at all. Derived from the id rather than from
  *  position for the same reason: position changes when someone joins. */
+/** Steps a job has done, out of its total: a stage's `step` is the last it
+ *  finished, from 0. A finished job has done its total, and a running one is
+ *  never shown past it (a stage's record can read beyond it; the job page is
+ *  where that is diagnosed, not a summary row). Zero total means not known. */
+export function stepsDone(job: Job): { done: number; total: number } {
+  const total = job.steps ?? 0;
+  const ran = Math.max(0, ...job.progress.stages.map((s) => s.step + 1));
+  if (!total) return { done: ran, total };
+  return { done: job.state === "done" ? total : Math.min(ran, total), total };
+}
+
 export function nodeColor(nodeId: string): string {
   let h = 0;
   for (let i = 0; i < nodeId.length; i++) h = (h * 31 + nodeId.charCodeAt(i)) >>> 0;

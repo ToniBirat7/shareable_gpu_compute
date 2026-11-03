@@ -140,7 +140,7 @@ export function LossChart({
         // Said out loud rather than hidden. The curve is the whole run at
         // reduced resolution, not the most recent N steps.
         <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
-          Thinned to every {stride}th step. The whole run is shown, at lower resolution.
+          Thinned to one step in {stride}. The whole run is shown, at lower resolution.
         </p>
       )}
     </div>
