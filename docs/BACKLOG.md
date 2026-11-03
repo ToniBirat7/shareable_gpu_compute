@@ -66,7 +66,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 |---|---|---|---|
 | W4 | `worker/src/guard.rs:325` | A pause or battery yield that fires before the trainer starts never stops the trainer that starts afterwards | Fixed e92256f |
 | W5 | `worker/src/main.rs:3134` | A generate spec over 128 KiB goes in one argv string and fails to spawn on every worker | Fixed 58bf9d0 |
-| W6 | `worker/src/main.rs:2335` | A failure before the trainer starts is only logged; the job later fails as "no stage reported" | Open, traced |
+| W6 | `worker/src/main.rs:2335` | A failure before the trainer starts is only logged; the job later fails as "no stage reported" | Fixed ce5832b (E2E in a namespace) |
 | W7 | `worker/src/main.rs:2988` | `DSCP_MODEL_DIR` is one model's folder in two places and the cache root in three | Open, traced |
 | W8 | `worker/src/main.rs:984` | The dial-back check holds the data port every 10 minutes; a stage starting then fails to bind | Open, traced |
 | W9 | `worker/src/main.rs:4256` | The trainer's last batch, which holds `done` or `error`, gets one or two POSTs; a blip loses it | Fixed 7b66165 (reproduced in A8 master#2) |
