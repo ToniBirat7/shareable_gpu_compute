@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 
 import httpx
 import pytest
+
+# How long the test's thread holds the lock when nothing answers the page.
+LIMIT_S = 10.0
 
 
 @pytest.fixture(autouse=True)
@@ -42,28 +44,31 @@ async def test_a_route_waiting_on_the_lock_does_not_stop_the_others(method, path
 
     app = create_app()
     held = threading.Event()
-    # Long beside a stall that is no lock's: a full suite on a loaded machine
-    # stalled the page 1.1 s with nothing held, against a limit of 0.75 s. A
-    # route blocking the loop still waits all of it.
-    hold_s = 3.0
+    answered = threading.Event()
+    released = threading.Event()
 
     def hold() -> None:
+        # Until the page is answered. A page that waits on this lock is
+        # answered only once it is let go, after `LIMIT_S`, and that is the
+        # failure. No figure of seconds stands in for it: a limit of 0.75 s
+        # failed on a loaded machine with nothing waiting on the lock.
         with orchestrator._jobs.lock:
             held.set()
-            time.sleep(hold_s)
+            answered.wait(LIMIT_S)
+            released.set()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         holder = threading.Thread(target=hold)
         holder.start()
         held.wait()
-        began = time.monotonic()
         body = {"json": {"model": "m", "messages": [{"role": "user", "content": "hi"}]}} \
             if path.startswith("/v1/") else {"content": b"x"}
         waiting = asyncio.create_task(c.request(method, path, **body))
         await asyncio.sleep(0.05)
         r = await c.get("/api/v1/pool")
-        answered = time.monotonic() - began
+        while_held = not released.is_set()
+        answered.set()
         await waiting
         holder.join()
     assert r.status_code == 200
-    assert answered < hold_s / 2, f"the page waited {answered:.2f} s behind {method} {path}"
+    assert while_held, f"the page was answered only after the lock was let go, behind {method} {path}"
