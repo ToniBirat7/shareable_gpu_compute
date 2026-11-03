@@ -833,6 +833,7 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     let name = model_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| model_name.to_string());
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     // The campus mirror (#34), when the orchestrator is running one. Pointing
     // the fetcher at it is the entire client-side change - it already speaks the
     // Hub's paths - and the token goes with it because the mirror requires an
@@ -1430,7 +1431,13 @@ fn base_interpreter() -> Option<PathBuf> {
 /// Have `cmd` stopped when this process ends. An agent stopped while it built
 /// a runtime ahead (`vote.rs`) left pip downloading into a stage nobody would
 /// use, for as long as the download took: the agent was gone, so nothing sent
-/// it the signal a unit's stop or a Ctrl-C would have.
+/// it the signal a unit's stop or a Ctrl-C would have. The trainer, the eval,
+/// the verifier and the model fetch too (W10): a supervisor killed outright
+/// (the OOM killer, `pool.sh`) left its trainer holding the card.
+///
+/// The kernel sends it when the *thread* that started `cmd` ends, so a child
+/// that must outlive a short thread is not started from one: these four are
+/// all started from the agent's own loop.
 fn dies_with_us(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
@@ -2726,6 +2733,7 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     cmd.arg(&script)
         .arg("--job-id")
         .arg(&ch.job_id)
@@ -2857,6 +2865,7 @@ fn launch_eval(
     let _ = std::fs::remove_file(&eval_out_path);
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     if std::env::var_os("PYTORCH_CUDA_ALLOC_CONF").is_none() {
         cmd.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
     }
@@ -3019,6 +3028,7 @@ fn trainer_command(
     }
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     // Set here rather than only inside the trainer, because the caching
     // allocator reads this when CUDA initialises and an import can get there
     // first. Fragmentation, not exhaustion, is what OOMs a card shared with
@@ -4624,6 +4634,31 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_started_with_dies_with_us_is_stopped_when_its_starter_goes() {
+        let started = thread::spawn(|| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            dies_with_us(&mut cmd);
+            cmd.spawn().unwrap()
+        });
+        let mut child = started.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGTERM));
+    }
 
     #[test]
     fn a_trainers_last_words_are_sent_until_they_land() {
