@@ -296,6 +296,45 @@ def test_a_tick_rewinds_a_spiked_group(monkeypatch):
     assert q.restart_at(job, node) == 20
 
 
+def test_a_rewound_stage_that_restarts_is_not_told_to_restart_again(monkeypatch):
+    """The pilot's loop (job 15955223842d, 2026-11-03): every relaunched trainer
+    was stopped at its first report, because the stage's step still read the
+    pre-rollback 14 and `restart_at` is "past the resume point". Seven restarts
+    a spike, until something else reset the stage."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    gid = job.progress.stages[node].group_id
+    group = sorted(n for n, s in job.progress.stages.items() if s.group_id == gid)
+    _rewindable(monkeypatch, 8)
+    for n in job.progress.stages:
+        q.record_progress(job, n, [{"event": "ready"}], at=300.0)
+    for n in group:
+        if n != node:
+            q.record_progress(job, n, [{"event": "step", "step": 14}], at=300.0)
+    _spike(q, job, node, 14)
+    _dispatcher(q, reg).tick(now=400.0)
+    assert all(q.restart_at(job, n) == 8 for n in group)
+
+    # Each stage's trainer stops and its agent asks again: the rewound start.
+    for n in group:
+        a = q.assignment_for(n, reg, at=400.0)
+        assert a is not None and a.resume_step == 8
+        assert q.restart_at(job, n) == -1, "the restarted trainer would be stopped at once"
+
+    # The new trainers report from the rewound point, and are heard.
+    for n in group:
+        q.record_progress(job, n, [{"event": "ready"}] + [
+            {"event": "step", "step": k, "loss": 2.0} for k in range(8, 14)
+        ], at=410.0)
+        assert job.progress.stages[n].step == 13
+        assert q.restart_at(job, n) == -1
+
+    # And a later death rejoins from what it can fetch, not the old rewind.
+    assert gid not in job.group_resume
+
+
 def test_a_healthy_job_is_not_rolled_back():
     reg = pool()
     q = JobQueue(reg)
