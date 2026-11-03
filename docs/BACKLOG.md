@@ -78,7 +78,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 |---|---|---|---|
 | D5 | `daemon/scheduler/progress.py:370` | One `Infinity`, `NaN` or huge number in a progress event makes every later save of the job fail | Fixed b1f74fc |
 | D6, I14 | `daemon/api/orchestrator.py:2102,2330`, `daemon/api/openai.py:213` | Async routes take the shared lock and run SQLite on the event loop: one slow lock holder stalls every request | Fixed 4969e7b |
-| D7 | `daemon/scheduler/jobs.py:2751` | The int8 sync slice is quantised while holding the shared lock | Open, traced |
+| D7 | `daemon/scheduler/jobs.py:2751` | The int8 sync slice is quantised while holding the shared lock | Fixed 49bf29b |
 | D8, U3 | `daemon/api/events.py:158` | A dropped event subscriber's stream never ends; the page believes it is live and polls at 30 s | Open, traced |
 
 ### Inference
