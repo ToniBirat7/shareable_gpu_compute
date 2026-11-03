@@ -2517,3 +2517,20 @@ def test_a_window_that_is_all_prompt_is_never_trained_on():
     rows = [stream[i] for i in range(len(stream))]
     assert all(any(x != IGNORE_INDEX for x in w.labels[1:]) for row in rows for w in row)
     assert [w.ids[0] for w in rows[0]] == [0, 3]
+
+
+def test_a_generate_spec_is_read_from_its_file(tmp_path):
+    """The supervisor sends the spec as a file: 256 prompts of 16,000
+    characters are megabytes, and one argument over 128 KiB fails the spawn
+    on every worker (W5)."""
+    import json
+    from types import SimpleNamespace
+
+    spec = {"prompts": ["x" * 16_000] * 256, "max_new_tokens": 8}
+    path = tmp_path / "generate-j.json"
+    path.write_text(json.dumps(spec))
+    assert trainer.generate_spec(SimpleNamespace(generate_file=str(path), generate="")) == spec
+    assert trainer.generate_spec(SimpleNamespace(generate_file="", generate='{"prompts": ["hi"]}')) == {
+        "prompts": ["hi"],
+    }
+    assert trainer.generate_spec(SimpleNamespace(generate_file="", generate="")) == {}

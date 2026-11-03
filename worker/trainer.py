@@ -3392,6 +3392,14 @@ def serve(
             took(b, toks[b])
 
 
+def generate_spec(args: Any) -> dict[str, Any]:
+    """A generate job's spec: from `--generate-file` when given, else `--generate`."""
+    path = getattr(args, "generate_file", "") or ""
+    raw = Path(path).read_text() if path else (getattr(args, "generate", "") or "{}")
+    spec = json.loads(raw)
+    return spec if isinstance(spec, dict) else {}
+
+
 def generate(args: Any, device: torch.device) -> int:
     """Serve text from a model split across machines. D21's workloads, read back.
 
@@ -3407,7 +3415,7 @@ def generate(args: Any, device: torch.device) -> int:
     from daemon.models.generate import check_generatable, new_cache, sample, stage_forward
     from daemon.net.wire import KIND_JSON
 
-    spec = json.loads(args.generate or "{}")
+    spec = generate_spec(args)
     prompts = [str(x) for x in spec.get("prompts", [])]
     max_new = int(spec.get("max_new_tokens", 64))
     temperature = float(spec.get("temperature", 0.0))
@@ -3816,6 +3824,9 @@ def main() -> int:
     # For `--mode generate`: `{"prompts": [...], "max_new_tokens": N,
     # "temperature": T}`, from the job, passed through verbatim.
     ap.add_argument("--generate", default="", metavar="JSON")
+    # The same, in a file: what the supervisor sends, since a spec over 128 KiB
+    # cannot be one argument (W5).
+    ap.add_argument("--generate-file", default="", metavar="PATH")
     # Where the supervisor leaves the next request for a served first stage
     # (`next.json`), and a `<request>.drop` when its client has gone.
     ap.add_argument("--serve-dir", default="", metavar="DIR")

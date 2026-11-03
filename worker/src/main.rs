@@ -3144,7 +3144,12 @@ fn launch_trainer(
         cmd.arg("--sync-every").arg(a.sync_every.to_string());
     }
     if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
-        cmd.arg("--generate").arg(spec.to_string());
+        // In a file, not on the command line: a job may send 256 prompts of
+        // 16,000 characters, and one argument over 128 KiB (32 KiB on Windows)
+        // fails the spawn on every worker (W5).
+        let path = generate_file(&a.job_id);
+        std::fs::write(&path, spec.to_string()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        cmd.arg("--generate-file").arg(&path);
     }
     // A served model (Q2): where the next request is left for the trainer.
     // Emptied first, so a request fetched for a trainer that has since died is
@@ -3367,6 +3372,7 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
     // model ever served is a disk filling by megabytes nobody will look for.
@@ -4456,6 +4462,11 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
 /// Named to every trainer and made only where there is no signal to send.
 fn stop_file(job_id: &str) -> PathBuf {
     home().join(format!("stop-{job_id}"))
+}
+
+/// Where a generate job's spec is left for its trainer, which reads it at start.
+fn generate_file(job_id: &str) -> PathBuf {
+    home().join(format!("generate-{job_id}.json"))
 }
 
 /// Translate one link into the trainer's flags. A link that is neither answered
