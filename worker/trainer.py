@@ -2809,7 +2809,7 @@ def train(args, device: torch.device) -> int:
 
     token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
     if not token:
-        note("  data plane is unauthenticated: no --job-secret, so any host that "
+        note("  data plane is unauthenticated: no DSCP_JOB_SECRET, so any host that "
              "reaches the port can be a stage")
     up = open_link(args.upstream_listen, args.upstream_dial,
                    token, args.job_id, f"stage{args.stage_idx}", side="upstream")
@@ -3793,11 +3793,6 @@ def main() -> int:
     ap.add_argument("--corpus-share", action="store_true",
                     help="ask the supervisor for the tokenised corpus before building "
                          "it, so one machine in a pool builds and the rest fetch")
-    ap.add_argument("--job-secret", default="",
-                    help="the pool secret this job's data-plane token is derived from. "
-                         "Empty leaves the sockets unauthenticated, which is what they "
-                         "were before: whoever reached the port first was the upstream "
-                         "stage.")
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
@@ -3843,6 +3838,12 @@ def main() -> int:
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()
+    # The secret this job's data-plane token is derived from. In the environment,
+    # which only this user can read, never on the command line, which every
+    # user on the machine can (W2); taken out of it so nothing this starts
+    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
+    # port first is the upstream stage.
+    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
 
     if not args.eval:
         for name in ("stage_idx", "total_stages", "layer_start", "layer_end"):

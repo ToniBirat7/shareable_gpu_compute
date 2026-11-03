@@ -2960,6 +2960,17 @@ fn launch_eval(
     Ok(())
 }
 
+/// Give the trainer the secret its data-plane token is derived from, in its
+/// environment rather than on its command line (W2): any user on a shared lab
+/// machine reads every process's `/proc/<pid>/cmdline`, and from the secret
+/// derives the token of every group and can be a stage. A process's
+/// environment is readable by its own user only.
+fn hand_data_plane_key(cmd: &mut Command, secret: &str) {
+    if !secret.is_empty() {
+        cmd.env("DSCP_JOB_SECRET", secret);
+    }
+}
+
 /// Launch the embedded runtime against an assignment.
 ///
 /// The arguments mirror the plan exactly. The layer range in particular has to
@@ -3062,9 +3073,7 @@ fn launch_trainer(
     if a.holds_head {
         cmd.arg("--holds-head");
     }
-    if !a.job_secret.is_empty() {
-        cmd.arg("--job-secret").arg(&a.job_secret);
-    }
+    hand_data_plane_key(&mut cmd, &a.job_secret);
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }
@@ -4511,6 +4520,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_plane_key_is_never_on_the_trainers_command_line() {
+        let mut cmd = Command::new("python3");
+        cmd.arg("trainer.py");
+        hand_data_plane_key(&mut cmd, "s3cret");
+        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("s3cret")));
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(env, [(std::ffi::OsStr::new("DSCP_JOB_SECRET"), Some(std::ffi::OsStr::new("s3cret")))]);
+
+        let mut none = Command::new("python3");
+        hand_data_plane_key(&mut none, "");
+        assert_eq!(none.get_envs().count(), 0);
+    }
 
     #[test]
     fn anchor_suggestion_needs_a_desktop_wire_and_three_days() {
