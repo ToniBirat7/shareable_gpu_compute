@@ -552,6 +552,15 @@ def _turned_away(request: Request, name: str, code: str, **fields: str) -> None:
     )
 
 
+def _named(request: Request, name: str) -> None:
+    """Refuse a name that is not a machine's (D4), where both owners see it."""
+    try:
+        auth.check_name(name)
+    except HTTPException:
+        _turned_away(request, name, "machine-name")
+        raise
+
+
 def _not_refused(row: dict[str, Any] | None, name: str = "") -> None:
     """Stop a machine the pool's owner has refused, in the catalogue's words.
 
@@ -586,6 +595,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     exists to bound - or re-register a known `node_id` to overwrite the `host`
     and `port` peers are told to dial, which is a MITM on the activation stream.
     """
+    _named(request, body.node_id)
     # A machine that joined with an invitation holds no shared secret. It
     # proved its key at `/devices/enrol` or `/devices/resume` and was given a
     # token bound to its name, and that token is what it registers with (D36).
@@ -4084,6 +4094,8 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     reinstalled, an orchestrator restarted - and updates what has changed rather
     than making a second machine.
     """
+    if body.node_id:
+        _named(request, body.node_id)
     invited = get_pool().invite_tier(auth.presented(request))
     if invited is None:
         try:

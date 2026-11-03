@@ -123,7 +123,7 @@ The problem stands only while it is still the job's reason: a job refused for no
 
 A machine refused at `/workers/register` or `/devices/enrol` never registers, so it is on no list: its owner reads a sentence, and the pool's owner saw nothing.
 The coordinator keeps each refusal for an hour, one entry per name and address with a count of its tries, at most 32, in memory.
-Two codes: `joiner-version` (another release, with the command to run on that machine) and `joiner-refused` (an invitation that expired or was never this pool's).
+Three codes: `joiner-version` (another release, with the command to run on that machine), `joiner-refused` (an invitation that expired or was never this pool's) and `machine-name` (a name that cannot be a file name, with what to set on that machine).
 The list is sent only with the operator token, and is empty for everyone else: the name is whatever an unproven request said, cut to 64 printable characters.
 A machine that then registers is taken off it. The Fleet page draws the list above the invitation card.
 
