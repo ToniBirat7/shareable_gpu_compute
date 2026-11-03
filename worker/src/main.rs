@@ -2503,12 +2503,16 @@ fn set_paused(paused: bool) -> Result<(), String> {
 }
 
 /// `dscp-worker status`: what the running agent last published.
-fn show_status() -> Result<(), String> {
+fn show_status(json: bool) -> Result<(), String> {
     let path = status::file(&home());
     let body = std::fs::read_to_string(&path)
         .map_err(|_| format!("no agent has run here ({} does not exist)", path.display()))?;
-    println!("{body}");
+    if json {
+        println!("{body}");
+        return Ok(());
+    }
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("{e}"))?;
+    print!("{}", status_summary(&v, status::now()));
     // The same sentences the app and the page show, where a person reads them.
     for p in v["problems"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let (sentence, remedy) = (p["sentence"].as_str().unwrap_or(""), p["remedy"].as_str().unwrap_or(""));
@@ -2544,6 +2548,69 @@ fn show_status() -> Result<(), String> {
         println!("\n(last written {age}s ago; the agent is probably not running)");
     }
     Ok(())
+}
+
+/// What `status` prints of the agent's `status.json`: what it is doing, for whom
+/// and on what, a line each. `status --json` is the document itself.
+fn status_summary(v: &serde_json::Value, now: u64) -> String {
+    let text = |k: &str| v[k].as_str().unwrap_or_default();
+    let ago = |t: u64| if t == 0 { "never".to_string() } else { format!("{}s ago", now.saturating_sub(t)) };
+    let mut out = String::from("=== dscp status ===\n");
+    let mut line = |label: &str, value: String| out.push_str(&format!("  {label:<17}: {value}\n"));
+    let state = match text("state") {
+        "yielded" => format!("yielded ({})", text("yield_reason")),
+        state => state.to_string(),
+    };
+    line("state", state);
+    line("machine", format!("{} (tier {}), worker {}", text("node_id"), v["tier"], text("version")));
+    let heard = ago(v["last_contact"].as_u64().unwrap_or(0));
+    line(
+        "pool",
+        format!(
+            "{}, {} {heard}",
+            text("orchestrator"),
+            if v["connected"] == true { "heard" } else { "lost, last heard" }
+        ),
+    );
+    line(
+        "gpu",
+        format!(
+            "{}, {:.1} of {:.1} GB free at start",
+            text("gpu_name"),
+            v["vram_free_gb"].as_f64().unwrap_or(0.0),
+            v["vram_total_gb"].as_f64().unwrap_or(0.0)
+        ),
+    );
+    let job = &v["job"];
+    if job.is_object() {
+        line(
+            "job",
+            format!(
+                "{} {} {}, group {}, stage {} of {}, layers {}-{}",
+                job["job_id"].as_str().unwrap_or_default(),
+                job["model"].as_str().unwrap_or_default(),
+                job["mode"].as_str().unwrap_or_default(),
+                job["group"],
+                job["stage"].as_u64().unwrap_or(0) + 1,
+                job["total_stages"],
+                job["layers"][0],
+                job["layers"][1]
+            ),
+        );
+    }
+    let build = &v["runtime_build"];
+    if build.is_object() {
+        line(
+            "runtime",
+            format!(
+                "building, step {} of {}: {}",
+                build["step"],
+                build["steps"],
+                build["phase"].as_str().unwrap_or_default()
+            ),
+        );
+    }
+    out
 }
 
 /// Measure the link to every peer the orchestrator says is due, and report each.
@@ -4416,7 +4483,7 @@ fn main() {
         "service" => service::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         "pause" => set_paused(true),
         "resume" => set_paused(false),
-        "status" => show_status(),
+        "status" => show_status(std::env::args().nth(2).as_deref() == Some("--json")),
         // What is kept where, what it costs and what may be cleared (D37).
         "storage" => storage::run(
             &home(),
@@ -4428,7 +4495,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status|storage [--json]|upgrade [version]>"
+                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status [--json]|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }
@@ -4597,6 +4664,35 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn status_says_what_the_agent_is_doing_in_lines_not_the_document() {
+        let v = serde_json::json!({
+            "state": "training", "node_id": "lab0", "tier": 2, "version": "0.12.7",
+            "orchestrator": "https://10.0.0.1:47616", "connected": true, "last_contact": 990,
+            "gpu_name": "RTX 3060", "vram_free_gb": 6.09, "vram_total_gb": 6.44,
+            "job": {"job_id": "15955223842d", "model": "SmolLM2-1.7B", "mode": "lora", "group": 1,
+                    "stage": 0, "total_stages": 1, "layers": [0, 24]},
+            "runtime_build": null, "interfaces": [{"addr": "192.168.1.81"}],
+        });
+        let shown = status_summary(&v, 1000);
+        assert!(shown.starts_with("=== dscp status ===\n  state            : training\n"), "{shown}");
+        assert!(shown.contains("  pool             : https://10.0.0.1:47616, heard 10s ago\n"), "{shown}");
+        assert!(shown.contains("  gpu              : RTX 3060, 6.1 of 6.4 GB free at start\n"), "{shown}");
+        assert!(
+            shown.contains("  job              : 15955223842d SmolLM2-1.7B lora, group 1, stage 1 of 1, layers 0-24\n")
+        );
+        assert!(!shown.contains("runtime") && !shown.contains("192.168"), "{shown}");
+
+        let v = serde_json::json!({
+            "state": "starting", "connected": false, "last_contact": 0, "job": null,
+            "runtime_build": {"phase": "installing PyTorch", "step": 2, "steps": 4, "started_at": 900},
+        });
+        let shown = status_summary(&v, 1000);
+        assert!(shown.contains(", lost, last heard never\n"), "{shown}");
+        assert!(shown.contains("  runtime          : building, step 2 of 4: installing PyTorch\n"), "{shown}");
+        assert!(!shown.contains("job "), "{shown}");
     }
 
     #[cfg(unix)]

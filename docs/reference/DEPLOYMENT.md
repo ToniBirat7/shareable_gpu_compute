@@ -382,7 +382,7 @@ First launch opens the window; set the coordinator in Settings and the agent sta
 Start-at-login is a switch in Settings and starts to the tray only.
 On a lab machine where the worker already runs as a service, turn off *Run the worker from this app*: the app then only watches it.
 
-The agent can be driven without the app, on any machine: `dscp pause`, `dscp resume`, `dscp status` (all under the same `DSCP_HOME` as the agent).
+The agent can be driven without the app, on any machine: `dscp pause`, `dscp resume`, `dscp status` (all under the same `DSCP_HOME` as the agent). `status` prints a line each for the state, the machine, the pool, the card, the job and a runtime being built, then the problems in the catalogue's sentences; `status --json` prints `status.json` itself.
 `design/DESKTOP_APP.md` has the files they share, the per-platform installers and what has been verified.
 
 ## The two-machine run
