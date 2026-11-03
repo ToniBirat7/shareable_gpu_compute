@@ -33,12 +33,13 @@
 //! up, so the room moves down the order one machine at a time and not all at
 //! once.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -63,6 +64,11 @@ const RUNTIME_RETRY_S: u64 = 3600;
 const MAX_BODY: usize = 256 * 1024;
 const MAX_HEAD: usize = 8 * 1024;
 const SLOW: Duration = Duration::from_secs(3);
+/// The whole of one request, however slowly its bytes come.
+const WHOLE: Duration = Duration::from_secs(5);
+/// Requests answered at once, and from any one address.
+const AT_ONCE: usize = 32;
+const PER_PEER: usize = 4;
 
 /// What a machine that stands would coordinate with.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -278,17 +284,62 @@ pub fn fuzz(mut data: &[u8]) {
     }
 }
 
-fn serve(mut stream: TcpStream, floor: &Mutex<Floor>) {
+/// A stream read until `until` and not a moment after: a read timeout alone
+/// is per read, and one byte every few seconds kept it waiting for hours.
+struct Within<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Within<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left.min(SLOW)))?;
+        (&mut &*self.stream).read(buf)
+    }
+}
+
+/// Who is being answered now, by address.
+#[derive(Default)]
+struct Doors {
+    open: HashMap<IpAddr, usize>,
+}
+
+impl Doors {
+    /// Whether one more from `peer` is let in: not past `AT_ONCE` in all, nor
+    /// `PER_PEER` from one address, so one stranger cannot keep the others out.
+    fn enter(&mut self, peer: IpAddr) -> bool {
+        let mine = self.open.get(&peer).copied().unwrap_or(0);
+        if mine >= PER_PEER || self.open.values().sum::<usize>() >= AT_ONCE {
+            return false;
+        }
+        self.open.insert(peer, mine + 1);
+        true
+    }
+
+    fn leave(&mut self, peer: IpAddr) {
+        if let Some(n) = self.open.get_mut(&peer) {
+            *n -= 1;
+            if *n == 0 {
+                self.open.remove(&peer);
+            }
+        }
+    }
+}
+
+fn serve(stream: TcpStream, floor: &Mutex<Floor>) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(SLOW));
     let _ = stream.set_write_timeout(Some(SLOW));
-    let (status, reply) = match request(&mut stream) {
+    let (status, reply) = match request(&mut Within { stream: &stream, until: Instant::now() + WHOLE }) {
         Some((method, path, body)) => answer(floor, &method, &path, &body, crate::status::now()),
         None => (400, json!({"detail": "that is not a request this machine reads"})),
     };
     let text = reply.to_string();
     let _ = write!(
-        stream,
+        &stream,
         "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
         text.len()
     );
@@ -321,11 +372,31 @@ impl Stand {
         let floor = Arc::new(Mutex::new(floor));
         let stop = Arc::new(AtomicBool::new(false));
         let (held, stopped) = (Arc::clone(&floor), Arc::clone(&stop));
+        let doors = Arc::new(Mutex::new(Doors::default()));
         std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) && !yields() {
                 match listener.accept() {
-                    // One at a time: a room of machines asks a few times a minute.
-                    Ok((stream, _)) => serve(stream, &held),
+                    // Each on its own thread: one at a time, a stranger sending
+                    // a byte every few seconds was the only one ever answered.
+                    Ok((stream, from)) => {
+                        let peer = from.ip();
+                        if !doors.lock().is_ok_and(|mut d| d.enter(peer)) {
+                            continue;
+                        }
+                        let (floor, doors) = (Arc::clone(&held), Arc::clone(&doors));
+                        let left = Arc::clone(&doors);
+                        let spawned = std::thread::Builder::new().spawn(move || {
+                            serve(stream, &floor);
+                            if let Ok(mut d) = doors.lock() {
+                                d.leave(peer);
+                            }
+                        });
+                        if spawned.is_err() {
+                            if let Ok(mut d) = left.lock() {
+                                d.leave(peer);
+                            }
+                        }
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
             }
@@ -944,6 +1015,54 @@ mod tests {
         let ok = send(b"GET /api/v1/pool/candidate?x=1 HTTP/1.1\r\nhost: a\r\n\r\n");
         assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"votes\":0"), "{ok}");
         done(&[&lab]);
+    }
+
+    #[test]
+    fn a_stranger_sending_slowly_neither_holds_the_floor_nor_keeps_others_out() {
+        // One connection at a time, three seconds a read and no end: one byte
+        // every few seconds held the only thread for hours while the
+        // coordinator was down, and no ballot could be cast (W19).
+        let (lab, joined) = a_machine("slow", 1, 5);
+        let stand = Stand::open(floor_of(&lab, &joined), "127.0.0.1", 0, || false).unwrap();
+        let began = Instant::now();
+        let mut slow = TcpStream::connect(("127.0.0.1", stand.port)).unwrap();
+        slow.write_all(b"POST /api/v1/pool/ballot HTTP/1.1\r\n").unwrap();
+        let dripping = std::thread::spawn(move || {
+            while began.elapsed() < WHOLE * 3 && slow.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let mut reply = String::new();
+            let _ = slow.read_to_string(&mut reply);
+            began.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let mut s = TcpStream::connect(("127.0.0.1", stand.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(b"GET /api/v1/pool/candidate HTTP/1.1\r\nhost: a\r\n\r\n").unwrap();
+        let mut ok = String::new();
+        let _ = s.read_to_string(&mut ok);
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(began.elapsed() < WHOLE, "answered while the stranger was still sending");
+        let cut = dripping.join().unwrap();
+        assert!(cut < WHOLE * 3, "the stranger was cut at {cut:?}");
+        done(&[&lab]);
+    }
+
+    #[test]
+    fn one_address_has_only_its_share_of_the_doors() {
+        let mut doors = Doors::default();
+        let (a, b): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
+        assert!((0..PER_PEER).all(|_| doors.enter(a)));
+        assert!(!doors.enter(a));
+        assert!(doors.enter(b));
+        doors.leave(a);
+        assert!(doors.enter(a));
+        for n in 0..AT_ONCE as u32 {
+            doors.enter(IpAddr::from((0x0b00_0000 + n).to_be_bytes()));
+        }
+        assert!(!doors.enter("10.9.9.9".parse().unwrap()), "no more than AT_ONCE in all");
+        (0..PER_PEER).for_each(|_| doors.leave(a));
+        assert!(!doors.open.contains_key(&a));
     }
 
     #[test]

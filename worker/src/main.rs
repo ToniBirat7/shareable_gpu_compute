@@ -864,7 +864,8 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     }
     // Inherited, not captured: an 8 GB download is minutes of silence
     // otherwise, and the one thing an operator wants during it is progress.
-    let status = cmd.status().map_err(|e| format!("cannot run the fetcher: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run the fetcher: {e}"))?;
+    let status = wait_unless(&mut child, shutting_down)?;
     if !status.success() {
         return Err(format!("fetching {repo} failed; see the output above"));
     }
@@ -2397,6 +2398,9 @@ fn agent() -> Result<(), String> {
                         "\n  {job} eval stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
                         guards.verdict().map(|v| v.reason).unwrap_or_default(),
                     ),
+                    // Stopped with the agent: not a failure of the evaluation,
+                    // which the pool gives to whoever asks next.
+                    Err(e) if shutting_down() => println!("\n  {job} eval stopped with the agent ({e})"),
                     Err(e) => {
                         error!("\n  {job} evaluation failed: {e}\n  waiting for the next");
                         if let Err(post_err) = poller.post_job_eval_failed(&job, &e) {
@@ -2437,7 +2441,13 @@ fn agent() -> Result<(), String> {
                             "\n  spot-checking {} step {} micro-batch {} of {}",
                             ch.node_id, ch.step, ch.microbatch, ch.job_id
                         );
-                        if let Err(e) = answer_challenge(&ch, &base, &node_id, tier) {
+                        // The check is GPU work of this agent's own: committed,
+                        // or the guard reads it as somebody else's load and the
+                        // machine yields to itself (W18).
+                        guards.commit();
+                        let checked = answer_challenge(&ch, &base, &node_id, tier, Some(&guards));
+                        guards.uncommit();
+                        if let Err(e) = checked {
                             // A check this machine could not run is not a
                             // finding about the node being checked. Saying so
                             // quietly beats leaving somebody to read "could not
@@ -2453,15 +2463,31 @@ fn agent() -> Result<(), String> {
                 warn!("  orchestrator forgot us; registering again");
                 // Turned away for its version here, before the heartbeat was:
                 // this poll is the more frequent of the two. Idle, as below.
-                poller.register().map_err(|e| match client::pool_runs() {
-                    Some(v) => format!("{e}\n  {}", align_to(&poller.base(), &v)),
-                    None => e,
-                })?;
+                if let Err(e) = poller.register() {
+                    let refused = status::problems().iter().any(|p| p.code == "device-refused");
+                    let runs = client::pool_runs();
+                    if register_ends_agent(runs.is_some(), refused) {
+                        return Err(match runs {
+                            Some(v) => format!("{e}\n  {}", align_to(&poller.base(), &v)),
+                            None => e,
+                        });
+                    }
+                    warn!("  could not register again ({e}); asking again at the next poll");
+                }
             }
             Err(e) => warn!("  {e}"),
         }
         std::thread::sleep(Duration::from_secs(5));
     }
+}
+
+/// What ends the agent when registering again after "unregistered" failed:
+/// only what another try cannot mend, another version or the owner refusing
+/// this machine. Anything failing ended it (W16), and the commonest cause is a
+/// coordinator restarting, unreachable or busy for a while; systemd starts the
+/// agent again, the desktop app does not, and the laptop left the pool silently.
+fn register_ends_agent(other_version: bool, refused: bool) -> bool {
+    other_version || refused
 }
 
 /// How often the agent looks for a request from the desktop app.
@@ -2707,7 +2733,17 @@ fn show_network() -> Result<(), String> {
 /// same layer range, and the adapter as it was at the challenged step. A
 /// verifier that used its own defaults would recompute a different micro-batch
 /// and condemn a stage that did its work.
-fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8) -> Result<(), String> {
+/// How long one spot-check may run: a model loaded and one micro-batch
+/// recomputed, which is minutes on the slowest disk, never an hour.
+const VERIFY_FOR: Duration = Duration::from_secs(30 * 60);
+
+fn answer_challenge(
+    ch: &client::Challenge,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    guards: Option<&Arc<guard::Guard>>,
+) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
@@ -2730,6 +2766,9 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
     let adapter = home().join("adapters").join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
+    // Gone however the check ends: removed only on success, every failed
+    // check left a copy of the weights behind (W15).
+    let _discard = Discard(adapter.clone());
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
 
     let mut cmd = Command::new(&py);
@@ -2783,11 +2822,35 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
         cmd.arg("--dataset").arg(spec.to_string()).arg("--dataset-dir").arg(home().join("datasets"));
     }
 
-    let out = cmd
+    if shutting_down() {
+        return Err("the agent is stopping".into());
+    }
+    let child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("could not start the verifier: {e}"))?;
+    let gone = Arc::new(AtomicBool::new(false));
+    let pid = child.id();
+    if let Some(g) = guards {
+        if g.hold(pid, &ch.job_id, Arc::clone(&gone)) {
+            stop_yielded(pid, &ch.job_id, &gone);
+        }
+    }
+    let until = Instant::now() + VERIFY_FOR;
+    stop_when(pid, &ch.job_id, &gone, Some(until), shutting_down);
+    let out = child.wait_with_output();
+    gone.store(true, Ordering::Relaxed);
+    if let Some(g) = guards {
+        g.release();
+    }
+    let out = out.map_err(|e| format!("waiting for the verifier: {e}"))?;
+    if Instant::now() >= until {
+        return Err(format!("the verifier ran past {} minutes and was stopped", VERIFY_FOR.as_secs() / 60));
+    }
+    if guards.is_some_and(|g| g.yielded()) {
+        return Err("this machine yielded during the check".into());
+    }
     if !out.status.success() {
         return Err(format!(
             "the verifier exited {}: {}",
@@ -2819,8 +2882,48 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
         ),
         Err(e) => return Err(e),
     }
-    let _ = std::fs::remove_file(&adapter);
     Ok(())
+}
+
+/// A file removed when this goes out of scope, on every path out.
+struct Discard(PathBuf);
+
+impl Drop for Discard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Remove what one stage's run left in `adapters/` and nothing reads again.
+///
+/// The resume copies were loaded at the start; a later resume fetches its own
+/// step. A checkpoint copy still here is one that was not sent, and the pool
+/// recovers from what it holds, never from it. A `.sync-N` is an upload a
+/// timed-out sync left. Once the finished weights were delivered the job is
+/// over for this stage, and its weights, moments, randomness and the global
+/// weights it was last served go too. Before that they stay: the randomness is
+/// what a resume on this machine restores, and the newest global weights are
+/// what a coordinator that takes over collects (D39). Nothing removed any of
+/// these, and a 1B pre-train's are gigabytes a stage (W15).
+fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
+    let stem = format!("{job_id}-stage{stage}");
+    let mut gone =
+        vec![dir.join(format!("{job_id}-resume.safetensors")), dir.join(format!("{job_id}-resume.optim.safetensors"))];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(&stem).and_then(|r| r.strip_prefix('.')) else { continue };
+            let stale = rest.starts_with("ckpt-") || rest.starts_with("sync-");
+            let finished =
+                ["safetensors", "optim.safetensors", "rng.json"].contains(&rest) || rest.starts_with("global-");
+            if stale || (delivered && finished) {
+                gone.push(entry.path());
+            }
+        }
+    }
+    for path in gone {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Run post-training evaluation on a finished model.
@@ -2926,6 +3029,7 @@ fn launch_eval(
             stop_yielded(child.id(), &e.job_id, &gone);
         }
     }
+    stop_when(child.id(), &e.job_id, &gone, None, shutting_down);
 
     let reader = BufReader::new(stdout);
     for line in reader.lines().map_while(Result::ok) {
@@ -3277,6 +3381,11 @@ fn launch_trainer(
     guards: Option<&Arc<guard::Guard>>,
 ) -> Result<(), String> {
     let started = trainer_command(a, base, node_id, tier).and_then(|(mut cmd, inbox)| {
+        // The fetch before this can be minutes; a stop asked meanwhile is
+        // not a trainer to start and then stop.
+        if shutting_down() {
+            return Err("the agent is stopping".to_string());
+        }
         Ok((cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?, inbox))
     });
     let (mut child, inbox) = match started {
@@ -3317,6 +3426,7 @@ fn launch_trainer(
     // from inside the read loop would stop draining the pipe, and a pipe that
     // is not drained blocks the trainer inside `print`.
     let mut saved: Option<serde_json::Value> = None;
+    let mut delivered = false;
     // Checkpoints, uploaded off this thread and behind the sync they come just
     // before (see `Checkpoints`).
     let mut checkpoints = Checkpoints::new(base, node_id, tier, &a.job_id, Arc::clone(&ended));
@@ -3331,9 +3441,11 @@ fn launch_trainer(
     // fills, and a full pipe blocks the trainer inside `print`, which would turn
     // a stalled orchestrator into a stalled training run. The reporting thread
     // is where the network is allowed to be slow.
-    for line in BufReader::new(stdout).lines() {
-        let line = line.map_err(|e| format!("reading trainer output: {e}"))?;
-        println!("{line}");
+    let mut echo = Echo::default();
+    for line in trainer_lines(stdout) {
+        if echo.wants(&line, Instant::now()) {
+            println!("{line}");
+        }
         if let Some((corpus, at)) = held_corpus.as_mut() {
             if *at != client::moves() {
                 *at = client::moves();
@@ -3354,7 +3466,7 @@ fn launch_trainer(
                         // still queued: one landing after them would replace
                         // the job's result with an older step.
                         checkpoints.finish();
-                        upload(base, node_id, tier, &a.job_id, &v, &ended);
+                        delivered = upload(base, node_id, tier, &a.job_id, &v, &ended);
                     }
                     saved = Some(v.clone());
                 }
@@ -3429,6 +3541,7 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered);
     let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
@@ -3771,7 +3884,14 @@ fn carry_sync(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json:
                 Ok(_) => {
                     sent_to = Some(moves);
                 }
-                Err(e) => {
+                Err(client::Failed::Refused(e)) => {
+                    // The orchestrator's answer, not an outage: sent again it
+                    // was hashed and uploaded every 500 ms for the step's eight
+                    // minutes, over the uplink the other groups needed (W14).
+                    error!("  sync {outer_step} refused: {e}");
+                    return;
+                }
+                Err(client::Failed::Cut(e)) => {
                     if failing.is_none() {
                         warn!("  sync {outer_step}: {e}; trying until the step's deadline");
                     }
@@ -4478,6 +4598,46 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
 /// Stop a trainer that started after this machine had yielded (W4), from a
 /// thread of its own as the guard's watch does: this one goes on to read the
 /// trainer's output, which is what lets it leave.
+/// Wait for `child`, killing it when `asked` says the agent is stopping: a
+/// download is minutes, and a stop asked meanwhile must be one (W17).
+fn wait_unless(child: &mut Child, asked: impl Fn() -> bool) -> Result<std::process::ExitStatus, String> {
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(status);
+        }
+        if asked() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("interrupted by shutdown".into());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Stop `pid` as a trainer is stopped once `asked` says the agent is
+/// stopping, or once `until` passes, unless `gone` says it ended first. For a
+/// child that holds the card and is waited on elsewhere: an eval, a
+/// verifier, which nothing stopped before but their own end (W17, W18).
+fn stop_when(
+    pid: u32,
+    job_id: &str,
+    gone: &Arc<AtomicBool>,
+    until: Option<Instant>,
+    asked: impl Fn() -> bool + Send + 'static,
+) {
+    let (job_id, gone) = (job_id.to_string(), Arc::clone(gone));
+    thread::spawn(move || {
+        while !gone.load(Ordering::Relaxed) {
+            let late = until.is_some_and(|u| Instant::now() >= u);
+            if late || asked() {
+                stop_trainer(pid, &job_id, &gone, if late { "past its deadline" } else { "the agent is stopping" });
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
 fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
     let (job_id, gone) = (job_id.to_string(), Arc::clone(gone));
     thread::spawn(move || stop_trainer(pid, &job_id, &gone, "D18 yield (before it started)"));
@@ -4631,9 +4791,102 @@ fn main() {
     }
 }
 
+/// The trainer's stdout as lines, decoded so that a byte that is not UTF-8
+/// costs one replacement character and not the run.
+///
+/// `lines()` fails on such a byte, and the `?` on it returned from
+/// `launch_trainer` before the trainer was stopped, the card released or the
+/// child waited: the trainer kept the GPU and blocked once its pipe filled,
+/// and the guard took this machine for one still training for the rest of
+/// the agent's life (W11). Python's piped stdout is cp1252 on Windows. A read
+/// that fails ends the lines, and the caller goes on to wait the child.
+/// Which trainer lines this agent's own output repeats.
+///
+/// Under the desktop app that output is `agent.log`, emptied only when the
+/// agent starts, and every line was repeated: one per step and one per token
+/// served, which fills a disk in a week-long job (W21). Every event is
+/// forwarded to the pool whether repeated or not; this is only the log.
+#[derive(Default)]
+struct Echo {
+    step_at: Option<Instant>,
+}
+
+/// Steps repeated in the log at most this often.
+const ECHO_STEP_EVERY: Duration = Duration::from_secs(30);
+
+impl Echo {
+    fn wants(&mut self, line: &str, now: Instant) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Said<'a> {
+            event: Option<&'a str>,
+        }
+        match serde_json::from_str::<Said>(line).ok().and_then(|s| s.event) {
+            Some("token") => false,
+            Some("step") => {
+                let due = self.step_at.is_none_or(|at| now.duration_since(at) >= ECHO_STEP_EVERY);
+                if due {
+                    self.step_at = Some(now);
+                }
+                due
+            }
+            _ => true,
+        }
+    }
+}
+
+fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
+    BufReader::new(out).split(b'\n').map_while(|chunk| match chunk {
+        Ok(mut bytes) => {
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        }
+        Err(e) => {
+            eprintln!("  reading trainer output: {e}");
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_coordinator_restarting_does_not_end_the_agent() {
+        // Unreachable, timed out or busy: asked again at the next poll.
+        assert!(!register_ends_agent(false, false));
+        // What another try cannot mend.
+        assert!(register_ends_agent(true, false));
+        assert!(register_ends_agent(false, true));
+    }
+
+    #[test]
+    fn the_log_repeats_what_is_said_not_every_step_and_token() {
+        let mut echo = Echo::default();
+        let t = Instant::now();
+        let step = r#"{"event": "step", "job_id": "j", "step": 4, "loss": 2.1}"#;
+        assert!(echo.wants(step, t), "the first step");
+        assert!(!echo.wants(step, t + Duration::from_secs(1)));
+        assert!(echo.wants(step, t + ECHO_STEP_EVERY), "then one every so often");
+        assert!(!echo.wants(r#"{"event": "token", "request": "r", "text": "the"}"#, t));
+        assert!(echo.wants(r#"{"event": "sync", "step": 9}"#, t));
+        assert!(echo.wants("Traceback (most recent call last):", t));
+        assert!(echo.wants("{not json", t));
+    }
+
+    #[test]
+    fn a_trainer_line_that_is_not_utf8_costs_a_character_not_the_run() {
+        let out: &[u8] = b"{\"event\":\"step\"}\r\ncaf\xe9 au lait\n{\"event\":\"done\"}\n";
+        // What the loop read with before, which ended the run at the second line.
+        assert!(BufReader::new(out).lines().nth(1).is_some_and(|l| l.is_err()));
+        let lines: Vec<String> = trainer_lines(out).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "{\"event\":\"step\"}");
+        assert!(lines[1].starts_with("caf") && lines[1].ends_with(" au lait"), "{}", lines[1]);
+        assert_eq!(lines[2], "{\"event\":\"done\"}");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -4878,6 +5131,99 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stage_leaves_behind_only_what_a_later_run_reads() {
+        let dir = std::env::temp_dir().join(format!("dscp-stage-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "j-resume.safetensors",
+            "j-resume.optim.safetensors",
+            "j-stage1.ckpt-40.safetensors",
+            "j-stage1.ckpt-40.optim.safetensors",
+            "j-stage1.sync-3.safetensors",
+            "j-stage1.global-4.safetensors",
+            "j-stage1.rng.json",
+            "j-stage1.safetensors",
+            "j-stage1.optim.safetensors",
+            "j-stage10.ckpt-40.safetensors",
+            "j-stage0.ckpt-40.safetensors",
+            "k-stage1.ckpt-40.safetensors",
+            "j-eval.json",
+        ];
+        for n in names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let left = || {
+            let mut v: Vec<String> =
+                std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+            v.sort();
+            v
+        };
+        // A run that stopped short: hibernated, yielded, cancelled.
+        clear_stage_files(&dir, "j", 1, false);
+        assert_eq!(
+            left(),
+            [
+                "j-eval.json",
+                "j-stage0.ckpt-40.safetensors",
+                "j-stage1.global-4.safetensors",
+                "j-stage1.optim.safetensors",
+                "j-stage1.rng.json",
+                "j-stage1.safetensors",
+                "j-stage10.ckpt-40.safetensors",
+                "k-stage1.ckpt-40.safetensors",
+            ]
+        );
+        // And one whose finished weights were delivered.
+        clear_stage_files(&dir, "j", 1, true);
+        assert_eq!(
+            left(),
+            [
+                "j-eval.json",
+                "j-stage0.ckpt-40.safetensors",
+                "j-stage10.ckpt-40.safetensors",
+                "k-stage1.ckpt-40.safetensors"
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_waited_on_is_stopped_when_the_agent_stops_or_its_time_is_up() {
+        // A model fetch, an eval and a verifier were waited on with nothing
+        // watching for a stop, so each ran on to its end (W17), and a verifier
+        // that hung blocked the agent for good (W18).
+        let mut fetch = Command::new("sleep").arg("30").spawn().unwrap();
+        let began = Instant::now();
+        let asked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&asked);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::Relaxed);
+        });
+        assert!(wait_unless(&mut fetch, || asked.load(Ordering::Relaxed)).unwrap_err().contains("shutdown"));
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+
+        for (until, asked) in [(Some(Instant::now() + Duration::from_millis(300)), false), (None, true)] {
+            let mut card = Command::new("sleep").arg("30").spawn().unwrap();
+            let gone = Arc::new(AtomicBool::new(false));
+            let began = Instant::now();
+            stop_when(card.id(), "job", &gone, until, move || asked);
+            let status = card.wait().unwrap();
+            gone.store(true, Ordering::Relaxed);
+            assert!(!status.success());
+            assert!(began.elapsed() < TRAINER_TERM_GRACE, "stopped by TERM, at {:?}", began.elapsed());
+        }
+        // And one that ends first is left alone.
+        let mut quick = Command::new("true").spawn().unwrap();
+        let gone = Arc::new(AtomicBool::new(false));
+        stop_when(quick.id(), "job", &gone, None, || false);
+        assert!(quick.wait().unwrap().success());
+        gone.store(true, Ordering::Relaxed);
     }
 
     #[test]

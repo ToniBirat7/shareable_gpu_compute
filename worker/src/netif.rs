@@ -221,6 +221,20 @@ pub fn endpoints() -> Vec<Endpoint> {
     endpoints_from(&locals())
 }
 
+/// Whether `now` says something the orchestrator has not been told in `told`.
+///
+/// A wired speed is what was negotiated, and a change is a different cable or
+/// port the planner should know of. A wireless one is the radio's rate of the
+/// moment on macOS (and likely Windows), which moves every few seconds: read
+/// as a change, the machine registered again at nearly every beat.
+pub fn changed(told: &[Endpoint], now: &[Endpoint]) -> bool {
+    told.len() != now.len()
+        || told.iter().zip(now).any(|(a, b)| {
+            (&a.addr, a.kind, &a.iface) != (&b.addr, b.kind, &b.iface)
+                || (a.kind != Kind::Wireless.label() && a.mbps != b.mbps)
+        })
+}
+
 /// The zones a link-local peer might be behind: every usable wired interface
 /// here that has a link-local IPv6 address of its own.
 pub fn zones_from(locals: &[Local]) -> Vec<(u32, String)> {
@@ -318,6 +332,20 @@ mod tests {
             mbps: if kind == Kind::Wired { 1000 } else { 0 },
             addrs: addrs.iter().map(|a| a.parse().unwrap()).collect(),
         }
+    }
+
+    #[test]
+    fn a_radio_changing_its_rate_is_not_a_new_interface() {
+        // The heartbeat compared whole endpoints, speed included, so a Mac on
+        // Wi-Fi registered again almost every thirty seconds (W24).
+        let at =
+            |kind: Kind, mbps: u64| Endpoint { addr: "10.0.0.5".into(), kind: kind.label(), iface: "en0".into(), mbps };
+        assert!(!changed(&[at(Kind::Wireless, 866)], &[at(Kind::Wireless, 702)]));
+        assert!(changed(&[at(Kind::Wired, 100)], &[at(Kind::Wired, 1000)]), "a faster cable is news");
+        assert!(changed(&[at(Kind::Wireless, 866)], &[at(Kind::Wired, 1000)]));
+        assert!(changed(&[at(Kind::Wireless, 866)], &[]));
+        let moved = Endpoint { addr: "10.0.0.9".into(), ..at(Kind::Wireless, 866) };
+        assert!(changed(&[at(Kind::Wireless, 866)], &[moved]));
     }
 
     #[test]

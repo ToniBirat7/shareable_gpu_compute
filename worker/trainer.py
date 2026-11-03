@@ -2247,6 +2247,13 @@ def outer_sync(
     # uploaded 96 bytes, took back 96 bytes, and trained on alone - a barrier
     # that cost a round trip per interval and averaged nothing.
     pretrain = getattr(args, "mode", "lora") == "pretrain"
+    # What an earlier sync that timed out uploaded is not sent again: this one
+    # is the group's next word. Left, every timeout over the relay kept a
+    # stage-sized file until the run ended (T12).
+    for old in mine.parent.glob(f"{mine.name.split('.sync-')[0]}.sync-*{mine.suffix}"):
+        if old != mine:
+            with contextlib.suppress(OSError):
+                old.unlink()
     try:
         if pretrain:
             count, size = save_weights(model, layers_of(model), args, mine)

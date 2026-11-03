@@ -54,10 +54,19 @@ const MAX_SHARED_CORPUS: u64 = 2 * 1024 * 1024 * 1024;
 const CORPUS_STALLS: u32 = 3;
 const CORPUS_RETRY: Duration = Duration::from_secs(2);
 
-/// Why a corpus transfer stopped: `Cut` is worth asking again, `Refused` is not.
-enum Failed {
+/// Why a transfer stopped: `Cut` is worth asking again, `Refused` is not.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Failed {
     Cut(String),
     Refused(String),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed::Cut(e) | Failed::Refused(e) => f.write_str(e),
+        }
+    }
 }
 
 /// A file to ask the orchestrator for, and what to call it when it fails.
@@ -600,9 +609,9 @@ pub fn card_index() -> u16 {
     static INDEX: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
     *INDEX.get_or_init(|| {
         index_of(card().as_deref(), |c| {
-            smi_on(Some(c.to_string()))
-                .args(["--query-gpu=index", "--format=csv,noheader"])
-                .output()
+            let mut cmd = smi_on(Some(c.to_string()));
+            cmd.args(["--query-gpu=index", "--format=csv,noheader"]);
+            output_within(cmd, PROBE_TIMEOUT)
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -615,6 +624,45 @@ pub fn card_index() -> u16 {
 fn index_of(card: Option<&str>, ask: impl FnOnce(&str) -> Option<String>) -> u16 {
     let Some(card) = card else { return 0 };
     card.parse().ok().or_else(|| ask(card).and_then(|i| i.lines().next()?.trim().parse().ok())).unwrap_or(0)
+}
+
+/// How long a look at the card or the session may take.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `cmd`'s status and stdout, or an error once it has run past `limit`, when
+/// it is killed.
+///
+/// `nvidia-smi` on a wedged driver does not come back, and it ran with no
+/// limit from the guard's thread every 2 s and from every heartbeat and
+/// registration: each of those threads stopped without a word (W20).
+pub fn output_within(mut cmd: Command, limit: Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    // Read beside, so that a child filling its pipe is not waited on forever.
+    let mut out = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
+    let reader = thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = out.read_to_end(&mut got);
+        got
+    });
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let stdout = reader.join().unwrap_or_default();
+            return Ok(std::process::Output { status, stdout, stderr: Vec::new() });
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{:?} ran longer than {limit:?}", cmd.get_program()),
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// `nvidia-smi`, asking about this worker's card only when one was chosen.
@@ -643,13 +691,15 @@ fn smi_on(card: Option<String>) -> Command {
 /// hide it for as long as nobody looked at the pool's list.
 pub fn card_missing() -> Option<String> {
     let c = card()?;
-    let ok = smi().args(["--query-gpu=index", "--format=csv,noheader"]).output().is_ok_and(|o| o.status.success());
+    let mut cmd = smi();
+    cmd.args(["--query-gpu=index", "--format=csv,noheader"]);
+    let ok = output_within(cmd, PROBE_TIMEOUT).is_ok_and(|o| o.status.success());
     if ok {
         return None;
     }
-    let listed = Command::new("nvidia-smi")
-        .arg("-L")
-        .output()
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.arg("-L");
+    let listed = output_within(cmd, PROBE_TIMEOUT)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -667,10 +717,9 @@ pub fn confine_to_card() {
 
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
-    if let Ok(out) = smi()
-        .args(["--query-gpu=name,memory.free,memory.total,compute_cap,uuid", "--format=csv,noheader,nounits"])
-        .output()
-    {
+    let mut cmd = smi();
+    cmd.args(["--query-gpu=name,memory.free,memory.total,compute_cap,uuid", "--format=csv,noheader,nounits"]);
+    if let Ok(out) = output_within(cmd, PROBE_TIMEOUT) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Some(line) = text.lines().next() {
@@ -1694,9 +1743,21 @@ impl Client {
         query: &[(&str, String)],
         path: &std::path::Path,
     ) -> Result<String, String> {
+        self.send_file_said(what, route, query, path).map_err(|e| e.to_string())
+    }
+
+    /// `send_file`, saying whether a failure is an answer or an outage: a 4xx
+    /// is the orchestrator's word, and sending again will not change it.
+    fn send_file_said(
+        &self,
+        what: &str,
+        route: &str,
+        query: &[(&str, String)],
+        path: &std::path::Path,
+    ) -> Result<String, Failed> {
         use std::io::{Seek, SeekFrom};
 
-        let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+        let unreadable = |e: std::io::Error| Failed::Refused(format!("cannot read {}: {e}", path.display()));
         let total = std::fs::metadata(path).map_err(unreadable)?.len();
         let digest = hex::encode(crate::storage::digest(path).map_err(unreadable)?);
         let post = |http: &reqwest::blocking::Client, api: &str| {
@@ -1709,6 +1770,7 @@ impl Client {
         let mut stalled = 0;
         loop {
             let sent = self.heavy(|http, api| {
+                let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
                 let mut file = std::fs::File::open(path).map_err(unreadable)?;
                 file.seek(SeekFrom::Start(from)).map_err(unreadable)?;
                 let req = post(http, api)
@@ -1726,7 +1788,7 @@ impl Client {
             });
             let cut = match sent {
                 Ok(resp) if resp.status().is_success() => {
-                    return resp.text().map_err(|e| format!("{what} reply could not be read: {e}"));
+                    return resp.text().map_err(|e| Failed::Cut(format!("{what} reply could not be read: {e}")));
                 }
                 Ok(resp) => {
                     let status = resp.status();
@@ -1737,30 +1799,45 @@ impl Client {
                     let misplaced = status == reqwest::StatusCode::CONFLICT
                         && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["detail"]["held"].is_u64());
                     if !misplaced {
-                        return Err(format!("{what} rejected with {status}: {text}"));
+                        let said = format!("{what} rejected with {status}: {text}");
+                        // A coordinator busy or between machines is not its answer.
+                        let outage = status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                        return Err(if outage { Failed::Cut(said) } else { Failed::Refused(said) });
                     }
                     "the orchestrator held another length than this try continued from".to_string()
                 }
                 Err(e) => e,
             };
             thread::sleep(CORPUS_RETRY);
-            let kept = self
+            let asked = self
                 .heavy(|http, api| {
                     Ok(post(http, api)
                         .header("content-range", format!("bytes */{total}"))
                         .timeout(Duration::from_secs(30)))
                 })
-                .ok()
-                .filter(|resp| resp.status().is_success())
-                .and_then(|resp| resp.json::<serde_json::Value>().ok())
-                .and_then(|v| v["held"].as_u64())
-                // All of it kept and no reply is a file the orchestrator never
-                // finished checking: sent again whole.
-                .filter(|kept| *kept < total)
-                .unwrap_or(0);
+                .ok();
+            let kept = match asked {
+                Some(resp) if resp.status().is_success() => resp
+                    .json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|v| v["held"].as_u64())
+                    // All of it kept and no reply is a file the orchestrator never
+                    // finished checking: sent again whole.
+                    .filter(|kept| *kept < total)
+                    .unwrap_or(0),
+                Some(resp) if resp.status().is_client_error() => {
+                    // Refused before a byte of the body was read (D14), which
+                    // reaches this end as a cut connection, not as the answer:
+                    // asked with no body, the answer arrives (W14).
+                    let status = resp.status();
+                    let text = resp.text().unwrap_or_default();
+                    return Err(Failed::Refused(format!("{what} rejected with {status}: {text}")));
+                }
+                _ => 0,
+            };
             stalled = if kept > from { 0 } else { stalled + 1 };
             if stalled >= UPLOAD_STALLS {
-                return Err(format!("{what} failed: {cut}; gave up with {kept} of {total} bytes kept"));
+                return Err(Failed::Cut(format!("{what} failed: {cut}; gave up with {kept} of {total} bytes kept")));
             }
             warn!("  {what} cut at {kept} of {total} bytes ({cut}); sending the rest");
             from = kept;
@@ -1771,10 +1848,10 @@ impl Client {
     ///
     /// Returns whether the step closed on this upload. Not an error either way:
     /// a stage that is not last simply waits, and the caller polls.
-    pub fn upload_sync(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<bool, String> {
-        let body = self.send_file("sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path)?;
+    pub fn upload_sync(&self, job_id: &str, outer_step: u32, path: &std::path::Path) -> Result<bool, Failed> {
+        let body = self.send_file_said("sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path)?;
         let v: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("sync upload reply was not JSON: {e}"))?;
+            serde_json::from_str(&body).map_err(|e| Failed::Refused(format!("sync upload reply was not JSON: {e}")))?;
         // `accepted: false` means this stage was late and the step is already
         // closed - which is a reason to go and fetch, not a reason to fail.
         Ok(v["closed"].as_bool().unwrap_or(false) || !v["accepted"].as_bool().unwrap_or(true))
@@ -2365,8 +2442,11 @@ impl Client {
                 resp.json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
             return Ok(Fetched::Told(v));
         }
-        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            // The part is longer than the file: not a resume point.
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
+            // The part is longer than the file: not a resume point. Asked again
+            // whole, once: with no part there is no range to refuse, and a
+            // server that refuses one anyway is answered below rather than
+            // asked until the stack runs out and the agent aborts (W12).
             let _ = std::fs::remove_file(temp);
             return self.fetch_once(ask, into, temp, placed);
         }
@@ -2580,7 +2660,7 @@ impl Client {
             // now rather than after the next job: a pool that learns about a
             // cable only when it next re-plans has planned without it.
             let now = netif::endpoints();
-            if ADVERTISED.read().map(|a| *a != now).unwrap_or(false) {
+            if ADVERTISED.read().map(|a| netif::changed(&a, &now)).unwrap_or(false) {
                 println!("  interfaces changed; registering again");
                 if let Err(e) = this.register() {
                     error!("  re-register failed: {e}");
@@ -3101,6 +3181,37 @@ mod corpus_tests {
         assert_eq!(served.join().unwrap().len(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_does_not_come_back_is_stopped_at_its_limit() {
+        // `nvidia-smi` on a wedged driver ran with no limit, from the guard's
+        // thread every 2 s and from every heartbeat (W20).
+        let began = std::time::Instant::now();
+        let mut hung = Command::new("sleep");
+        hung.arg("30");
+        let err = output_within(hung, Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        let mut fine = Command::new("echo");
+        fine.arg("card");
+        let out = output_within(fine, PROBE_TIMEOUT).unwrap();
+        assert!(out.status.success() && out.stdout == b"card\n");
+    }
+
+    #[test]
+    fn a_range_refused_with_no_range_asked_is_an_answer_not_a_retry() {
+        // `fetch_once` asked again at every 416 with no limit, and with no part
+        // kept it sends no range: a broken proxy that answers 416 anyway ran the
+        // stack out and aborted the agent, heartbeat and all (W12). Asked
+        // again, this would have found nobody listening and said so instead.
+        let (c, served) = orchestrator(vec![reply("416 Range Not Satisfiable", "", b"")]);
+        let (_scratch, into) = scratch("adapter");
+        let _ = std::fs::remove_file(into.with_extension("part"));
+        let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
+        assert!(err.contains("416"), "{err}");
+        assert_eq!(served.join().unwrap().len(), 1);
+    }
+
     #[test]
     fn a_kept_part_the_pool_cannot_continue_is_dropped_not_joined() {
         // A server that ignores the range sends the whole file: appending that
@@ -3291,6 +3402,52 @@ mod corpus_tests {
         assert!(err.contains("no longer holds the weights at step 40") && err.contains("step 20"), "{err}");
         served.join().unwrap();
         assert!(!into.exists());
+    }
+
+    #[test]
+    fn a_sync_upload_the_orchestrator_refuses_is_said_to_be_refused() {
+        // Every failure looked alike, so a refused upload was hashed and sent
+        // again every 500 ms for the step's eight minutes, over the uplink the
+        // other groups needed (W14). The orchestrator refuses before reading a
+        // byte of the body (D14), and this end sees that as a cut; the probe
+        // that follows a cut carries no body and gets the answer. One that is
+        // busy is still worth asking again.
+        let (_scratch, path) = scratch("upload-refused");
+        let path = path.with_file_name("sync-refused.safetensors");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![7u8; 4_000_000]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "lab0", 1, 47600).unwrap();
+        let refusal = br#"{"detail":"lab0 is not a stage of job j"}"#;
+        let answered = thread::spawn(move || {
+            // The refusal before the body, then to the probe; then a busy one
+            // that read the body as a server ordinarily does.
+            let script: [(Vec<u8>, bool); 3] = [
+                (reply("409 Conflict", "content-type: application/json\r\n", refusal), false),
+                (reply("409 Conflict", "content-type: application/json\r\n", refusal), false),
+                (reply("503 Service Unavailable", "", b"handing over"), true),
+            ];
+            for (said, whole) in script {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 65536];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = sock.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                }
+                let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let mut body = got.len() - at;
+                while whole && body < 4_000_000 {
+                    body += sock.read(&mut buf).unwrap();
+                }
+                sock.write_all(&said).unwrap();
+            }
+        });
+        let refused = c.upload_sync("j", 3, &path).unwrap_err();
+        assert!(matches!(&refused, Failed::Refused(e) if e.contains("not a stage")), "{refused:?}");
+        let busy = c.upload_sync("j", 3, &path).unwrap_err();
+        assert!(matches!(&busy, Failed::Cut(e) if e.contains("503")), "{busy:?}");
+        answered.join().unwrap();
     }
 
     #[test]

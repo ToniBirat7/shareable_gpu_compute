@@ -255,6 +255,27 @@ fn local_path(url: &str) -> Option<PathBuf> {
     String::from_utf8(out).ok().map(PathBuf::from)
 }
 
+/// What a small answer may be. `SHA256SUMS` of every asset and its signature
+/// are a few kilobytes, GitHub's latest-release record and a coordinator's
+/// JSON replies less than this.
+pub(crate) const SMALL_MAX: u64 = 1 << 20;
+/// What one release asset may be. The largest, the runtime's Python, is 67 MB.
+pub(crate) const DOWNLOAD_MAX: u64 = 4 << 30;
+
+/// At most `limit` bytes of `r`, or a refusal if it had more.
+///
+/// Nothing bounded a download (W13): a forged version answer, from a hostile
+/// coordinator or from the path to a pool that is not sealed, sent `align`
+/// to stream gigabytes into `SHA256SUMS` in memory, and the agent was killed.
+pub(crate) fn read_capped(r: impl Read, limit: u64, what: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    r.take(limit + 1).read_to_end(&mut out).map_err(|e| format!("reading {what} failed: {e}"))?;
+    if out.len() as u64 > limit {
+        return Err(format!("{what} is longer than {limit} bytes; refused"));
+    }
+    Ok(out)
+}
+
 fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
     if let Some(path) = local_path(url) {
         return std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()));
@@ -263,7 +284,7 @@ fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, S
     if !resp.status().is_success() {
         return Err(format!("GET {url} returned {}", resp.status()));
     }
-    resp.bytes().map(|b| b.to_vec()).map_err(|e| format!("reading {url} failed: {e}"))
+    read_capped(resp, SMALL_MAX, url)
 }
 
 /// Stream a URL to a file, printing progress. Returns the bytes written.
@@ -278,8 +299,13 @@ pub(crate) fn download_to(client: &reqwest::blocking::Client, url: &str, dest: &
             return Err(format!("GET {url} returned {}", resp.status()));
         }
         let total = resp.content_length().unwrap_or(0);
+        if total > DOWNLOAD_MAX {
+            return Err(format!("GET {url} would send {total} bytes, more than any release asset; refused"));
+        }
         (Box::new(resp), total)
     };
+    // What it said it would send, or the most any asset is (W13).
+    let limit = if total > 0 { total } else { DOWNLOAD_MAX };
     let mut file = std::fs::File::create(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let mut buf = vec![0u8; 1 << 16];
     let mut done: u64 = 0;
@@ -289,8 +315,11 @@ pub(crate) fn download_to(client: &reqwest::blocking::Client, url: &str, dest: &
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
         done += n as u64;
+        if done > limit {
+            return Err(format!("GET {url} sent more than {limit} bytes; refused"));
+        }
+        file.write_all(&buf[..n]).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
         // Every 4 MB rather than every chunk: a progress line per 64 KB is
         // thousands of lines in a log file nobody can then read.
         if done - last_shown >= 4 << 20 {
@@ -567,6 +596,41 @@ mod tests {
     /// the public half.
     const SELFTEST: &[u8] = b"dscp release key self-test\n";
     const SELFTEST_SIG: &[u8] = include_bytes!("../release-key.selftest.sig");
+
+    /// One HTTP answer, `head` then `body`, to the first connection.
+    fn answer_once(head: String, body: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/SHA256SUMS", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.write_all(&body);
+        });
+        url
+    }
+
+    #[test]
+    fn a_small_answer_that_is_not_small_is_refused_not_held() {
+        // `SHA256SUMS` was read whole into memory for up to ten minutes: a forged
+        // version answer sent `align` to stream gigabytes into it (W13).
+        let n = SMALL_MAX as usize + 10;
+        let url = answer_once(format!("HTTP/1.1 200 OK\r\ncontent-length: {n}\r\n\r\n"), vec![b'x'; n]);
+        let err = get_bytes(&http().unwrap(), &url).unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+        assert_eq!(read_capped(&b"small"[..], 16, "x").unwrap(), b"small");
+    }
+
+    #[test]
+    fn a_download_larger_than_any_asset_is_refused_before_a_byte_is_written() {
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", DOWNLOAD_MAX + 1);
+        let url = answer_once(head, Vec::new());
+        let dest = std::env::temp_dir().join(format!("dscp-w13-{}", std::process::id()));
+        let err = download_to(&http().unwrap(), &url, &dest).unwrap_err();
+        assert!(err.contains("more than any release asset"), "{err}");
+        assert!(!dest.exists());
+    }
 
     #[test]
     fn a_release_on_a_disk_is_read_from_its_file_url_spaces_and_all() {

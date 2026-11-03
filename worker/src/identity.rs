@@ -91,13 +91,16 @@ impl Identity {
     pub fn load_or_create(home: &Path) -> Result<Self, String> {
         let path = key_path(home);
         if let Ok(raw) = fs::read(&path) {
-            let bytes: [u8; 32] = raw
-                .get(..32)
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| format!("{} is not a 32-byte key", path.display()))?;
-            let key = SigningKey::from_bytes(&bytes);
-            let id = device_id(&key.verifying_key().to_bytes());
-            return Ok(Self { key, device_id: id });
+            if let Some(bytes) = raw.get(..32).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
+                let key = SigningKey::from_bytes(&bytes);
+                let id = device_id(&key.verifying_key().to_bytes());
+                return Ok(Self { key, device_id: id });
+            }
+            // Short: the first write stopped part of the way, a crash or a full
+            // disk, before the key was ever returned, so nothing enrolled with
+            // it. Every start refused it from then on and never made another,
+            // and the machine's identity was gone for good (W22).
+            eprintln!("  {} holds {} bytes, not a key; making a new one", path.display(), raw.len());
         }
         let mut seed = [0u8; 32];
         getrandom::getrandom(&mut seed).map_err(|e| format!("no entropy: {e}"))?;
@@ -125,10 +128,15 @@ pub fn key_path(home: &Path) -> PathBuf {
 /// Creating the file and then tightening it leaves a window in which the key is
 /// world-readable, and the window is exactly as long as the write - which on a
 /// shared lab filesystem is long enough.
+///
+/// And whole, or not at all: written beside, synced, then renamed. Written in
+/// place, a first run stopped part of the way left a short key (W22).
 fn write_private(path: &Path, seed: &[u8; 32]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
+    let part = path.with_extension("key.part");
+    let _ = fs::remove_file(&part);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -136,9 +144,11 @@ fn write_private(path: &Path, seed: &[u8; 32]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut fh = opts.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    fh.write_all(seed).map_err(|e| format!("{}: {e}", path.display()))?;
-    fh.sync_all().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut fh = opts.open(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    fh.write_all(seed).map_err(|e| format!("{}: {e}", part.display()))?;
+    fh.sync_all().map_err(|e| format!("{}: {e}", part.display()))?;
+    drop(fh);
+    fs::rename(&part, path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -189,6 +199,22 @@ mod tests {
         assert_eq!(one.device_id, again.device_id, "the key was not persisted");
         assert_eq!(one.public_key_hex(), again.public_key_hex());
         assert_eq!(one.device_id.len(), 32);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_key_cut_short_by_a_crash_is_made_again_not_refused_forever() {
+        // Written in place, a first run stopped part of the way left a short
+        // file, and every start after said "not a 32-byte key" and never made
+        // another (W22).
+        let dir = tempdir("short");
+        fs::create_dir_all(key_path(&dir).parent().unwrap()).unwrap();
+        fs::write(key_path(&dir), [7u8; 5]).unwrap();
+        let made = Identity::load_or_create(&dir).expect("a short key is no key");
+        assert_eq!(fs::read(key_path(&dir)).unwrap().len(), 32);
+        assert!(!key_path(&dir).with_extension("key.part").exists());
+        let again = Identity::load_or_create(&dir).expect("second run");
+        assert_eq!(made.device_id, again.device_id, "the new key was not kept");
         fs::remove_dir_all(&dir).ok();
     }
 

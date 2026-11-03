@@ -22,7 +22,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -535,14 +535,26 @@ impl Inbox {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (plan, job, dir, halt) = (plan.clone(), job.to_string(), dir.to_path_buf(), Arc::clone(&stop));
+        // A connection is a thread until its hello is read, and anybody on the
+        // network can open one: no more at once than the plan's peers could
+        // send, two files each, and the rest are closed unread.
+        let most = plan.members.len() * 2;
+        let busy = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
             while !halt.load(Ordering::Relaxed) {
                 match listener.accept() {
+                    Ok((s, _)) if busy.load(Ordering::Relaxed) >= most => drop(s),
                     Ok((s, _)) => {
                         let (tx, plan, job, dir) = (tx.clone(), plan.clone(), job.clone(), dir.clone());
-                        thread::spawn(move || {
+                        let held = Arc::clone(&busy);
+                        held.fetch_add(1, Ordering::Relaxed);
+                        let spawned = thread::Builder::new().spawn(move || {
                             let _ = tx.send(receive(s, &plan, &job, step, &dir));
+                            held.fetch_sub(1, Ordering::Relaxed);
                         });
+                        if spawned.is_err() {
+                            busy.fetch_sub(1, Ordering::Relaxed);
+                        }
                     }
                     Err(_) => thread::sleep(Duration::from_millis(20)),
                 }
@@ -851,6 +863,42 @@ mod tests {
         // And a peer nobody answers for is not dialled for a full exchange.
         let gone = Member { node: "c".into(), candidates: vec![] };
         assert!(dial(&gone, began + Duration::from_secs(60), &GaveUp).is_err());
+        drop(inbox);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn connections_past_what_the_peers_could_send_are_closed_unread() {
+        // Each connection was a thread waiting up to a minute for its hello,
+        // so anybody on the network could exhaust the machine's threads during
+        // an exchange, and a failed spawn ended the listener (W23).
+        let d = tmp("flood");
+        let port = a_free_port();
+        let plan = plan_for(0, port, &["a", "b"]);
+        let mut inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
+        let idle: Vec<TcpStream> = (0..20).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let open = idle
+            .iter()
+            .filter(|s| {
+                let mut r: &TcpStream = s;
+                r.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                !matches!(r.read(&mut [0u8; 1]), Ok(0))
+            })
+            .count();
+        assert_eq!(open, plan.members.len() * 2, "held unread, the rest closed");
+        // Once they go, the places are free for the real peer.
+        drop(idle);
+        let file = d.join("src.safetensors");
+        std::fs::write(&file, vec![7u8; 1 << 10]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let hello = || Hello::signed("t0k3n", "job", 3, "b", "part", 1 << 10, sha256_of(&file).unwrap()).unwrap();
+        let mut sent = send(&plan.members[0], "t0k3n", hello(), &file, deadline, &Quiet);
+        while sent.is_err() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            sent = send(&plan.members[0], "t0k3n", hello(), &file, deadline, &Quiet);
+        }
+        sent.unwrap();
+        inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         drop(inbox);
         std::fs::remove_dir_all(&d).unwrap();
     }

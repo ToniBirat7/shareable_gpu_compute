@@ -123,20 +123,22 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | ID | Where | Defect | Status |
 |---|---|---|---|
 | M6 | `daemon/node/workers.py` | Link measurements were memory-only and lost at every coordinator restart | Fixed `1aea839`, reproduced in a test |
-| W11 | `worker/src/main.rs:3258` | One non-UTF-8 line of trainer output abandons a running trainer | Open, traced |
-| W12 | `worker/src/client.rs:2306` | `fetch_once` recurses without a limit on 416 and can overflow the stack | Open, traced |
-| W13 | `worker/src/release.rs:225` | Downloads have no size cap (`SHA256SUMS` is read whole into memory) | Open, traced |
-| W14 | `worker/src/main.rs:3692` | A refused sync upload is re-hashed and re-sent every 500 ms for 8 minutes | Open, traced |
-| W15, T12 | `worker/src/main.rs:3157`, `daemon/api/orchestrator.py:2640` | `adapters/` and resume files grow without bound; a resume sends the whole model and its moments to every stage | Open, traced |
-| W16 | `worker/src/main.rs:2439` | One failed re-registration after "unregistered" ends the agent | Open, traced |
-| W17 | `worker/src/main.rs:866` | A stop request is ignored while a model fetch, verifier or eval runs | Open, traced |
-| W18 | `worker/src/main.rs:2423` | The verifier runs GPU work with no guard commit and no deadline | Open, traced |
-| W19 | `worker/src/vote.rs:229` | The election server serves one connection at a time with no overall deadline | Open, traced |
-| W20 | `worker/src/guard.rs:543` | `nvidia-smi` and compositor tools run every 2 s with no timeout | Open, traced |
-| W21 | `worker/src/main.rs:3259` | Every trainer line is echoed into `agent.log`, which is never rotated | Open, traced |
-| W22 | `worker/src/identity.rs:128` | The device key is written in place; a crash leaves a short key and the identity is lost | Open, traced |
-| W23 | `worker/src/peer.rs:538` | The peer-sync listener spawns a thread per connection before any check | Open, traced |
-| W24 | `worker/src/client.rs:2521` | Re-registers when a Wi-Fi link rate changes (macOS, Windows) | Open, suspected |
+| W11 | `worker/src/main.rs:3258` | One non-UTF-8 line of trainer output abandons a running trainer | Fixed `e9b7300`, red in its test |
+| W12 | `worker/src/client.rs:2306` | `fetch_once` recurses without a limit on 416 and can overflow the stack | Fixed `e9b7300`, pinned by a test |
+| W13 | `worker/src/release.rs:225` | Downloads have no size cap (`SHA256SUMS` is read whole into memory) | Fixed `baea3fb`, pinned by a test |
+| W14 | `worker/src/main.rs:3692` | A refused sync upload is re-hashed and re-sent every 500 ms for 8 minutes | Fixed `e9b7300`, pinned by a test |
+| W15 | `worker/src/main.rs:3157` | `adapters/` grows without bound: resume copies, unsent checkpoint copies, timed-out sync uploads and delivered stage weights are never removed | Fixed `3fabd2a`, pinned by a test |
+| W15b | `worker/src/main.rs` `clear_stage_files`, `worker/src/storage.rs:67` | A cancelled job's newest `.global-N` (stage-sized) and `.rng.json` stay for good; `adapters/` is `Kept`, so `dscp storage clear` refuses it | Open, traced |
+| T12 | `daemon/api/orchestrator.py:2640` | A resume sends every stage the whole model and its moments, and hashes the file again on every request (the `.sync-N` left by a timed-out sync: fixed in `3fabd2a`, red in its test) | Open, traced |
+| W16 | `worker/src/main.rs:2439` | One failed re-registration after "unregistered" ends the agent | Fixed `e9b7300`, pinned by a test |
+| W17 | `worker/src/main.rs:866` | A stop request is ignored while a model fetch, verifier or eval runs | Fixed `e9b7300`, pinned by a test |
+| W18 | `worker/src/main.rs:2423` | The verifier runs GPU work with no guard commit and no deadline | Fixed `e9b7300`, pinned by a test |
+| W19 | `worker/src/vote.rs:229` | The election server serves one connection at a time with no overall deadline | Fixed `ad47fde`, pinned by a test |
+| W20 | `worker/src/guard.rs:543` | `nvidia-smi` and compositor tools run every 2 s with no timeout | Fixed `e9b7300`, pinned by a test |
+| W21 | `worker/src/main.rs:3259` | Every trainer line is echoed into `agent.log`, which is never rotated | Fixed `e9b7300`, pinned by a test |
+| W22 | `worker/src/identity.rs:128` | The device key is written in place; a crash leaves a short key and the identity is lost | Fixed `dedfbcc`, pinned by a test |
+| W23 | `worker/src/peer.rs:538` | The peer-sync listener spawns a thread per connection before any check | Fixed `74fc18b`, red in its test |
+| W24 | `worker/src/client.rs:2521` | Re-registers when a Wi-Fi link rate changes (macOS, Windows) | Fixed `e9b7300`, pinned by a test; the macOS rate itself not seen |
 | D10 | `daemon/api/auth.py:200` | A non-ASCII bearer raises in `compare_digest`: a 500 on open routes | Fixed `39eab41`, red through the routes, the invitation and the stage proof |
 | D12, U14 | `daemon/api/orchestrator.py:1676` | `GET /jobs` is unbounded, carries full curves and outputs, and is refetched about once a second per viewer | Fixed `377c0a4`, 1.23 MB to 0.01 MB for two jobs, 12 to 2 fetches in 12 s of progress, end to end |
 | D12b | `daemon/api/orchestrator.py:1772` | A job's own record carries every answer, so a page watching a generation job fetches all of them at each event (1.2 MB a second for 40) | Open, measured |
