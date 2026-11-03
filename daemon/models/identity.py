@@ -197,6 +197,7 @@ class Challenges:
 
         `hmac.compare_digest` on the device id: this runs before any signature
         has been checked, so it is reachable by anyone who can reach the port.
+        As bytes, because on a str that is not ASCII it raises (D10).
         """
         now = time.time() if at is None else at
         self._sweep(now)
@@ -205,7 +206,7 @@ class Challenges:
             return False
         if now - got.issued_at > self.ttl:
             return False
-        return hmac.compare_digest(got.device_id, device)
+        return hmac.compare_digest(got.device_id.encode(), device.encode())
 
     def _sweep(self, now: float) -> None:
         for nonce, got in list(self._live.items()):

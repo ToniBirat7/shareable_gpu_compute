@@ -522,3 +522,13 @@ def test_the_deadline_is_restored_so_a_cold_step_is_not_killed(pair):
     assert a.gettimeout() is None and b.gettimeout() is None
     _both(a, b, token, token)
     assert a.gettimeout() is None and b.gettimeout() is None
+
+
+def test_a_proof_that_is_not_ascii_is_not_our_peer():
+    """Anyone who reaches a stage's port writes the proof. `compare_digest`
+    raised TypeError on a str that is not ASCII, past every handler that
+    expects `NotOurPeer` (D10)."""
+    from daemon.net.wire import NotOurPeer, _proved
+
+    with pytest.raises(NotOurPeer):
+        _proved({"proof": "\xe9" * 64}, "ab" * 32)

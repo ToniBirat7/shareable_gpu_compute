@@ -295,6 +295,25 @@ async def test_a_forged_token_does_not_verify(client):
         assert r.status_code == 401, forged
 
 
+async def test_a_bearer_that_is_not_ascii_is_refused_not_a_crash(client):
+    """`hmac.compare_digest` raises on a str that is not ASCII, so one byte in
+    a header made the open fleet read and every route that checks a token
+    answer 500 (D10). So did a worker token whose epoch is a digit `int()`
+    refuses, such as a superscript two."""
+    await enrol(client, "lab0")
+    for value in ("Bearer \xe9", "Bearer lab0.\xb2." + "0" * 64):
+        odd = {"authorization": value.encode("latin-1")}
+        r = await client.get("/api/v1/workers", headers=odd)
+        assert r.status_code == 200, (value, r.status_code)
+        for path, body in (
+            ("/api/v1/workers/register", {"node_id": "lab9", "tier": 1, "vram_free_gb": 8.0}),
+            ("/api/v1/workers/heartbeat", {"node_id": "lab0"}),
+            ("/api/v1/jobs", {"model_name": "m", "config": {}}),
+        ):
+            r = await client.post(path, json=body, headers=odd)
+            assert r.status_code == 401, (value, path, r.status_code)
+
+
 # ───────────────────────── a machine's share ─────────────────────────
 
 

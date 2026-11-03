@@ -643,7 +643,8 @@ def _nonce(got: dict[str, Any]) -> str:
 def _proved(got: dict[str, Any], want: str) -> None:
     import hmac
 
-    if not hmac.compare_digest(str(got.get("proof", "")), want):
+    # As bytes: on a str that is not ASCII `compare_digest` raises (D10).
+    if not hmac.compare_digest(str(got.get("proof", "")).encode(), want.encode()):
         raise NotOurPeer(
             "peer could not prove it holds the job token; it is not a stage of this job"
         )

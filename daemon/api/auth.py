@@ -161,7 +161,10 @@ def _parts(token: str) -> tuple[str, str, str] | None:
     """A worker token's `node.epoch.mac`, read from the right: a name may hold
     dots, and an epoch and a MAC never do."""
     parts = token.rsplit(".", 2)
-    if len(parts) != 3 or not parts[0] or not parts[2] or not parts[1].isdigit():
+    # `isdigit` alone takes a superscript two, which `int` then refuses (D10).
+    if len(parts) != 3 or not parts[0] or not parts[2] or not (
+        parts[1].isascii() and parts[1].isdigit()
+    ):
         return None
     return parts[0], parts[1], parts[2]
 
@@ -207,6 +210,15 @@ def probe_secret() -> str:
     return hmac.new(_SALT, b"link-probe", sha256).hexdigest()
 
 
+def same(given: str, kept: str) -> bool:
+    """Compare a presented value with a kept one in constant time.
+
+    As bytes: `hmac.compare_digest` raises on a str that is not ASCII, and a
+    header is whatever the caller sent, so one odd byte answered 500 on every
+    route that checks a token (D10)."""
+    return hmac.compare_digest(given.encode(), kept.encode())
+
+
 def presented(request: Request) -> str:
     """The bearer value a request carries, or the empty string."""
     header = request.headers.get("authorization", "")
@@ -226,7 +238,7 @@ def require_enrolment(request: Request) -> None:
     """The shared secret. Buys the right to register, and nothing else."""
     if not enabled():
         return
-    if not hmac.compare_digest(presented(request), _enrolment_secret):
+    if not same(presented(request), _enrolment_secret):
         log.warning("enrolment refused", path=request.url.path)
         raise _deny(
             "joining needs an invitation that has not expired, or the pool's "
@@ -239,13 +251,13 @@ def require_operator(request: Request) -> None:
     if not enabled():
         return
     given = presented(request)
-    if _operator_token and hmac.compare_digest(given, _operator_token):
+    if _operator_token and same(given, _operator_token):
         return
     # The enrolment secret is accepted here too. A pool that set one secret and
     # not the other should work rather than lock its owner out of their own
     # orchestrator, and whoever holds the enrolment secret can already enrol a
     # worker - so this grants nothing they could not take.
-    if not _operator_token and hmac.compare_digest(given, _enrolment_secret):
+    if not _operator_token and same(given, _enrolment_secret):
         return
     log.warning("operator action refused", path=request.url.path)
     raise _deny("this needs the operator token")
@@ -262,7 +274,7 @@ def token_node(token: str) -> str | None:
     if parts is None:
         return None
     claimed, epoch_s, mac = parts
-    if not hmac.compare_digest(mac, hmac.new(
+    if not same(mac, hmac.new(
         _SALT, f"{claimed}:{epoch_s}".encode(), sha256
     ).hexdigest()):
         return None
@@ -289,7 +301,7 @@ def verify_worker(request: Request, node_id: str = "") -> str:
     if parts is None:
         raise _deny("this needs a worker token from POST /workers/register")
     claimed, epoch_s, mac = parts
-    if not hmac.compare_digest(mac, hmac.new(
+    if not same(mac, hmac.new(
         _SALT, f"{claimed}:{epoch_s}".encode(), sha256
     ).hexdigest()):
         log.warning("worker token rejected", node_id=claimed, path=request.url.path)

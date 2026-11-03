@@ -323,9 +323,11 @@ class Pool:
         if len(parts) != 4 or parts[0] != INVITE_PREFIX:
             return None
         _, expires_s, tier_s, mac = parts
-        if not expires_s.isdigit() or tier_s not in ("1", "2"):
+        # As bytes, and the expiry ASCII digits: a header is whatever the caller
+        # sent, and either way a stray character raised instead of refusing (D10).
+        if not (expires_s.isascii() and expires_s.isdigit()) or tier_s not in ("1", "2"):
             return None
-        if not hmac.compare_digest(mac, self._mac(int(expires_s), int(tier_s))):
+        if not hmac.compare_digest(mac.encode(), self._mac(int(expires_s), int(tier_s)).encode()):
             return None
         now = time.time() if at is None else at
         if now >= int(expires_s):
