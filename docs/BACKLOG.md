@@ -34,7 +34,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T5 | `daemon/scheduler/jobs.py:2587` | The streaming freeze labels a resume file with one step and fills it with shards from other steps | Open, traced |
 | I1 | `daemon/api/openai.py:87` | An out-of-range `seed` raises in the first stage and fails the served model for everyone | Open, traced |
 | U1 | `dashboard/components/theme.tsx:19` | Unguarded `localStorage` in every page's header and no error boundary: a browser with site data blocked gets a blank page | Open, traced |
-| U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Open, traced |
+| U2 | `desktop/src-tauri/src/agent.rs:108` | A `status.json` that is JSON but not an object panics, and the desktop is built `panic = "abort"` | Fixed `1495d75`, red in a test (the GUI was not launched) |
 | S2 | `worker/src/release.rs:54` | The self-update asset is hard-coded to Linux: a Windows or macOS build would replace itself with a Linux binary | Open, latent until a non-Linux build ships |
 
 ## P1
