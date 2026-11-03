@@ -422,6 +422,23 @@ def test_a_barrier_nobody_will_arrive_at_closes_on_its_own(running_three_groups)
     assert job.group_missed_syncs.get(2) == 1
 
 
+def test_who_has_arrived_is_counted_without_reading_a_model(running_three_groups, monkeypatch):
+    """Asking who the open outer step waits for read every stage's upload into
+    memory, under the shared lock: on every 202 poll (two a second per waiting
+    stage), every dispatcher tick and every `GET /jobs`. 269 MB a stage on the
+    pilot's 135M model; several GB at 1-2B on a 7 GB coordinator (D1). Who has
+    arrived is in the rows."""
+    reg, store, q, job = running_three_groups
+    assert accept_sync(q, job, "lab0", adapter_bytes(range(4)), 0, at=time.time())["closed"] is False
+
+    def read(*_a, **_k):
+        raise AssertionError("read a model's bytes to count who has arrived")
+
+    monkeypatch.setattr(store, "adapter_shards", read)
+    assert q.sync_open(job) is True
+    assert set(q.sync_waiting_for(job, 0)) == {1, 2}
+
+
 def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
     running_three_groups,
 ):

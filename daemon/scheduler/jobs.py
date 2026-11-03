@@ -4058,7 +4058,9 @@ class JobQueue:
         """
         if self.store is None:
             return {}
-        have = self._sync_arrivals(job, outer_step)
+        # The rows, never the uploads: this is asked on every poll and every
+        # tick, under the lock, and the bytes are a model per stage (D1).
+        have = {n for n, step in self._sync_steps(job).items() if step == outer_step}
         out: dict[int, list[str]] = {}
         for group_id, nodes in self.groups(job).items():
             late = [n for n in nodes if n not in have]
@@ -4087,10 +4089,8 @@ class JobQueue:
         if self.store is None:
             return {}
         blobs = self.store.adapter_shards(job.job_id, kind="sync")
-        return {
-            n: b for n, b in blobs.items()
-            if self._sync_steps(job).get(n) == outer_step
-        }
+        steps = self._sync_steps(job)
+        return {n: b for n, b in blobs.items() if steps.get(n) == outer_step}
 
     @guarded
     def _sync_steps(self, job: Job) -> dict[str, int]:
