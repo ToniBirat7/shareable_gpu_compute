@@ -81,7 +81,12 @@ What the planner should do with it, by workload:
 This is small, testable on namespaces (`netns_uplink.py` already shapes a link like the relay), and is the next build in this lane after A8.
 
 The measurement is built (2026-11-03): `GET /workers` carries each machine's `uplink_mb_s`, the median of its last five sync uploads of a megabyte or more, timed as the coordinator reads the body; the fleet card and the app's Network page show it.
-The refusal for pre-training is the remaining half.
+The refusal for pre-training is the remaining half, designed here and not built:
+
+- **Where.** The peers the planner is handed for a `pretrain` job: `plan`, `replan_group` and `try_admit_group`'s candidates. LoRA is never refused on it.
+- **The rule.** A machine whose share of a sync, at its measured `uplink_mb_s`, takes longer than the interval: `2 x stage sync bytes / uplink` (up and back; the relay is near symmetric) against `sync_every x` the per-update time of the job's slowest group, which `_retune_rates` already reads. Unknown is not slow: a machine that has never synced, or a job that has not stepped, is not refused.
+- **Who says it.** Machine problems are raised by the worker (`status::raise`), and the coordinator has no path of its own for them. So the sync reply carries the coordinator's reading (`uplink_mb_s`, and the interval it was judged against), and the worker raises `uplink-slow` from it, in the catalogue's words: the rate, how long a pre-training sync of its share would take, the interval, and that LoRA jobs still use it; the remedy is a direct path (3.1).
+- **The test.** `netns_uplink.py` already shapes a link like the relay: a pre-training job on two machines, one shaped, is planned without it once it has synced, and the shaped one shows the problem.
 
 ### 3.3 The algorithm: a smaller sync (research)
 
