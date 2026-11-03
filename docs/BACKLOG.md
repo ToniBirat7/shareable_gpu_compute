@@ -144,8 +144,8 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D14 | `daemon/api/orchestrator.py:2014,2330` | Cut uploads leave `.part` files; a refused sync upload leaves its file (the sibling of `464e9ad`) | Fixed `07ab558`, red through the route and the receiver |
 | D15 | `daemon/models/identity.py:235`, `daemon/node/workers.py:551` | Maps keyed by values clients choose are never pruned | Fixed `9771bfc`, red for the limiter, the link and port routes, the corpus claims and the turn order |
 | D16 | `daemon/store/sqlite.py:581` | The store never rolls back, and does nothing about a corrupt file at start | Fixed `6e2ce1b`, red for the half write and the damaged file; the coordinator on a damaged file says so once and exits |
-| D17 | `daemon/api/orchestrator.py:2421` | Two fetches of one sync slice can delete each other's file | Open, suspected |
-| D18 | `daemon/models/identity.py:187` | The challenge store is not thread-safe | Open, suspected |
+| D17 | `daemon/api/orchestrator.py:2421` | Two fetches of one sync slice can delete each other's file | Fixed `c386f8f`, reproduced with two fetches interleaved |
+| D18 | `daemon/models/identity.py:187` | The challenge store is not thread-safe | Fixed `26b71d0`, reproduced with eight threads, four runs in four |
 | T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Open, traced |
 | T13 | `daemon/models/fetch.py:105` | No `HF_TOKEN` and no revision pin; gated models fail with a raw 401; the mirror token is sent to the Hub | Open, traced |
 | T14 | `worker/src/main.rs:3164` | Checkpoints every 20 steps from launch, not aligned to syncs, not sized to cost | Open, traced |
