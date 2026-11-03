@@ -5110,6 +5110,28 @@ def _average_outer_step(
     queue: JobQueue, job: Job, outer_step: int, now: float,
     ready: dict[int, list[str]], late: dict[int, list[str]],
 ) -> dict[str, Any]:
+    """The step over the groups that arrived, less any whose weights are not
+    finite. Those close as having missed it (counted, their lease returned,
+    dropped after `max_missed_syncs`) and load the new weights at the next one.
+    Before this a NaN group was averaged into everyone at the first close, and
+    at later closes refused the step on every poll until it uploaded again."""
+    try:
+        return _average_once(queue, job, outer_step, now, ready, late)
+    except diloco.Diverged as exc:
+        kept = {g: nodes for g, nodes in ready.items() if g not in exc.groups}
+        if not kept:
+            raise
+        log.error(
+            "a group sent weights that are not finite; the step closes without it",
+            job_id=job.job_id, outer_step=outer_step + 1, groups=exc.groups, why=str(exc),
+        )
+        return _average_outer_step(queue, job, outer_step, now, kept, late)
+
+
+def _average_once(
+    queue: JobQueue, job: Job, outer_step: int, now: float,
+    ready: dict[int, list[str]], late: dict[int, list[str]],
+) -> dict[str, Any]:
     # No lock held from here to the commit. Everything below is the expensive
     # half: reading three models, averaging them, and writing one back.
     streamed = _stream_outer_step(queue, job, outer_step, ready, now, late)

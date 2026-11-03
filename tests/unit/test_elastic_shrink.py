@@ -439,6 +439,26 @@ def test_who_has_arrived_is_counted_without_reading_a_model(running_three_groups
     assert set(q.sync_waiting_for(job, 0)) == {1, 2}
 
 
+def test_a_group_whose_weights_are_not_finite_misses_the_step_instead_of_spoiling_it(
+    running_three_groups,
+):
+    """Group 2 diverged before the first outer close. Averaged in, its NaN was
+    every group's NaN at the next step; refused, the step could not close (T2).
+    It closes over the two finite groups, and group 2 has missed it."""
+    reg, store, q, job = running_three_groups
+    t0 = time.time()
+    accept_sync(q, job, "lab0", adapter_bytes(range(4), 1.0), 0, at=t0)
+    accept_sync(q, job, "lab1", adapter_bytes(range(4), 3.0), 0, at=t0 + 1.0)
+    answer = accept_sync(q, job, "lab2", adapter_bytes(range(4), float("nan")), 0, at=t0 + 2.0)
+
+    assert answer["closed"] is True
+    assert answer["groups"] == [0, 1]
+    assert answer["dropped_groups"] == [2]
+    assert job.group_missed_syncs.get(2) == 1
+    tensors, _ = read(q.sync_state(job)["weights"])
+    assert all(v == 2.0 for t in tensors for v in to_floats(t.data, t.dtype))
+
+
 def test_one_boundary_is_closed_once_however_many_callers_race_for_it(
     running_three_groups,
 ):
