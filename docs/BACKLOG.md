@@ -190,7 +190,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | S23 | `worker/src/release.rs:362` | The signed list names no version, so any older signed release is a valid align target; the release smoke test cannot fail | Open, traced |
 | S22 | `scripts/install.sh:292` | The installed binary is never run; `mv` across filesystems; "latest" from the rate-limited API | Open, traced |
 | S24 | `worker/src/client.rs:721` | `pool_ip` splits an IPv6 URL at the first colon | Open, traced |
-| D19 | `daemon/api/orchestrator.py:3615` | Reads and writes that reach past the shared lock | Open, suspected races |
+| D19 | `daemon/api/orchestrator.py:3615` | Reads and writes that reach past the shared lock | Fixed `f85f347`, the `_publish_state` race red in its test |
 | D20 | `daemon/api/orchestrator.py:2683` | Arithmetic verification has no producer: nothing passes `--commit-every` | Open, traced |
 | D21 | `daemon/api/orchestrator.py:4610` | Prometheus labels are not escaped; `num_hidden_layers` has no upper bound | Open, traced |
 | D22 | `daemon/api/orchestrator.py:3471` | A hung corpus build blocks that corpus forever | Open, suspected |
