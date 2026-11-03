@@ -388,6 +388,13 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     from daemon.api.openai import router as openai_router
 
     app.include_router(openai_router, tags=["openai"])
+    # The campus model mirror (#34). A worker fetches every model from
+    # `$DSCP_ORCHESTRATOR/mirror`, so without it a model not already on the
+    # machine cannot be fetched at all. Its own prefix, because its file route
+    # ends in a greedy `{filename:path}`.
+    from daemon.api.mirror import mirror_router
+
+    app.include_router(mirror_router, prefix="/mirror", tags=["mirror"])
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(

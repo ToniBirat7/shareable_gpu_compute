@@ -103,6 +103,10 @@ OWNERS: dict[tuple[str, str], str] = {
     # ── a person with a key ──
     ("POST", "/v1/chat/completions"): PERSON,
     ("GET", "/v1/models"): PERSON,
+    # ── the campus model mirror, which every worker fetches its model from ──
+    ("GET", "/mirror/api/models/{org}/{model}"): DEVICE,
+    ("GET", "/mirror/{org}/{model}/resolve/main/{filename}"): DEVICE,
+    ("GET", "/mirror/status"): DEVICE,
     # ── read by a page before anybody has signed in ──
     ("GET", "/health"): ANYONE,
     ("GET", f"{V1}/health"): ANYONE,
@@ -157,18 +161,18 @@ def routes() -> dict[tuple[str, str], Any]:
     """Every route the coordinator serves, with the function that answers it."""
     from fastapi.routing import APIRoute
 
-    from daemon.api import openai, orchestrator
+    from daemon.api import mirror, openai, orchestrator
     from daemon.coordinator import create_app
 
     found: dict[tuple[str, str], Any] = {}
     app = create_app()
     for prefix, held in ((V1, orchestrator.router.routes), ("", openai.router.routes),
-                         ("", app.routes)):
+                         ("/mirror", mirror.mirror_router.routes), ("", app.routes)):
         for route in held:
             if not isinstance(route, APIRoute):
                 continue
             for method in route.methods:
-                found[(method, prefix + route.path)] = route.endpoint
+                found[(method, prefix + route.path_format)] = route.endpoint
     # What the app really answers, whatever the routers above were walked as.
     served = {(m.upper(), p) for p, methods in app.openapi()["paths"].items() for m in methods}
     assert served <= set(found), f"served but not walked: {sorted(served - set(found))}"

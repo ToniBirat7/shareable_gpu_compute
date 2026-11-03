@@ -206,6 +206,8 @@ python -m daemon.models.mirror warm Qwen/Qwen3-4B
 python -m daemon.models.mirror status
 ```
 
+Unset, `DSCP_MIRROR_DIR` is `$DSCP_HOME/data/mirror` on a coordinator the agent started.
+
 Workers need nothing configured: `dscp agent` points its fetcher at
 `$DSCP_ORCHESTRATOR/mirror` on its own, and passes its enrolment token with it.
 Set `DSCP_MODEL_MIRROR` on a worker only to override that.

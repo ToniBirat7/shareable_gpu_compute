@@ -112,8 +112,13 @@ def cache_root() -> Path:
     D15's cap. This one is a server's, it is not evicted, and an operator sizes
     it deliberately - evicting a model thirty machines are about to ask for is
     the opposite of what a mirror is for.
+
+    Under `$DSCP_HOME` when the agent started this coordinator: its working
+    directory is whatever the agent's was, not a place to keep gigabytes.
     """
-    return Path(os.environ.get("DSCP_MIRROR_DIR", "data/mirror")).expanduser()
+    home = os.environ.get("DSCP_HOME")
+    default = f"{home}/data/mirror" if home else "data/mirror"
+    return Path(os.environ.get("DSCP_MIRROR_DIR", default)).expanduser()
 
 
 def _model_dir(repo: str) -> Path:
