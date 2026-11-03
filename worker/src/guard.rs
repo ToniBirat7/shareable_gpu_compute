@@ -322,9 +322,27 @@ impl Guard {
     }
 
     /// Register the trainer that is now running on this machine.
-    pub fn hold(&self, pid: u32, job_id: &str, gone: Arc<AtomicBool>) {
+    ///
+    /// True when the machine had already yielded, in which case it is not
+    /// registered and the caller stops it (W4). A yield that fires while the
+    /// model is still being fetched finds nothing to stop, and every later
+    /// sample carries the same reason, so nothing else ever would: the trainer
+    /// trained on battery after telling the pool it had stopped. Registered
+    /// first and checked after, so whichever of this and the watch thread
+    /// comes second sees the other, and exactly one of them stops it.
+    pub fn hold(&self, pid: u32, job_id: &str, gone: Arc<AtomicBool>) -> bool {
         if let Ok(mut slot) = self.running.lock() {
             *slot = Some(Running { pid, job_id: job_id.to_string(), gone });
+        }
+        if !self.yielded() {
+            return false;
+        }
+        match self.running.lock() {
+            Ok(mut slot) if slot.as_ref().is_some_and(|r| r.pid == pid) => {
+                *slot = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -771,6 +789,21 @@ mod tests {
         let v = g.step(&g.sample(), t + Duration::from_millis(1)).expect("released");
         assert!(!v.yielded);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_trainer_that_starts_after_the_machine_yielded_is_stopped() {
+        let (g, _) = paused_guard(&std::env::temp_dir());
+        let gone = Arc::new(AtomicBool::new(false));
+        assert!(!g.hold(41, "j", Arc::clone(&gone)), "not yielded: it runs");
+        g.release();
+
+        // Paused while the model was being fetched: nothing to stop then, and
+        // the next sample says the same, so the trainer would never be stopped.
+        g.step(&[Signal::Paused], Instant::now()).expect("fires");
+        assert_eq!(g.step(&[Signal::Paused], Instant::now()), None);
+        assert!(g.hold(42, "j", Arc::clone(&gone)), "yielded: the caller stops it");
+        assert!(g.running.lock().unwrap().is_none());
     }
 
     #[test]

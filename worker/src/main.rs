@@ -2907,7 +2907,9 @@ fn launch_eval(
 
     let gone = Arc::new(AtomicBool::new(false));
     if let Some(g) = guards {
-        g.hold(child.id(), &e.job_id, Arc::clone(&gone));
+        if g.hold(child.id(), &e.job_id, Arc::clone(&gone)) {
+            stop_yielded(child.id(), &e.job_id, &gone);
+        }
     }
 
     let reader = BufReader::new(stdout);
@@ -3245,7 +3247,9 @@ fn launch_trainer(
     // yield that reports itself and then keeps holding the GPU is the cosmetic
     // version of D18.
     if let Some(g) = guards {
-        g.hold(child.id(), &a.job_id, Arc::clone(&gone));
+        if g.hold(child.id(), &a.job_id, Arc::clone(&gone)) {
+            stop_yielded(child.id(), &a.job_id, &gone);
+        }
     }
     // Captured while reading, uploaded after the child exits. Sending 20 MB
     // from inside the read loop would stop draining the pipe, and a pipe that
@@ -4406,6 +4410,14 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
             client::Reply::default()
         }
     }
+}
+
+/// Stop a trainer that started after this machine had yielded (W4), from a
+/// thread of its own as the guard's watch does: this one goes on to read the
+/// trainer's output, which is what lets it leave.
+fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
+    let (job_id, gone) = (job_id.to_string(), Arc::clone(gone));
+    thread::spawn(move || stop_trainer(pid, &job_id, &gone, "D18 yield (before it started)"));
 }
 
 /// Ask the trainer to stop, and insist if it will not.
