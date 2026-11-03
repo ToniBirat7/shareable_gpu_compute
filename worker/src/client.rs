@@ -320,6 +320,30 @@ fn default_stage_kind() -> String {
     "stage".to_string()
 }
 
+/// Refuses a job id or model name that is not a plain name under this
+/// machine's folders. Both are joined onto paths here, and one of those paths
+/// is emptied with `remove_dir_all`: a job id of `/home/alice` is that folder,
+/// since joining an absolute path replaces the base. Whoever answers as the
+/// pool (an elected machine, or anyone on the path of one that is not sealed)
+/// names them, so they are checked here and not trusted. A model may keep one
+/// `org/` part, which is how a Hub id arrives.
+pub fn local_names(job_id: &str, model_name: &str) -> Result<(), String> {
+    fn plain(part: &str) -> bool {
+        !part.is_empty()
+            && part.len() <= 128
+            && part != "."
+            && part != ".."
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    }
+    let parts: Vec<&str> = model_name.split('/').collect();
+    if !plain(job_id) || parts.len() > 2 || !parts.iter().all(|p| plain(p)) {
+        return Err(format!(
+            "refusing work that names {job_id:?} and {model_name:?}: not plain names under this machine's folders"
+        ));
+    }
+    Ok(())
+}
+
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
@@ -1544,11 +1568,13 @@ impl Client {
             "stage" => {
                 let a: Assignment = serde_json::from_value(val)
                     .map_err(|e| format!("stage assignment was not what we expected: {e}"))?;
+                local_names(&a.job_id, &a.model_name)?;
                 Ok(Some(WorkAssignment::Stage(Box::new(a))))
             }
             "eval" => {
                 let e: EvalAssignment = serde_json::from_value(val)
                     .map_err(|e| format!("eval assignment was not what we expected: {e}"))?;
+                local_names(&e.job_id, &e.model_name)?;
                 Ok(Some(WorkAssignment::Eval(e)))
             }
             unknown => {
@@ -1896,7 +1922,9 @@ impl Client {
             Some(one) => one.clone(),
             None => return Ok(None),
         };
-        serde_json::from_value(first).map(Some).map_err(|e| format!("unusable challenge: {e}"))
+        let ch: Challenge = serde_json::from_value(first).map_err(|e| format!("unusable challenge: {e}"))?;
+        local_names(&ch.job_id, &ch.model_name)?;
+        Ok(Some(ch))
     }
 
     /// Send what this machine computed for a challenged micro-batch.
@@ -2637,6 +2665,31 @@ mod assignment_tests {
 #[cfg(test)]
 mod bulk_tests {
     use super::*;
+
+    #[test]
+    fn work_that_names_a_path_outside_this_machines_folders_is_refused() {
+        for (job, model) in
+            [("15955223842d", "SmolLM2-360M"), ("j-1", "HuggingFaceTB/SmolLM2-135M"), ("j", "Qwen2.5-7B")]
+        {
+            assert!(local_names(job, model).is_ok(), "{job:?} {model:?}");
+        }
+        for (job, model) in [
+            ("/home/alice", "m"),
+            ("../x", "m"),
+            ("..", "m"),
+            ("", "m"),
+            ("a/b", "m"),
+            ("j", ""),
+            ("j", "."),
+            ("j", "../../etc"),
+            ("j", "/abs"),
+            ("j", "org/"),
+            ("j", "a/b/c"),
+            ("j", "a\\b"),
+        ] {
+            assert!(local_names(job, model).is_err(), "{job:?} {model:?}");
+        }
+    }
 
     #[test]
     fn a_chosen_card_is_the_only_one_nvidia_smi_is_asked_about() {
