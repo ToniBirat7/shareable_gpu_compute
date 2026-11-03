@@ -1325,10 +1325,16 @@ class Store:
         draw: summed over that, a machine's "all time" shrank as its old sessions
         fell out of the window (node-a, 154 hours to 129 in half an hour on the
         pilot, 2026-11-03). An open session counts up to `now`.
+
+        A session closed as `rejoined` is not counted as one: the machine never
+        left, it registered again (after every job, and after every trainer
+        restart), and the next session carries on from the same second. node-a
+        read "200 sessions" for one week of attendance.
         """
         with self._lock:
             row = self._db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(COALESCE(ended_at, ?) - started_at), 0) "
+                "SELECT COALESCE(SUM(CASE WHEN end_reason = 'rejoined' THEN 0 ELSE 1 END), 0), "
+                "COALESCE(SUM(COALESCE(ended_at, ?) - started_at), 0) "
                 "FROM sessions WHERE device_id = ?", (now, device_id),
             ).fetchone()
         return int(row[0]), float(row[1])

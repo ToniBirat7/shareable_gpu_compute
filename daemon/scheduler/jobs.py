@@ -2698,8 +2698,12 @@ class JobQueue:
         # most recent state every group agreed on.
         #
         # Adapter only. There is no averaged optimiser state and there should
-        # not be: the outer step replaces the weights, so Adam's moments are
-        # cleared after every sync anyway.
+        # not be: the outer step replaces the weights. But a stage's own moments
+        # are not cleared at a sync (`inner_moments` is `keep` by default, O4),
+        # so a resume from here starts Adam at zero where an uninterrupted run
+        # would not. Serving each stage its own moments from the end of the
+        # interval needs the worker to say who it is on this fetch; open, see
+        # `RESUME.md` 2026-11-03.
         if kind == "adapter" and job.sync_every > 0 and self.store is not None:
             # Decide from the metadata, then read the weights only if this
             # branch is the answer. It used to read them to find out whether it

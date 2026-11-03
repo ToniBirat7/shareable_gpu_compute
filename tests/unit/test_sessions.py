@@ -128,3 +128,12 @@ def test_a_devices_totals_count_every_session_not_the_latest_200(store):
     store.bind_session(open_id, "dev-a")
     assert store.session_totals("dev-a", 400 * HOUR + 60.0) == (251, pytest.approx(250 * 600.0 + 60.0))
 
+
+def test_a_machine_that_registers_again_is_one_visit_not_several(store):
+    """A worker re-registers after every job and every trainer restart; the
+    session it was in closes as `rejoined` and the next one starts that second."""
+    for t in (0.0, 600.0, 1200.0):
+        store.bind_session(store.open_session("lab0", t), "dev-a")
+    store.close_session("lab0", 1800.0, "detached")
+    assert store.session_totals("dev-a", 1800.0) == (1, pytest.approx(1800.0))
+
