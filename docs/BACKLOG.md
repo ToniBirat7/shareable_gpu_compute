@@ -23,11 +23,12 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | ID | Where | Defect | Status |
 |---|---|---|---|
 | M9 | `daemon/coordinator.py` | The shipped coordinator did not serve `/mirror`, where every worker fetches its model; the fetch failed with 404 and has no Hub fallback | Fixed `8c61168`, reproduced |
+| M10 | `daemon/models/mirror.py:125` | Once mounted, the mirror answered 500 to a NUL or a 3,000-character repository id (found by the hostile-input test) | Fixed `83b90b2`, red in that test |
 | S1 | `worker/src/main.rs:1945` | The static agent segfaults on a pool named by hostname (`to_socket_addrs` is glibc's getaddrinfo) | Fixed `ac3850e`, reproduced on v0.12.8 |
 | W1 | `worker/src/main.rs:3143` | A server-named `job_id` is joined onto paths and then `remove_dir_all`'d: an absolute one deletes that folder | Fixed `36903b9`, reproduced |
-| D2, I2 | `daemon/coordinator.py:367` | No request-body cap, and bodies are parsed before any credential check: a multi-GB POST to an open route runs the coordinator out of memory | Open, traced |
-| D1 | `daemon/scheduler/jobs.py:4052` | `sync_waiting_for` reads every sync shard into memory under the shared lock, on every 202 poll, every tick and every `GET /jobs` | Open, traced |
-| T1 | `worker/trainer.py:2902` | Only the last stage skips a non-finite step; earlier stages apply the NaN gradient, and rollback picks the newest spike, not the first | Open, traced |
+| D2, I2 | `daemon/coordinator.py:367` | No request-body cap, and bodies are parsed before any credential check: a multi-GB POST to an open route runs the coordinator out of memory | Fixed `264b004`, reproduced (300 MB POST: 83 to 983 MB peak, now 413 at 83 MB) |
+| D1 | `daemon/scheduler/jobs.py:4052` | `sync_waiting_for` reads every sync shard into memory under the shared lock, on every 202 poll, every tick and every `GET /jobs` | Fixed `791f445`, red in a test that forbids reading the bytes |
+| T1 | `worker/trainer.py:2902` | Only the last stage skips a non-finite step; earlier stages apply the NaN gradient, and rollback picks the newest spike, not the first | Fixed `24308f9` (rollback bound, red in a test) and `74f357a` (every stage skips; the rule is tested, the loop is not) |
 | T2 | `daemon/models/diloco.py:795,947` | The first outer close averages with no finiteness check; later closes raise in a loop, and the diverged group is never excluded | Open, traced |
 | T3 | `worker/trainer.py:573` | Multi-stage pre-training of a tied-embedding model (SmolLM2, Llama-3.2, Qwen3-small): the last stage's head is frozen and never synced | Open, traced |
 | T4 | `daemon/scheduler/jobs.py:5293` | `group_resume` is never cleared on recovery or wake: a group restarts at a stale step with no weights, reported as trained | Open, traced |
