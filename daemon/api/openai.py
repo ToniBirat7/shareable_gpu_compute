@@ -13,10 +13,10 @@ first stage reports into the stream a client expects.
 The API key is a person's own (`daemon/api/keys.py`, Q4); the operator token
 works too, and on a pool with authentication off no key is asked for.
 
-Not here, said rather than faked: `n` above one, tools, logprobs, images. A
-request that asks for them is refused with OpenAI's own error shape, because an
-answer that silently ignored `tools` is a client waiting for a call that never
-comes.
+Not here, said rather than faked: `n` above one, tools, logprobs, images and
+audio, `response_format`, `logit_bias`, `top_k` and `min_p`. A request that
+asks for them is refused with OpenAI's own error shape, because an answer that
+silently ignored `tools` is a client waiting for a call that never comes.
 """
 
 from __future__ import annotations
@@ -149,6 +149,33 @@ def served(jobs: list[Job]) -> list[Job]:
     return out
 
 
+# Fields this cannot honour, each with the values that ask for nothing. Let
+# through, any other value would be answered as if it had not been sent: a
+# client that asked for JSON parsing free text, a token biased away coming
+# back anyway (I7). Some clients send the neutral values on every request.
+NOT_HONOURED: dict[str, tuple[Any, ...]] = {
+    "response_format": (None, {"type": "text"}),
+    "logit_bias": (None, {}),
+    "tool_choice": (None, "none"),
+    "functions": (None, []),
+    "function_call": (None, "none"),
+    "top_k": (None, 0, -1),
+    "min_p": (None, 0),
+}
+
+
+def _not_honoured(body: ChatBody) -> str | None:
+    """The first thing `body` asks for that the answer would silently ignore."""
+    extra = body.model_extra or {}
+    for name, neutral in NOT_HONOURED.items():
+        if extra.get(name) not in neutral:
+            return name
+    for m in body.messages:
+        if isinstance(m.content, list) and any(p.get("type") != "text" for p in m.content):
+            return "content other than text"
+    return None
+
+
 def _text(m: ChatMessage) -> str:
     if isinstance(m.content, str):
         return m.content
@@ -236,6 +263,8 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         return _error(400, "tools are not supported", "invalid_request_error")
     if body.logprobs:
         return _error(400, "logprobs are not supported", "invalid_request_error")
+    if (asked := _not_honoured(body)) is not None:
+        return _error(400, f"{asked} is not supported", "invalid_request_error")
     messages = [{"role": m.role, "content": _text(m)} for m in body.messages]
     if sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS:
         return _error(400, f"the messages are over {MAX_PROMPT_CHARS} characters",

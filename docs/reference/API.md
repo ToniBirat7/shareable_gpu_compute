@@ -919,7 +919,7 @@ Point a client at it by changing the base URL:
 | `stop` | up to four strings of at most 256 characters each, more is refused; neither a stop string nor the first half of one is ever sent |
 | `finish_reason` | `stop` or `length` |
 | `stream_options.include_usage` | a last chunk with `usage` |
-| refused with 400 | `n` above 1, `tools`, `logprobs`: an answer that silently ignored them would be a client waiting for something that never comes |
+| refused with 400 | `n` above 1, `tools`, `tool_choice`, `functions`, `logprobs`, `response_format` other than text, a non-empty `logit_bias`, `top_k`, `min_p`, and image or audio parts: an answer that silently ignored them would be a client waiting for something that never comes |
 | errors | OpenAI's `{"error": {"message", "type", "code"}}`; 401 `invalid_api_key`, 404 `model_not_found`, 429 `queue_full` or `insufficient_quota`, 504 when no stage took the request in 300 s or went silent for 120 s |
 
 ### A key per person, a fair queue, a day's quota (Q4)

@@ -150,12 +150,31 @@ async def test_stop_strings_are_bounded_at_the_door():
 
 
 async def test_what_would_be_silently_ignored_is_refused():
+    """A client that asked for JSON and parses free text, or that biased a
+    token away and gets it, was answered as if it had asked for nothing (I7)."""
     async with _app() as c:
         await _serve(c)
-        for extra in ({"n": 2}, {"tools": [{"type": "function"}]}, {"logprobs": True}):
-            r = await c.post("/v1/chat/completions", json={**ASK, **extra})
+        for extra in ({"n": 2}, {"tools": [{"type": "function"}]}, {"logprobs": True},
+                      {"response_format": {"type": "json_object"}},
+                      {"logit_bias": {"42": -100}}, {"tool_choice": "auto"},
+                      {"functions": [{"name": "f"}]}, {"top_k": 40}, {"min_p": 0.05}):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, **extra}), timeout=5)
             assert r.status_code == 400, extra
-            assert "not supported" in r.json()["error"]["message"]
+            assert "not supported" in r.json()["error"]["message"], extra
+
+
+async def test_the_values_that_ask_for_nothing_are_let_through():
+    """What some clients send on every request whatever the user set: refusing
+    these would refuse those clients outright."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        neutral = {"response_format": {"type": "text"}, "logit_bias": {},
+                   "tool_choice": "none", "top_k": -1, "min_p": 0}
+        answer, _ = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, **neutral}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
 
 
 async def test_an_answer_comes_back_whole_with_its_usage():
@@ -207,11 +226,23 @@ async def test_content_given_as_parts_is_read_as_its_text():
     async with _app() as c:
         job_id, first = await _serve(c)
         parts = {"model": MODEL, "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Say "}, {"type": "image_url", "image_url": {}},
-            {"type": "text", "text": "hello."}]}]}
+            {"type": "text", "text": "Say "}, {"type": "text", "text": "hello."}]}]}
         _, req = await asyncio.gather(
             c.post("/v1/chat/completions", json=parts), _stage(c, job_id, first, TOKENS))
         assert req["messages"] == [{"role": "user", "content": "Say hello."}]
+
+
+async def test_an_image_is_refused_not_dropped():
+    """A question about an image was answered as if no image had been sent (I7)."""
+    async with _app() as c:
+        await _serve(c)
+        for part in ({"type": "image_url", "image_url": {"url": "data:,"}},
+                     {"type": "input_audio", "input_audio": {}}):
+            body = {"model": MODEL, "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "What is this?"}, part]}]}
+            r = await asyncio.wait_for(c.post("/v1/chat/completions", json=body), timeout=5)
+            assert r.status_code == 400, part
+            assert "not supported" in r.json()["error"]["message"]
 
 
 async def test_a_refusal_from_the_stage_is_a_status_not_an_empty_answer():
