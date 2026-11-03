@@ -923,6 +923,12 @@ def list_workers(request: Request) -> dict[str, Any]:
                 # Its disk, as `dscp storage` shows it there; null until the
                 # machine has measured.
                 "storage": _registry.storage_of(v.report.node_id),
+                # Its link to the coordinator in MB/s, from its sync uploads;
+                # null until one big enough to time (O16).
+                "uplink_mb_s": (
+                    round(up, 3) if (up := _registry.uplink_of(v.report.node_id)) is not None
+                    else None
+                ),
                 # Where peers dial, which is not where the HTTP request came
                 # from. Shown because an unreachable address is the failure that
                 # looks most like a network fault and is not one.
@@ -1988,6 +1994,21 @@ def _sha256_of(path: Path, digest: Any = None) -> str:
     return str(digest.hexdigest())
 
 
+def _resumed_from(request: Request) -> int:
+    """Where in its file a resumed upload's body starts: 0 for a whole one.
+
+    Only a sender that names its file by digest can resume; any other's
+    `content-range` is read by nothing.
+    """
+    header = request.headers.get("content-range")
+    if header is None or _upload_digest(request) is None:
+        return 0
+    match = _CONTENT_RANGE.fullmatch(header)
+    if match is None:
+        raise HTTPException(status_code=422, detail=f"cannot read content-range {header!r}")
+    return int(match.group(1))
+
+
 async def _stream_verified(request: Request, dest: Path, limit: int, want: str) -> int:
     """`_stream_to_file` for a sender that declares its body's SHA-256.
 
@@ -2004,13 +2025,7 @@ async def _stream_verified(request: Request, dest: Path, limit: int, want: str) 
     for other in dest.parent.iterdir():
         if other != part and other.name.startswith(dest.name + ".") and other.suffix == ".part":
             other.unlink(missing_ok=True)
-    header = request.headers.get("content-range")
-    start = 0
-    if header is not None:
-        match = _CONTENT_RANGE.fullmatch(header)
-        if match is None:
-            raise HTTPException(status_code=422, detail=f"cannot read content-range {header!r}")
-        start = int(match.group(1))
+    start = _resumed_from(request)
     held = part.stat().st_size if part.exists() else 0
     if start and start != held:
         raise HTTPException(status_code=409, detail={"held": held})
@@ -2325,6 +2340,7 @@ async def upload_sync(
     dest = _shard_dir(job_id) / f"sync-{node_id}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
+    began = time.monotonic()
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -2336,6 +2352,9 @@ async def upload_sync(
         with contextlib.suppress(OSError):
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
+    # The body arrives as the machine sends it, so reading it is its uplink.
+    # Only what this request carried: a resumed upload's size is the file's.
+    _registry.record_upload(node_id, size - _resumed_from(request), time.monotonic() - began)
     try:
         # On a worker thread, because this is where the outer step happens.
         # `accept_sync` is module-level so the averaging runs outside the shared

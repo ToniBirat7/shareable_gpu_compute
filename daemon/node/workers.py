@@ -24,7 +24,9 @@ unknown rather than average.
 
 from __future__ import annotations
 
+import statistics
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -125,6 +127,13 @@ def wired_islands(paths: dict[tuple[str, str], LinkPath]) -> list[list[str]]:
     return out
 
 
+# A machine's link to the coordinator, timed from its own sync uploads (O16
+# 3.2). Below a megabyte an upload is mostly round trips, and a relay's 130 ms
+# would read as a slow link. The median of the last few, because a checkpoint
+# sharing the link slows one upload and not the next.
+UPLINK_MIN_BYTES = 1_000_000
+UPLINK_KEPT = 5
+
 # How old a probe may be before its pair is offered for probing again. A cable
 # unplugged or a laptop carried to another room changes the answer, and ten
 # minutes is long enough that probing never competes with training for the air.
@@ -173,6 +182,9 @@ class WorkerRegistry:
         # never registered, so it is on no other list (`note_refused`).
         self._refused: dict[tuple[str, str], dict[str, Any]] = {}
         self._links: dict[tuple[str, str], float] = {}
+        # node_id -> its last few uploads to the coordinator, in MB/s. Nothing
+        # probes that link, and it is the one every outer step crosses.
+        self._uplink: dict[str, deque[float]] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
         # (src, dst) -> which of dst's addresses the measurement went to, what
@@ -401,6 +413,7 @@ class WorkerRegistry:
         self._storage.pop(node_id, None)
         self._problems.pop(node_id, None)
         self._dialable.pop(node_id, None)
+        self._uplink.pop(node_id, None)
         if said_goodbye:
             self._left.add(node_id)
         self.detector.forget(node_id)
@@ -504,6 +517,25 @@ class WorkerRegistry:
             "link measured", src=src, dst=dst, mb_s=round(mb_s, 2), port=port,
             via=via_addr or None, kind=via_kind or None,
         )
+
+    @guarded
+    def record_upload(self, node_id: str, size: int, seconds: float) -> None:
+        """One upload this machine sent the coordinator, as a timing of its link.
+
+        From the sync itself rather than a probe: the orchestrator already reads
+        every byte of it, and it is the transfer whose speed decides whether the
+        machine can keep up with the interval.
+        """
+        if size < UPLINK_MIN_BYTES or seconds <= 0:
+            return
+        kept = self._uplink.setdefault(node_id, deque(maxlen=UPLINK_KEPT))
+        kept.append(size / 1e6 / seconds)
+
+    @guarded
+    def uplink_of(self, node_id: str) -> float | None:
+        """MB/s to the coordinator, or None until an upload big enough to time."""
+        kept = self._uplink.get(node_id)
+        return statistics.median(kept) if kept else None
 
     @guarded
     def path(self, src: str, dst: str) -> LinkPath | None:

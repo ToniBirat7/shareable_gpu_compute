@@ -151,6 +151,14 @@ Past it the answer is `429` with `retry-after`, until the minute on the coordina
 The ceiling is far above what a machine at work asks; it exists so that one in a loop cannot keep the others from being answered.
 Nothing is counted on an open pool, which has no tokens to count against.
 
+### A machine's link to the coordinator (O16)
+
+    GET  /api/v1/workers                  workers[i].uplink_mb_s   MB/s, or null until it has sent a sync
+
+Timed from the machine's own sync uploads, as the coordinator reads the body: the one link every outer step crosses, and the one no probe measures.
+The median of its last five uploads of a megabyte or more, because a smaller one is mostly round trips and a checkpoint sharing the link slows one upload, not the next.
+Kept in memory, like the probes: a coordinator that restarts knows it again from the next sync.
+
 ### Dialled back: can anybody reach this machine? (Sprint O)
 
     POST /api/v1/workers/<me>/reachable   {"ports": [47599, 47600], "first": true}

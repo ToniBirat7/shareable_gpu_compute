@@ -163,6 +163,35 @@ def test_links_are_directional():
     assert reg.links() == {("a", "b"): 26.6, ("b", "a"): 9.8}
 
 
+def test_a_machine_s_uplink_is_timed_from_its_uploads():
+    """O16: nothing probes a machine's link to the coordinator, and every outer
+    step crosses it. The pilot's laptop reaches node-c through a relay at about
+    half a megabyte a second; a 10.6 MB sync takes it some twenty seconds."""
+    reg = WorkerRegistry()
+    assert reg.uplink_of("a") is None
+    reg.record_upload("a", 10_656_432, 21.0)
+    assert reg.uplink_of("a") == pytest.approx(0.507, abs=1e-3)
+
+
+def test_a_small_upload_says_nothing_about_the_link():
+    """Below a megabyte an upload is mostly round trips, and a relay's latency
+    would read as a slow link."""
+    reg = WorkerRegistry()
+    reg.record_upload("a", 900, 0.13)
+    assert reg.uplink_of("a") is None
+
+
+def test_the_uplink_is_the_median_of_the_last_few():
+    """A checkpoint sharing the link slows one upload, not the machine."""
+    reg = WorkerRegistry()
+    for seconds in (20.0, 20.0, 100.0, 20.0, 20.0):
+        reg.record_upload("a", 10_000_000, seconds)
+    assert reg.uplink_of("a") == pytest.approx(0.5)
+    for _ in range(5):
+        reg.record_upload("a", 10_000_000, 5.0)
+    assert reg.uplink_of("a") == pytest.approx(2.0), "older uploads should age out"
+
+
 def test_unmeasured_pairs_are_reported():
     reg = WorkerRegistry()
     t = populate(reg, [lab(0), lab(1)])

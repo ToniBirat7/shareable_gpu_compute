@@ -5,7 +5,7 @@ import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import { ProblemList } from "@/components/problems";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, yieldText,
+  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput, yieldText,
   type DeviceList, type Fleet, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -141,6 +141,12 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
         <span className="num text-[var(--ink-muted)]">phi {w.phi.toFixed(2)}</span>
         <span className="num text-right text-[var(--ink-muted)]">
           {ago(w.seconds_since_heartbeat)}
+        </span>
+        {/* The one link every outer step crosses, and the one no probe
+            measures: timed from the machine's own sync uploads. */}
+        <span className="text-[var(--ink-muted)]">to the coordinator</span>
+        <span className="num text-right text-[var(--ink-3)]">
+          {w.uplink_mb_s != null ? throughput(w.uplink_mb_s) : "not measured yet"}
         </span>
       </div>
       {device && w.tier === 2 && w.anchor_suggestion && (

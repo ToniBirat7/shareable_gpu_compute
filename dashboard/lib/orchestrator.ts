@@ -101,6 +101,9 @@ export interface Worker {
   problems?: import("@/components/problems").Problem[];
   /** The release it runs. A pool runs one. */
   version?: string;
+  /** Its link to the coordinator in MB/s, from its own sync uploads; null
+   *  until it has sent one big enough to time. */
+  uplink_mb_s?: number | null;
   gpu_name: string;
   compute_capability: string;
   host: string;
@@ -475,6 +478,14 @@ export function compact(n: number): string {
   if (a >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (a >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
   return String(Math.round(n * 100) / 100);
+}
+
+/** A link's throughput, with a decimal where whole megabytes would say 0: a
+ *  relay measures 0.2 MB/s, and "0 MB/s" reads as no link at all. */
+export function throughput(mb: number): string {
+  if (mb >= 1000) return `${(mb / 1000).toFixed(1)} GB/s`;
+  if (mb < 0.1) return `${(mb * 1000).toFixed(0)} KB/s`;
+  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB/s`;
 }
 
 export function ago(seconds: number): string {

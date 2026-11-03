@@ -554,6 +554,24 @@ async def test_a_stage_rejoining_past_its_resume_point_resumes_at_the_last_sync(
     assert again.get("resume_step") == 2 * every, again
 
 
+async def test_a_sync_upload_times_the_machine_s_link_to_the_coordinator(client, tmp_path, monkeypatch):
+    """O16. The fleet says how fast each machine reaches the coordinator from
+    the first sync it sends, and nothing for one that has sent none."""
+    from daemon.node import workers
+
+    monkeypatch.setattr(workers, "UPLINK_MIN_BYTES", 1)
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    other, _ = by_group[sorted(by_group)[-1]][0]
+    r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert r.status_code == 200, r.text
+
+    fleet = {w["node_id"]: w for w in (await client.get("/api/v1/workers")).json()["workers"]}
+    assert fleet[node]["uplink_mb_s"] > 0
+    assert fleet[other]["uplink_mb_s"] is None
+
+
 async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, tmp_path):
     """D35. Groups meet at every outer step, so without this a pool runs at its
     slowest group's pace and the rest wait. The rate each group is served is
@@ -1421,6 +1439,43 @@ async def test_a_sync_upload_that_was_cut_is_finished_from_where_it_stopped(clie
     assert rest.json()["bytes"] == total
     assert dest.read_bytes() == blob
     assert [p.name for p in dest.parent.iterdir() if p.suffix == ".part"] == []
+
+
+async def test_a_resumed_sync_times_only_the_bytes_it_carried(client, tmp_path, monkeypatch):
+    """O16. A resumed upload's size is the whole file's, and the half sent before
+    the cut took none of this request's time: counted, a cut link would read as
+    twice as fast as it is."""
+    from fastapi import HTTPException
+    from starlette.requests import ClientDisconnect
+
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    node, layers = by_group[sorted(by_group)[0]][0]
+    blob = weights(layers, 1.0)
+    half = len(blob) // 2
+    named = {"x-dscp-sha256": sha(blob)}
+
+    class Cut:
+        headers = {**named, "content-length": str(len(blob))}
+
+        async def stream(self):
+            yield blob[:half]
+            raise ClientDisconnect()
+
+    with pytest.raises(HTTPException):
+        await api._stream_to_file(  # type: ignore[arg-type]
+            Cut(), api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors", 1 << 30,
+        )
+    timed: list[int] = []
+    monkeypatch.setattr(api._registry, "record_upload", lambda n, size, s: timed.append(size))
+    rest = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node}, content=blob[half:],
+        headers={**named, "content-range": f"bytes {half}-{len(blob) - 1}/{len(blob)}"},
+    )
+    assert rest.status_code == 200, rest.text
+    assert timed == [len(blob) - half]
 
 
 async def test_a_part_kept_for_other_bytes_is_not_what_a_new_upload_continues(client, tmp_path):

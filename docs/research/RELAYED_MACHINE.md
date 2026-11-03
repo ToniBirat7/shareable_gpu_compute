@@ -80,6 +80,9 @@ What the planner should do with it, by workload:
 
 This is small, testable on namespaces (`netns_uplink.py` already shapes a link like the relay), and is the next build in this lane after A8.
 
+The measurement is built (2026-11-03): `GET /workers` carries each machine's `uplink_mb_s`, the median of its last five sync uploads of a megabyte or more, timed as the coordinator reads the body; the fleet card and the app's Network page show it.
+The refusal for pre-training is the remaining half.
+
 ### 3.3 The algorithm: a smaller sync (research)
 
 SparseLoCo ([arXiv:2508.15706](https://arxiv.org/abs/2508.15706), read 2026-11-03) sends each replica's top-k values per chunk of 4096, at 2 bits, with an error-feedback buffer per replica.

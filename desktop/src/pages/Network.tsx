@@ -1,6 +1,7 @@
 import { Cable, Wifi } from "lucide-react";
 
 import { Card, Empty, Row } from "@dash/components/ui";
+import { throughput as rate, type Fleet } from "@dash/lib/orchestrator";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, KindChip, since, usePoll } from "../parts";
@@ -13,7 +14,11 @@ interface Links {
 /** D28, as its owner sees it: is there a cable, and is the pool using it. */
 export function Network({ status }: { status: LocalStatus | null | undefined }) {
   const { data: links } = usePoll<Links>(() => api<Links>("workers/links"), 10_000, "", (e) => e.kind === "cluster");
+  const { data: fleet } = usePoll<Fleet>(() => api<Fleet>("workers"), 15_000, "", (e) => e.kind === "cluster");
   const me = status?.node_id ?? "";
+  // Timed from this machine's own sync uploads: the link every outer step
+  // crosses, which no probe measures.
+  const uplink = fleet?.workers.find((w) => w.node_id === me)?.uplink_mb_s ?? null;
   const ifaces = status?.interfaces ?? [];
   const cable = ifaces.find((i) => i.kind === "wired");
   const air = ifaces.find((i) => i.kind === "wireless");
@@ -71,8 +76,12 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
         </Card>
         <Card className="col-span-2" delay={180} title="Measured links"
               note="Idle machines time each other; the planner keeps a pipeline on one cable">
-          {mine.length ? (
+          {mine.length || uplink != null ? (
             <div>
+              {uplink != null && (
+                <Row label={<span>the coordinator <span className="text-[var(--ink-muted)]">from its syncs</span></span>}
+                     value={rate(uplink)} />
+              )}
               {mine.map((l) => (
                 <Row key={l.dst + l.via_addr}
                      label={<span className="flex items-center gap-2"><KindChip kind={l.kind} /> {l.dst}</span>}
@@ -84,9 +93,11 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
                   Jobs are planned to keep their stages on it.
                 </p>
               )}
-              <p className="mt-2 text-[10.5px] text-[var(--ink-muted)]">
-                oldest measurement {since(Date.now() / 1000 - Math.max(...mine.map((l) => l.age_s)))}
-              </p>
+              {mine.length > 0 && (
+                <p className="mt-2 text-[10.5px] text-[var(--ink-muted)]">
+                  oldest measurement {since(Date.now() / 1000 - Math.max(...mine.map((l) => l.age_s)))}
+                </p>
+              )}
             </div>
           ) : (
             <Empty title="Nothing measured yet"
@@ -130,11 +141,4 @@ function Path({
       </div>
     </section>
   );
-}
-
-/** A link's throughput, with a decimal where whole megabytes would say 0:
- *  a relay measures 0.2 MB/s, and "0 MB/s" reads as no link at all. */
-function rate(mb: number): string {
-  if (mb >= 1000) return `${(mb / 1000).toFixed(1)} GB/s`;
-  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB/s`;
 }
