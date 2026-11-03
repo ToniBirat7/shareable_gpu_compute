@@ -1670,3 +1670,81 @@ async def test_an_abandoned_part_is_swept_and_nothing_is_owned_after(client, tmp
     )
     assert asked.json() == {"held": 10}
     assert api._part_owner == {}, "asking how much is held owns nothing"
+
+
+async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, monkeypatch):
+    """Each fetch wrote `slice-<node>-<step>` and removed it when its response
+    ended. A cut fetch resumes by range while uvicorn is still sending the
+    first to a client that has gone, and when the first ended between the
+    second writing the slice and opening it, the second lost its file (D17)."""
+    import asyncio
+    import threading
+
+    from daemon.api import orchestrator as api
+    from daemon.api.server import create_app
+
+    job = await planned_job(client, tmp_path)
+    by_group = stages_by_group(job)
+    for g in sorted(by_group):
+        for node, layers in by_group[g]:
+            await upload(client, job["job_id"], node, 0, 1.0 if g == 0 else 3.0, layers)
+    node, _ = by_group[sorted(by_group)[0]][0]
+
+    second_wrote, first_ended = threading.Event(), threading.Event()
+    real = api.sync_fetch_to
+    calls: list[Path] = []
+
+    def fetch(*args, **kwargs):
+        out = real(*args, **kwargs)
+        calls.append(args[-1])
+        if len(calls) == 2:
+            second_wrote.set()
+            first_ended.wait(10)
+        return out
+
+    monkeypatch.setattr(api, "sync_fetch_to", fetch)
+    app = create_app()
+    path = f"/api/v1/jobs/{job['job_id']}/sync/0"
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+        "query_string": f"node_id={node}".encode(), "headers": [(b"host", b"test")],
+        "client": ("127.0.0.1", 1), "server": ("test", 80),
+    }
+
+    def receiver():
+        asked = []
+
+        async def receive():
+            if not asked:
+                asked.append(1)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()   # the client neither sends nor leaves
+
+        return receive
+
+    said: dict[int, list[dict]] = {0: [], 1: []}
+
+    def sender(i):
+        async def send(message):
+            if i == 0 and message["type"] == "http.response.body":
+                while not second_wrote.is_set():
+                    await asyncio.sleep(0.01)
+            said[i].append(message)
+        return send
+
+    first = asyncio.create_task(app(dict(scope), receiver(), sender(0)))
+    while not calls:
+        await asyncio.sleep(0.01)
+    second = asyncio.create_task(app(dict(scope), receiver(), sender(1)))
+    await first
+    first_ended.set()
+    try:
+        await asyncio.wait_for(second, timeout=20)
+    except RuntimeError as exc:
+        pytest.fail(f"the second fetch lost its file: {exc}")
+    starts = [m for i in (0, 1) for m in said[i] if m["type"] == "http.response.start"]
+    assert [m["status"] for m in starts] == [200, 200]
+    body = b"".join(m.get("body", b"") for m in said[1] if m["type"] == "http.response.body")
+    assert sha(body) == dict(starts[1]["headers"])[b"x-dscp-sha256"].decode()
+    assert not list(api._shard_dir(job["job_id"]).glob("slice-*")), "each fetch removes its own"

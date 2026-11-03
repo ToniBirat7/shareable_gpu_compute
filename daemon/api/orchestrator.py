@@ -2559,7 +2559,11 @@ def download_sync(
     # barrier's deadline once the last upload has landed, and an open step is
     # what forbids condemning the machine that owes it - see `close_stalled_sync`.
     close_stalled_sync(_jobs, job, outer_step)
-    slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
+    # One file a request, as `_stream_adapter`'s: each response removes its own
+    # when it ends, and a fetch of the same slice resuming by range while the
+    # cut one was still being sent lost its file to it (D17).
+    slice_path = (_shard_dir(job_id)
+                  / f"slice-{node_id}-{outer_step}-{uuid.uuid4().hex[:8]}.safetensors")
     try:
         streamed, served = sync_fetch_to(_jobs, job, node_id, outer_step, slice_path)
     except (SyncError, MergeError) as exc:
