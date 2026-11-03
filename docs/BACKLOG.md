@@ -98,14 +98,14 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | ID | Where | Defect | Status |
 |---|---|---|---|
 | U4, D11 | `daemon/api/orchestrator.py` | Many changes are never published on the event stream (a yield, submit, evict, eval, adapter ready) and wait for the 30 s poll | Fixed 3a76fc4 |
-| U5 | `dashboard/lib/live.ts:63` | The event throttle drops the last event of a burst; a job's `done` can wait 30 s | Open, traced |
-| U6 | `dashboard/components/live.tsx:17` | One event stream per tab over HTTP/1.1: six tabs hold every connection and freeze every page | Open, traced |
-| U7 | `dashboard/components/jobs.tsx:159` | After Submit, the detail panel shows a different job | Open, traced |
-| U8 | `dashboard/components/jobs.tsx:649` | A hibernating or draining job cannot be cancelled from the dashboard | Open, traced |
-| U9 | `dashboard/app/runs/view/page.tsx:31` | A failed refresh reads as "not found"; `/me` then offers to forget the pairing | Open, traced |
-| U10 | `dashboard/components/invite.tsx:53` | "Copied" is shown when nothing was copied (no clipboard on plain HTTP) | Open, traced |
-| U11 | `desktop/src/pages/Pool.tsx:16` | The desktop and the web count running jobs differently | Open, traced |
-| U12 | `dashboard/app/fleet/page.tsx:15` | A loading or unreachable pool is drawn as empty and healthy | Open, traced |
+| U5 | `dashboard/lib/live.ts:63` | The event throttle drops the last event of a burst; a job's `done` can wait 30 s | Fixed cd85ca1 |
+| U6 | `dashboard/components/live.tsx:17` | One event stream per tab over HTTP/1.1: six tabs hold every connection and freeze every page | Fixed 03abaa1 (hidden tabs; six visible windows still can) |
+| U7 | `dashboard/components/jobs.tsx:159` | After Submit, the detail panel shows a different job | Fixed 89f3773 |
+| U8 | `dashboard/components/jobs.tsx:649` | A hibernating or draining job cannot be cancelled from the dashboard | Fixed 89f3773 |
+| U9 | `dashboard/app/runs/view/page.tsx:31` | A failed refresh reads as "not found"; `/me` then offers to forget the pairing | Fixed cbc9834 |
+| U10 | `dashboard/components/invite.tsx:53` | "Copied" is shown when nothing was copied (no clipboard on plain HTTP) | Fixed 7663aca |
+| U11 | `desktop/src/pages/Pool.tsx:16` | The desktop and the web count running jobs differently | Fixed b75917a |
+| U12 | `dashboard/app/fleet/page.tsx:15` | A loading or unreachable pool is drawn as empty and healthy | Fixed cbc9834 |
 
 ### Install and discovery
 
