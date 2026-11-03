@@ -4265,9 +4265,15 @@ fn spawn_reporter(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if !batch.is_empty() {
-                        let _ = flush(&c, &job_id, &mut batch);
-                    }
+                    send_last(
+                        &mut batch,
+                        |b| {
+                            let _ = flush(&c, &job_id, b);
+                        },
+                        SYNC_WAIT,
+                        Duration::from_secs(1),
+                        shutting_down,
+                    );
                     return;
                 }
             }
@@ -4313,6 +4319,34 @@ fn spawn_reporter(
             }
         }
     }))
+}
+
+/// Send what a trainer said last, once, or until it lands when it holds the
+/// trainer's `done` or `error` (W9). A stage is done at the orchestrator only
+/// through that event, so one lost to a blip at the end of a job left the job
+/// running for good: on a shaped 5 Mbit uplink the last POST went out while the
+/// final checkpoint filled the link (2026-11-03). Tries for `wait` at most,
+/// further apart each time, and not past a shutdown.
+fn send_last(
+    batch: &mut Vec<serde_json::Value>,
+    mut send: impl FnMut(&mut Vec<serde_json::Value>),
+    wait: Duration,
+    first_pause: Duration,
+    stopping: impl Fn() -> bool,
+) {
+    let last_words = |b: &[serde_json::Value]| {
+        b.iter().any(|v| matches!(v.get("event").and_then(|e| e.as_str()), Some("done" | "error")))
+    };
+    let until = Instant::now() + wait;
+    let mut pause = first_pause;
+    while !batch.is_empty() {
+        send(batch);
+        if batch.is_empty() || !last_words(batch) || stopping() || Instant::now() + pause > until {
+            return;
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_secs(30));
+    }
 }
 
 /// Whether to send now.
@@ -4520,6 +4554,51 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trainers_last_words_are_sent_until_they_land() {
+        let done = vec![serde_json::json!({"event": "step"}), serde_json::json!({"event": "done"})];
+        let fail_then_land = |fails: usize| {
+            let mut tries = 0;
+            let mut batch = done.clone();
+            send_last(
+                &mut batch,
+                |b| {
+                    tries += 1;
+                    if tries > fails {
+                        b.clear();
+                    }
+                },
+                Duration::from_secs(5),
+                Duration::from_millis(1),
+                || false,
+            );
+            (tries, batch.is_empty())
+        };
+        assert_eq!(fail_then_land(0), (1, true));
+        assert_eq!(fail_then_land(3), (4, true));
+
+        // Anything else is tried once, as before: a step lost at the end costs
+        // a point on a chart, not the job.
+        let mut tries = 0;
+        let mut steps = vec![serde_json::json!({"event": "step"})];
+        send_last(&mut steps, |_| tries += 1, Duration::from_secs(5), Duration::from_millis(1), || false);
+        assert_eq!(tries, 1);
+
+        // And never for longer than it is given.
+        let began = Instant::now();
+        let mut tries = 0;
+        let mut batch = done.clone();
+        send_last(&mut batch, |_| tries += 1, Duration::from_millis(50), Duration::from_millis(10), || false);
+        assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+        assert!((2..=4).contains(&tries), "{tries}");
+
+        // Nor past a shutdown.
+        let mut tries = 0;
+        let mut batch = done.clone();
+        send_last(&mut batch, |_| tries += 1, Duration::from_secs(5), Duration::from_millis(1), || true);
+        assert_eq!(tries, 1);
+    }
 
     #[test]
     fn the_data_plane_key_is_never_on_the_trainers_command_line() {
