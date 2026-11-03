@@ -138,7 +138,8 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | W23 | `worker/src/peer.rs:538` | The peer-sync listener spawns a thread per connection before any check | Open, traced |
 | W24 | `worker/src/client.rs:2521` | Re-registers when a Wi-Fi link rate changes (macOS, Windows) | Open, suspected |
 | D10 | `daemon/api/auth.py:200` | A non-ASCII bearer raises in `compare_digest`: a 500 on open routes | Fixed `39eab41`, red through the routes, the invitation and the stage proof |
-| D12, U14 | `daemon/api/orchestrator.py:1676` | `GET /jobs` is unbounded, carries full curves and outputs, and is refetched about once a second per viewer | Open, traced |
+| D12, U14 | `daemon/api/orchestrator.py:1676` | `GET /jobs` is unbounded, carries full curves and outputs, and is refetched about once a second per viewer | Fixed `377c0a4`, 1.23 MB to 0.01 MB for two jobs, 12 to 2 fetches in 12 s of progress, end to end |
+| D12b | `daemon/api/orchestrator.py:1772` | A job's own record carries every answer, so a page watching a generation job fetches all of them at each event (1.2 MB a second for 40) | Open, measured |
 | D13 | `daemon/scheduler/jobs.py:1184` | Every progress POST, keepalives included, rewrites all of the job's progress rows | Open, traced |
 | D14 | `daemon/api/orchestrator.py:2014,2330` | Cut uploads leave `.part` files; a refused sync upload leaves its file (the sibling of `464e9ad`) | Open, traced |
 | D15 | `daemon/models/identity.py:235`, `daemon/node/workers.py:551` | Maps keyed by values clients choose are never pruned | Open, traced |
