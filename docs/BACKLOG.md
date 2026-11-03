@@ -64,7 +64,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| W4 | `worker/src/guard.rs:325` | A pause or battery yield that fires before the trainer starts never stops the trainer that starts afterwards | Open, traced |
+| W4 | `worker/src/guard.rs:325` | A pause or battery yield that fires before the trainer starts never stops the trainer that starts afterwards | Fixed e92256f |
 | W5 | `worker/src/main.rs:3134` | A generate spec over 128 KiB goes in one argv string and fails to spawn on every worker | Open, traced |
 | W6 | `worker/src/main.rs:2335` | A failure before the trainer starts is only logged; the job later fails as "no stage reported" | Open, traced |
 | W7 | `worker/src/main.rs:2988` | `DSCP_MODEL_DIR` is one model's folder in two places and the cache root in three | Open, traced |
