@@ -563,16 +563,15 @@ impl Gpu {
 fn gpu() -> Option<Gpu> {
     // This worker's card only: another worker's training on the card beside
     // it is not load this one should step aside for.
-    let out = crate::client::smi()
-        .args([
-            "--query-gpu=temperature.gpu,utilization.gpu,\
-             clocks_throttle_reasons.sw_thermal_slowdown,\
-             clocks_throttle_reasons.hw_thermal_slowdown,\
-             clocks_throttle_reasons.sw_power_cap",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
+    let mut cmd = crate::client::smi();
+    cmd.args([
+        "--query-gpu=temperature.gpu,utilization.gpu,\
+         clocks_throttle_reasons.sw_thermal_slowdown,\
+         clocks_throttle_reasons.hw_thermal_slowdown,\
+         clocks_throttle_reasons.sw_power_cap",
+        "--format=csv,noheader,nounits",
+    ]);
+    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -672,7 +671,9 @@ pub fn fullscreen() -> Option<bool> {
 }
 
 fn run(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).output().ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
     }
