@@ -151,7 +151,8 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Fixed `8d1df06`, red through a wake to fewer groups; the timeout is now of the group's silence, not the lease's age |
 | T13 | `daemon/models/fetch.py:105` | No `HF_TOKEN`; gated models fail with a raw 401; the mirror token is sent to the Hub (and to its CDN on the redirect) | Fixed `6f6a0ee`, red in its test |
 | T13b | `daemon/models/fetch.py:331`, `daemon/api/mirror.py:58` | Files come from `resolve/main` with no revision pinned, so two machines fetching at different times can hold different revisions; and `model-gated` reaches the console, not the agent's status | Open, traced |
-| T14 | `worker/src/main.rs:3164` | Checkpoints every 20 steps from launch, not aligned to syncs, not sized to cost | Open, traced |
+| T14 | `worker/trainer.py:2967` | Checkpoints counted from launch, not aligned to syncs, so a resume from the sync's weights found no moments | Fixed `c1fa3ed`, pinned by a test |
+| T14b | `worker/src/main.rs:3164` | The interval is 20 steps for every job, not sized to the checkpoint and the pool's failure rate (Daly); at 1-2B that is gigabytes a stage Wi-Fi cannot drain | Open, traced |
 | T15 | `worker/trainer.py:910` | `--init random` builds the whole model in host RAM on every stage; the planner has no RAM term | Open, traced |
 | T16 | `worker/trainer.py:1128` | The held-out set is the first 256 held-out ids, one slice of the corpus | Open, traced |
 | I9 | `daemon/api/openai.py:287` | A client hanging up before its first token is ignored; the request generates for nobody | Open, traced |
