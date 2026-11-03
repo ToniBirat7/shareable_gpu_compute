@@ -92,6 +92,7 @@ from daemon.scheduler.jobs import (
     merge_artefact_to,
     problem_now,
     settle_freezes,
+    sync_fetch_to,
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
@@ -2448,7 +2449,7 @@ def download_sync(
     close_stalled_sync(_jobs, job, outer_step)
     slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
     try:
-        streamed, served = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
+        streamed, served = sync_fetch_to(_jobs, job, node_id, outer_step, slice_path)
     except (SyncError, MergeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AdapterError as exc:

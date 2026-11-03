@@ -29,6 +29,7 @@ from daemon.scheduler.jobs import (
     _finish_outer_step,
     accept_sync,
     close_stalled_sync,
+    sync_fetch_to,
 )
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
@@ -673,10 +674,10 @@ def test_a_group_that_fell_behind_is_told_which_step_it_was_served(
     never started from."""
     reg, store, q, job = running_three_groups
     _missing_step_one(q, job, tmp_path)
-    got, served = q.sync_fetch_to(job, "lab2", 1, tmp_path / "slice.safetensors")
+    got, served = sync_fetch_to(q, job, "lab2", 1, tmp_path / "slice.safetensors")
     assert got is not None and got >= 0
     assert served == 2
-    assert q.sync_fetch_to(job, "lab2", 2, tmp_path / "open.safetensors") == (None, 2)
+    assert sync_fetch_to(q, job, "lab2", 2, tmp_path / "open.safetensors") == (None, 2)
 
 
 def test_a_merged_late_group_is_not_counted_as_lost(running_three_groups, tmp_path):
@@ -698,7 +699,7 @@ def test_an_int8_job_is_served_int8_slices(running_three_groups, tmp_path):
     reg, store, q, job = running_three_groups
     job.sync_codec = "int8"
     _missing_step_one(q, job, tmp_path)
-    got, served = q.sync_fetch_to(job, "lab0", 1, tmp_path / "slice.safetensors")
+    got, served = sync_fetch_to(q, job, "lab0", 1, tmp_path / "slice.safetensors")
     assert got and served == 2
     kinds = {e.dtype for e in read_header(tmp_path / "slice.safetensors")[0]}
     assert kinds == {"I8", "F32"}
@@ -719,3 +720,59 @@ def test_the_page_is_told_who_sits_out_and_for_how_long(running_three_groups, mo
     assert said["excused_groups"] == [2]
     assert said["group_missed_syncs"] == {"2": 1}
     assert said["max_missed_syncs"] == job.max_missed_syncs
+
+
+def test_a_sync_slice_is_cut_with_the_lock_released(running_three_groups, tmp_path, monkeypatch):
+    """Every stage fetches at the close, and the int8 slicer runs numpy over the
+    stage's whole slice: under the shared lock, each held every request in the
+    pool for its length (D7)."""
+    import threading
+
+    from daemon.models import diloco
+
+    reg, store, q, job = running_three_groups
+    job.sync_codec = "int8"
+    _missing_step_one(q, job, tmp_path)
+    real = diloco.for_layers_int8_to
+    free: list[bool] = []
+
+    def ask() -> None:
+        took = q.lock.acquire(timeout=1.0)
+        free.append(took)
+        if took:
+            q.lock.release()
+
+    def watched(*args, **kwargs):
+        other = threading.Thread(target=ask)
+        other.start()
+        other.join()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(diloco, "for_layers_int8_to", watched)
+    got, served = sync_fetch_to(q, job, "lab0", 1, tmp_path / "slice.safetensors")
+    assert got and served == 2
+    assert free == [True]
+
+
+def test_a_slice_cut_while_a_close_landed_is_cut_again_from_the_new_step(
+    running_three_groups, tmp_path, monkeypatch,
+):
+    """Cut outside the lock, a slice could straddle a close that replaced the
+    weights; it is labelled by the step whose weights it holds."""
+    from daemon.models import diloco
+
+    reg, store, q, job = running_three_groups
+    _missing_step_one(q, job, tmp_path)
+    real = diloco.for_layers_to
+    cuts: list[int] = []
+
+    def racing(*args, **kwargs):
+        cuts.append(q._sync_served(job))
+        if len(cuts) == 1:
+            store.advance_outer_step(job.job_id, 3)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(diloco, "for_layers_to", racing)
+    got, served = sync_fetch_to(q, job, "lab0", 1, tmp_path / "slice.safetensors")
+    assert got is not None and got >= 0
+    assert cuts == [2, 3] and served == 3

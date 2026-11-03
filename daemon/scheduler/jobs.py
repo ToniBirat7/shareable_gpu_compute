@@ -522,6 +522,12 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
     ]
 
 
+
+# How often one stage's sync slice is cut again because a close replaced the
+# global weights while it was being cut (`sync_fetch_to`). A close is
+# minutes apart, so a second try is already rare.
+SLICE_TRIES = 3
+
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
 
@@ -2793,35 +2799,27 @@ class JobQueue:
         return frozen
 
     @guarded
-    def sync_fetch_to(
-        self, job: Job, node_id: str, outer_step: int, out: Path
-    ) -> tuple[int | None, int]:
-        """`sync_fetch`, written to a file: `(result, served)`.
-
-        `result` is None when the step is still open. The slice is bytes rather
-        than arithmetic, so it needs an 8 MB buffer and not the model. Falls
-        back by returning -1 when the global weights are still a database blob,
-        which is a job that predates them being files.
-
-        `served` is the outer step the weights are from - later than
-        `outer_step + 1` for a group that fell behind (D33). Read under the same
-        lock as the slice, so a close cannot land between the two.
-        """
+    def _sync_point(
+        self, job: Job, node_id: str, outer_step: int,
+    ) -> tuple[int, Path | None, tuple[int, int, bool, bool]] | None:
+        """What `sync_fetch_to` cuts from: the step served, the weights file, and
+        this stage's part of the model. None while `outer_step` is still open."""
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be synced")
         state = self.store.sync_meta(job.job_id)
         if state is None or int(state["outer_step"]) <= outer_step:
-            return None, outer_step
-        served = int(state["outer_step"])
+            return None
         held = self._held_by(job, node_id)
         if held is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         paths = self.store.sync_paths(job.job_id)
-        if paths is None:
-            return -1, served
-        start, end, embedding, head = held
-        slicer = diloco.for_layers_int8_to if job.sync_codec == "int8" else diloco.for_layers_to
-        return slicer(paths[0], out, start, end, embedding=embedding, head=head), served
+        return int(state["outer_step"]), (paths[0] if paths is not None else None), held
+
+    @guarded
+    def _sync_served(self, job: Job) -> int:
+        """The outer step the global weights are from now, or -1 for none."""
+        state = self.store.sync_meta(job.job_id) if self.store is not None else None
+        return int(state["outer_step"]) if state is not None else -1
 
     @guarded
     def resume_checkpoint_path(
@@ -5015,6 +5013,48 @@ def _global_here(queue: JobQueue, job: Job) -> tuple[Path, Path] | None:
                      missing=str(paths[0]), outer_momentum=job.outer_momentum)
         return None
     return paths
+
+
+def sync_fetch_to(
+    queue: JobQueue, job: Job, node_id: str, outer_step: int, out: Path
+) -> tuple[int | None, int]:
+    """`sync_fetch`, written to a file: `(result, served)`.
+
+    `result` is None when the step is still open. The slice is bytes rather
+    than arithmetic, so it needs an 8 MB buffer and not the model. Falls
+    back by returning -1 when the global weights are still a database blob,
+    which is a job that predates them being files.
+
+    `served` is the outer step the weights are from - later than
+    `outer_step + 1` for a group that fell behind (D33).
+
+    **A module-level function, cut with the lock released** (D7), as
+    `accept_sync` averages. Every stage fetches at the close,
+    one after another, and the default int8 codec runs numpy over a stage's
+    whole slice: under the lock, each held every other request in the pool
+    for its length. The point is read under the lock, the slice cut outside
+    it, and the point read again: a close replaces the file and moves the
+    step in one locked commit, so a slice whose step still stands was cut
+    from that step's weights, and one that does not is cut again.
+    """
+    for _ in range(SLICE_TRIES):
+        point = queue._sync_point(job, node_id, outer_step)
+        if point is None:
+            return None, outer_step
+        served, weights, (start, end, embedding, head) = point
+        if weights is None:
+            return -1, served
+        slicer = diloco.for_layers_int8_to if job.sync_codec == "int8" else diloco.for_layers_to
+        try:
+            n = slicer(weights, out, start, end, embedding=embedding, head=head)
+        except FileNotFoundError:
+            continue
+        if queue._sync_served(job) == served:
+            return n, served
+    raise AdapterError(
+        f"the global weights of job {job.job_id} changed {SLICE_TRIES} times "
+        "while one stage's slice was cut; ask again"
+    )
 
 
 def accept_sync(
