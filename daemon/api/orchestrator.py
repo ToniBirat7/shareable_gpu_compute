@@ -49,6 +49,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from daemon import problems
@@ -73,7 +74,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
-from daemon.node.workers import WorkerRegistry, WorkerReport, wired_islands
+from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
@@ -91,6 +92,7 @@ from daemon.scheduler.jobs import (
     merge_artefact_to,
     problem_now,
     settle_freezes,
+    sync_fetch_to,
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
@@ -173,6 +175,13 @@ def reset_state(
     with _replica_lock:
         _replica = None
     _store = Store(db_path) if db_path else None
+    if _store is not None:
+        now = time.time()
+        for row in _store.links(since=now - LINK_KEPT_S):
+            _registry.restore_link(
+                row["src"], row["dst"], row["mb_s"], via_addr=row["addr"],
+                via_kind=row["kind"], port=row["port"], age_s=now - row["at"],
+            )
     _jobs = JobQueue(_registry, _store, max_overdraft=max_overdraft)
     _dispatcher = Dispatcher(_registry, _jobs)
     _serving = Serving(answered=_count_usage)
@@ -545,6 +554,15 @@ def _turned_away(request: Request, name: str, code: str, **fields: str) -> None:
     )
 
 
+def _named(request: Request, name: str) -> None:
+    """Refuse a name that is not a machine's (D4), where both owners see it."""
+    try:
+        auth.check_name(name)
+    except HTTPException:
+        _turned_away(request, name, "machine-name")
+        raise
+
+
 def _not_refused(row: dict[str, Any] | None, name: str = "") -> None:
     """Stop a machine the pool's owner has refused, in the catalogue's words.
 
@@ -579,6 +597,7 @@ def register_worker(body: RegisterBody, request: Request) -> dict[str, Any]:
     exists to bound - or re-register a known `node_id` to overwrite the `host`
     and `port` peers are told to dial, which is a MITM on the activation stream.
     """
+    _named(request, body.node_id)
     # A machine that joined with an invitation holds no shared secret. It
     # proved its key at `/devices/enrol` or `/devices/resume` and was given a
     # token bound to its name, and that token is what it registers with (D36).
@@ -718,6 +737,13 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
         body.src, body.dst, body.mb_s, body.port,
         via_addr=body.via_addr, via_kind=body.via_kind,
     )
+    # What the registry kept, which is not always this report: a lower reading
+    # over the same path keeps the recent best.
+    if _store is not None and (kept := _registry.path(body.src, body.dst)) is not None:
+        _store.save_link(
+            body.src, body.dst, kept.mb_s, addr=kept.addr, kind=kept.kind, port=body.port,
+            at=time.time() - (time.monotonic() - kept.at),
+        )
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port,
             "via_addr": body.via_addr, "via_kind": body.via_kind}
 
@@ -1644,14 +1670,14 @@ async def next_request(
     nobody is talking to the model, and a silent job is a stalled one.
     """
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if node_id not in job.progress.stages:
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
-    _jobs.heard(job)
+    await run_in_threadpool(_jobs.heard, job)
     while True:
         if job.state in TERMINAL:
             return {"request": None, "state": job.state.value}
@@ -2117,7 +2143,7 @@ async def upload_adapter(
     # Bound to the `node_id` in the query: uploading over another stage's shard
     # is how a merged adapter comes out as somebody else's weights.
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     # Asked before the body is read as well as after: a group excused while its
@@ -2146,7 +2172,8 @@ async def upload_adapter(
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
     try:
-        _jobs.record_adapter(
+        await run_in_threadpool(
+            _jobs.record_adapter,
             job, node_id, rank=rank, alpha=alpha, targets=targets, step=step,
             kind=kind, path=str(dest), size=size,
         )
@@ -2155,7 +2182,7 @@ async def upload_adapter(
         # the pilot each such checkpoint stayed, 36 MB a time, and the job's
         # shard directory grew with every group excused mid-upload.
         if _store is not None:
-            _store.discard_unrecorded(str(dest))
+            await run_in_threadpool(_store.discard_unrecorded, str(dest))
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
         ) from exc
@@ -2166,7 +2193,7 @@ async def upload_adapter(
             dest.unlink()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    status = _jobs.adapter_status(job)
+    status = await run_in_threadpool(_jobs.adapter_status, job)
     return {
         "job_id": job_id, "node_id": node_id, "bytes": size,
         "complete": status["complete"], "missing": status["missing"],
@@ -2340,7 +2367,7 @@ async def upload_sync(
     # then trains from, so a node able to upload as another node steers the
     # whole job rather than only its own artefact.
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
@@ -2368,7 +2395,9 @@ async def upload_sync(
         raise HTTPException(status_code=422, detail="empty body")
     # The body arrives as the machine sends it, so reading it is its uplink.
     # Only what this request carried: a resumed upload's size is the file's.
-    _registry.record_upload(node_id, size - _resumed_from(request), time.monotonic() - began)
+    await run_in_threadpool(
+        _registry.record_upload, node_id, size - _resumed_from(request), time.monotonic() - began,
+    )
     try:
         # On a worker thread, because this is where the outer step happens.
         # `accept_sync` is module-level so the averaging runs outside the shared
@@ -2420,7 +2449,7 @@ def download_sync(
     close_stalled_sync(_jobs, job, outer_step)
     slice_path = _shard_dir(job_id) / f"slice-{node_id}-{outer_step}.safetensors"
     try:
-        streamed, served = _jobs.sync_fetch_to(job, node_id, outer_step, slice_path)
+        streamed, served = sync_fetch_to(_jobs, job, node_id, outer_step, slice_path)
     except (SyncError, MergeError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AdapterError as exc:
@@ -2561,7 +2590,7 @@ async def peer_share(
     `upload_sync` averages on one.
     """
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = await run_in_threadpool(_sync_job, job_id, outer_step)
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
@@ -4070,6 +4099,8 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     reinstalled, an orchestrator restarted - and updates what has changed rather
     than making a second machine.
     """
+    if body.node_id:
+        _named(request, body.node_id)
     invited = get_pool().invite_tier(auth.presented(request))
     if invited is None:
         try:

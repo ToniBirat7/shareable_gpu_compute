@@ -460,11 +460,36 @@ def load_weights(model: Any, path: Path) -> int:
     with torch.no_grad():
         for name, prm in model.named_parameters(recurse=True):
             got = saved.get(name)
-            if got is None:
+            # Empty is a tensor this stage let go of (`untie_head`) and never reads.
+            if got is None or prm.numel() == 0:
                 continue
             prm.copy_(got.to(prm.device, prm.dtype))
             loaded += 1
     return loaded
+
+
+def untie_head(model: Any) -> bool:
+    """Give the last stage of a split full-weight run its own LM head.
+
+    A tied head is the embedding by another name, and `named_parameters`
+    lists a shared tensor once, under the embedding's name. So a stage holding
+    the head but not the embedding trained nothing at that end: its copy of the
+    head stayed at initialisation while stage 0 trained the embedding, and the
+    artefact tied the head to stage 0's embedding, which is not the model whose
+    loss was reported (T3). Keeping them tied across machines would mean
+    exchanging an embedding-sized gradient every step.
+
+    The head becomes a copy of its own, and the input embedding on this stage,
+    which it never reads, is let go of, so the stage holds one such tensor as
+    the planner charges it. Returns whether anything was tied.
+    """
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    if out is None or inp is None or out.weight is not inp.weight:
+        return False
+    out.weight = nn.Parameter(inp.weight.detach().clone())
+    inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
+    model.config.tie_word_embeddings = False
+    return True
 
 
 def layers_of(model: Any) -> Any:
@@ -1138,6 +1163,19 @@ def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> l
     return held
 
 
+def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> int:
+    """How many of its lease's positions a stage resuming at `start_step` has read.
+
+    A lease is one outer interval, issued at its first step, a multiple of
+    `sync_every`; with no outer sync it is the whole run, from step 0 (D25). So
+    the answer is the steps since that boundary, at `rate` updates a step (D35).
+    """
+    step = max(0, int(start_step))
+    if sync_every > 0:
+        return rates.updates_before(step % sync_every, rate) * per_step
+    return step * per_step
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1238,11 +1276,15 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # has to be baked into the batches. Without this a job recovered at step 400
     # retrains the first 400 steps' data, which is not a resume.
     #
-    # When `leased` is True (D25), the lease bounds [lo, hi) are handed out for
-    # this specific interval, so position starts at 0 within the lease (+ rollback).
-    # Adding start_step would skip past the leased interval.
+    # Leased (D25), the position is how far into its lease the resume falls,
+    # not 0: a stage woken mid-interval, or a one-group run woken at all, read
+    # the head of its lease again and never reached its end (T6).
     if leased:
-        offset = int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
+        offset = into_lease(
+            args.start_step, int(getattr(args, "sync_every", 0) or 0),
+            float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+        )
+        offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
     else:
         offset = args.start_step * args.microbatches * batch
         offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
@@ -1283,6 +1325,9 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
         kept.close()
     elif spec.holdout:
         held = select_held_out(corpus, total, width, spec)
+    # A held-out batch that scores nothing is a NaN evaluation, for the reason
+    # it is a NaN step (T7). The same windows on every stage: it is a filter.
+    held = [w for w in held if teaches(w)]
 
     note(f"corpus: {stats['windows']} windows in {path.name} "
          f"({width_of_span} "
@@ -1513,6 +1558,19 @@ class _LazyTensors:
             self._batches.update_lease(start, end, epoch)
 
 
+def teaches(win: Any) -> bool:
+    """Whether a window scores any token once shifted (T7).
+
+    One that is all prompt - an instruction record whose prompt fills the
+    window - does not: a micro-batch of them has a NaN loss by design, which the
+    detector reads as a divergence and answers with a rollback. Position 0 is
+    dropped by the causal shift, so a label there scores nothing either.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+
+    return any(x != IGNORE_INDEX for x in win.labels[1:])
+
+
 def scan_guard(batch: int, holdout: float) -> int:
     """How many windows a batch may scan past to step over held-out ones.
 
@@ -1616,13 +1674,14 @@ class Batches:
             win, wid = self._window_at(self._read)
             self._read += 1
             scanned += 1
-            if self._held_out(wid, self._spec.holdout, self._spec.seed):
+            if self._held_out(wid, self._spec.holdout, self._spec.seed) or not teaches(win):
                 continue
             row.append(win)
         if len(row) < self._batch:
             raise SystemExit(
                 f"could not fill a batch of {self._batch} in {self._guard} windows; "
-                "the corpus is too small or almost all of it is held out"
+                "the corpus is too small, almost all of it is held out, or its "
+                "windows are prompt with nothing scored (prompts longer than --seq)"
             )
         self._recent[self._produced] = row
         self._recent.pop(self._produced - self._keep, None)
@@ -1709,6 +1768,18 @@ def loss_fn(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     return nn.functional.cross_entropy(
         logits.float().reshape(-1, logits.shape[-1]), labels.reshape(-1)
     )
+
+
+def update_is_finite(grad_norm: float, loss: float | None) -> bool:
+    """Whether a stage may apply this update.
+
+    Every stage asks, not only the last: a NaN loss sends NaN gradients back
+    through every boundary (D32 passes non-finite tensors unchanged), and a
+    stage that only the last one protected stepped on them, so its weights
+    became NaN and every later step was NaN too. The gradient norm is what
+    an earlier stage can see; the loss is the last stage's own reading.
+    """
+    return math.isfinite(grad_norm) and (loss is None or math.isfinite(loss))
 
 
 def chunked_loss(
@@ -2579,6 +2650,9 @@ def train(args, device: torch.device) -> int:
                 f"weight has no gradient to take. nf4 exists so a frozen base "
                 f"fits (D2); full-weight training needs bfloat16 or float32."
             )
+        if (getattr(args, "holds_head", False) and not getattr(args, "holds_embedding", False)
+                and untie_head(model)):
+            note("untied the LM head: this stage trains its own (the embedding is stage 0's)")
         trainable = unfreeze_stage(
             model, layers, args.layer_start, args.layer_end,
             embedding=bool(getattr(args, "holds_embedding", False)),
@@ -2769,7 +2843,7 @@ def train(args, device: torch.device) -> int:
 
     token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
     if not token:
-        note("  data plane is unauthenticated: no --job-secret, so any host that "
+        note("  data plane is unauthenticated: no DSCP_JOB_SECRET, so any host that "
              "reaches the port can be a stage")
     up = open_link(args.upstream_listen, args.upstream_dial,
                    token, args.job_id, f"stage{args.stage_idx}", side="upstream")
@@ -2797,7 +2871,7 @@ def train(args, device: torch.device) -> int:
             group["lr"] = lr
         # Where this step sits in its outer interval, counted as `_sync_due`
         # counts it, so every stage of the group takes the same updates here.
-        position = step % args.sync_every if args.sync_every > 0 else 0
+        position = absolute % args.sync_every if args.sync_every > 0 else 0
         updates = rates.updates_at(position, args.rate) if args.sync_every > 0 else 1
         # A commitment is only checkable against weights nothing has moved since
         # the last boundary, so a step that already had extra updates this
@@ -2887,10 +2961,12 @@ def train(args, device: torch.device) -> int:
             # all-reduce to compute one would be a boundary exchange per step for a
             # scalar. Per-stage clipping is what a pipeline can actually do, and it
             # is what stops one bad batch from moving the adapter a long way.
+            # Measured even with clipping off (an infinite bound scales by 1),
+            # because the norm is how a stage that is not the last one learns
+            # its gradient is not finite.
             with acct.spend("compute", settle=True):
-                grad_norm = float(
-                    torch.nn.utils.clip_grad_norm_(trainable, args.max_grad_norm)
-                ) if args.max_grad_norm > 0 else 0.0
+                grad_norm = float(torch.nn.utils.clip_grad_norm_(
+                    trainable, args.max_grad_norm if args.max_grad_norm > 0 else math.inf))
 
             # A spike is the orchestrator's decision - it owns the checkpoints and
             # the data schedule - but a *non-finite* one is not a decision at all.
@@ -2899,9 +2975,9 @@ def train(args, device: torch.device) -> int:
             # checkpoint. So the update is skipped locally and reported; whether to
             # rewind is still decided upstream.
             mean = update_loss / args.microbatches
-            if last and detector is not None and not math.isfinite(mean):
+            if not update_is_finite(grad_norm, mean if last and detector is not None else None):
                 opt.zero_grad(set_to_none=True)
-                note(f"step {absolute}: loss is {mean}; not stepping")
+                note(f"step {absolute}: loss {mean}, gradient norm {grad_norm}; not stepping")
             else:
                 with acct.spend("compute", settle=True):
                     opt.step()
@@ -3267,6 +3343,13 @@ def serve(
             emit(event="answered", job_id=args.job_id, request=rid, status=502,
                  error=str(exc)[:300])
             return
+        except (ValueError, OverflowError, RuntimeError) as exc:
+            # Anything else in this one request the first stage cannot take
+            # (a seed torch refuses) is that request's answer, not the end of
+            # the model everyone is using (I1).
+            emit(event="answered", job_id=args.job_id, request=rid, status=400,
+                 error=str(exc)[:300])
+            return
         if down is not None:
             down.send_json(opening)
         talks[b] = Talk(
@@ -3309,6 +3392,14 @@ def serve(
             took(b, toks[b])
 
 
+def generate_spec(args: Any) -> dict[str, Any]:
+    """A generate job's spec: from `--generate-file` when given, else `--generate`."""
+    path = getattr(args, "generate_file", "") or ""
+    raw = Path(path).read_text() if path else (getattr(args, "generate", "") or "{}")
+    spec = json.loads(raw)
+    return spec if isinstance(spec, dict) else {}
+
+
 def generate(args: Any, device: torch.device) -> int:
     """Serve text from a model split across machines. D21's workloads, read back.
 
@@ -3324,7 +3415,7 @@ def generate(args: Any, device: torch.device) -> int:
     from daemon.models.generate import check_generatable, new_cache, sample, stage_forward
     from daemon.net.wire import KIND_JSON
 
-    spec = json.loads(args.generate or "{}")
+    spec = generate_spec(args)
     prompts = [str(x) for x in spec.get("prompts", [])]
     max_new = int(spec.get("max_new_tokens", 64))
     temperature = float(spec.get("temperature", 0.0))
@@ -3733,6 +3824,9 @@ def main() -> int:
     # For `--mode generate`: `{"prompts": [...], "max_new_tokens": N,
     # "temperature": T}`, from the job, passed through verbatim.
     ap.add_argument("--generate", default="", metavar="JSON")
+    # The same, in a file: what the supervisor sends, since a spec over 128 KiB
+    # cannot be one argument (W5).
+    ap.add_argument("--generate-file", default="", metavar="PATH")
     # Where the supervisor leaves the next request for a served first stage
     # (`next.json`), and a `<request>.drop` when its client has gone.
     ap.add_argument("--serve-dir", default="", metavar="DIR")
@@ -3744,11 +3838,6 @@ def main() -> int:
     ap.add_argument("--corpus-share", action="store_true",
                     help="ask the supervisor for the tokenised corpus before building "
                          "it, so one machine in a pool builds and the rest fetch")
-    ap.add_argument("--job-secret", default="",
-                    help="the pool secret this job's data-plane token is derived from. "
-                         "Empty leaves the sockets unauthenticated, which is what they "
-                         "were before: whoever reached the port first was the upstream "
-                         "stage.")
     ap.add_argument("--group-id", type=int, default=0,
                     help="this stage's data-parallel group, which decides its shard")
     ap.add_argument("--groups", type=int, default=1)
@@ -3794,6 +3883,12 @@ def main() -> int:
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
     args = ap.parse_args()
+    # The secret this job's data-plane token is derived from. In the environment,
+    # which only this user can read, never on the command line, which every
+    # user on the machine can (W2); taken out of it so nothing this starts
+    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
+    # port first is the upstream stage.
+    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
 
     if not args.eval:
         for name in ("stage_idx", "total_stages", "layer_start", "layer_end"):

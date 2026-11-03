@@ -102,10 +102,16 @@ pub fn fresh(v: &Value) -> bool {
 }
 
 pub fn read_status() -> Option<Value> {
-    let raw = std::fs::read(home().join("status.json")).ok()?;
-    let mut v: Value = serde_json::from_slice(&raw).ok()?;
+    status_from(&std::fs::read(home().join("status.json")).ok()?)
+}
+
+/// A published status, marked with whether it is a live agent's. Nothing for
+/// anything but a JSON object: setting a field on an array or a number panics,
+/// and this app aborts on a panic, at every launch while the file stays.
+fn status_from(raw: &[u8]) -> Option<Value> {
+    let mut v: Value = serde_json::from_slice(raw).ok()?;
     let f = fresh(&v);
-    v["fresh"] = Value::Bool(f);
+    v.as_object_mut()?.insert("fresh".into(), Value::Bool(f));
     Some(v)
 }
 
@@ -392,6 +398,14 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_status_that_is_not_an_object_is_no_status() {
+        for raw in [&b"[]"[..], b"3", b"\"x\"", b"true", b"null"] {
+            assert!(status_from(raw).is_none(), "{}", String::from_utf8_lossy(raw));
+        }
+        assert_eq!(status_from(br#"{"pid": 0}"#).unwrap()["fresh"], Value::Bool(false));
+    }
 
     #[test]
     fn a_sealed_pool_is_asked_sealed_on_the_key_it_answers_on() {

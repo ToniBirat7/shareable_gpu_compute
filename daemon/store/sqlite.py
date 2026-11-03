@@ -471,6 +471,21 @@ CREATE TABLE IF NOT EXISTS api_usage (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (key_id, day)
 );
+
+-- Measured links between machines (D28), so that a coordinator restarted while
+-- the pool trains still knows them: machines probe only while idle, and a busy
+-- pool otherwise read every link unmeasured until its run ended (2026-11-03).
+-- `at` is wall time; the registry keeps its own clock and is told the age.
+CREATE TABLE IF NOT EXISTS links (
+    src   TEXT NOT NULL,
+    dst   TEXT NOT NULL,
+    mb_s  REAL NOT NULL,
+    addr  TEXT NOT NULL DEFAULT '',
+    kind  TEXT NOT NULL DEFAULT 'unknown',
+    port  INTEGER,
+    at    REAL NOT NULL,
+    PRIMARY KEY (src, dst)
+);
 """
 
 
@@ -824,6 +839,28 @@ class Store:
         """Whether anything was written since the last copy was made."""
         with self._lock:
             return self._db.total_changes != getattr(self, "_copied_at", -1)
+
+    def save_link(
+        self, src: str, dst: str, mb_s: float, *, addr: str, kind: str,
+        port: int | None, at: float,
+    ) -> None:
+        """The link the registry now holds for `src` to `dst`, one row a pair."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO links (src, dst, mb_s, addr, kind, port, at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (src, dst, mb_s, addr, kind, port, at),
+            )
+            self._db.commit()
+
+    def links(self, since: float) -> list[dict[str, Any]]:
+        """Links measured at or after `since`, wall time."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT src, dst, mb_s, addr, kind, port, at FROM links WHERE at >= ?",
+                (since,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def roster(self) -> list[dict[str, Any]]:
         """The machines that were in the pool when this copy was made."""

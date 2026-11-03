@@ -31,6 +31,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -56,12 +57,12 @@ from daemon.evals.evaluator import MicroEvalReport, evaluate_problem
 from daemon.models import diloco, manifest
 from daemon.models.adapter import AdapterError, merge, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
-from daemon.models.merger import MergeError, merge_to, plan
+from daemon.models.merger import MergeError, merge_to, plan, read_header
 from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.progress import JobProgress
+from daemon.scheduler.progress import JobProgress, clean_event
 from daemon.scheduler.topology import (
     TIER_LAB,
     ModelProfile,
@@ -520,6 +521,12 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
         for p in peers
     ]
 
+
+
+# How often one stage's sync slice is cut again because a close replaced the
+# global weights while it was being cut (`sync_fetch_to`). A close is
+# minutes apart, so a second try is already rare.
+SLICE_TRIES = 3
 
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
@@ -1101,6 +1108,13 @@ class JobQueue:
         # with them would make a recovered job look like a new one and lose the
         # only record that the first attempt happened.
         losses, evals = job.progress.losses, job.progress.eval_losses
+        # Only `plan` calls this, and a whole-job plan numbers its groups
+        # afresh: a point one group of the old plan was to resume at, skip
+        # from or roll back past names nothing in this one, and it outranked
+        # the job's own resume step (a wake at 1420 handed a group step 20).
+        job.group_resume.clear()
+        job.group_skip.clear()
+        job.group_spiked_at.clear()
         job.progress = JobProgress()
         job.progress.losses = losses
         job.progress.eval_losses = evals
@@ -1135,6 +1149,7 @@ class JobQueue:
         and the dispatcher fails the job then - with a reason that has been
         through a recovery attempt rather than one that assumed it was pointless.
         """
+        events = [clean_event(e) for e in events]
         for e in events:
             if e.get("event") == "corpus":
                 self.note_corpus(job, dict(e))
@@ -1657,7 +1672,7 @@ class JobQueue:
         """
         try:
             return job.progress.accept(node_id, event)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, ArithmeticError):
             return False
 
     @guarded
@@ -1883,7 +1898,10 @@ class JobQueue:
             # It rewound forwards. PaLM's rationale - that re-running the same
             # batches from an **earlier** checkpoint does not spike - is exactly
             # the part that stops being true.
-            checkpoint = self.checkpoint_step(job, before=spikes[-1].step)
+            # Before the *first* spike seen, not the newest: a checkpoint
+            # between them holds weights that already took a bad update.
+            first = min(s.step for s in spikes)
+            checkpoint = self.checkpoint_step(job, before=first)
             if checkpoint < 0:
                 log.error(
                     "loss spike with no checkpoint before it to rewind to",
@@ -2584,37 +2602,63 @@ class JobQueue:
         out = self.store.scratch(job.job_id, "resume.safetensors")
         if out is None:
             return None
-        paths = {n: Path(p) for n, p in self.store.adapter_paths(job.job_id).items()}
-        by_group = self.groups(job)
-        if len(by_group) > 1:
-            shards = self.store.adapter_shards(job.job_id)
-            if not shards:
-                return None
-            chosen, _ = self.assemble_from(job, shards)
-            wanted = set(by_group[chosen])
-        else:
-            wanted = set(job.progress.stages)
-        if not wanted or not wanted.issubset(paths):
+        # One group, and every one of its stages at the *same* step: the file
+        # is labelled with that step, and a stage resuming from it takes its
+        # layers from it. Each stage's newest shard used to be taken instead,
+        # so with stage 0's step-79 checkpoint landed and stage 1's still in
+        # flight, a file labelled 59 held stage 0 at 79: a model that never
+        # existed (T5). History holds each stage's current and previous rows,
+        # which is what a common step is found among.
+        history = self.store.adapter_history(job.job_id)
+        by_group = self.groups(job) or {0: sorted(job.progress.stages)}
+        best, chosen = -1, 0
+        for gid, nodes in sorted(by_group.items()):
+            if not nodes:
+                continue
+            common = set.intersection(*(
+                {int(r["step"]) for r in history.get(n, []) if int(r["step"]) <= step}
+                for n in nodes
+            ))
+            if common and max(common) > best:
+                best, chosen = max(common), gid
+        if best < 0:
+            # No group has a whole model at one step. On a job whose last outer
+            # sync is `step`, `/resume` serves the global weights there and
+            # nothing needs freezing; otherwise this is not a checkpoint.
+            if self._sync_is(job, step):
+                return step
+            log.warning("cannot freeze a checkpoint: no group has every stage at one step",
+                        job_id=job.job_id, at_most=step)
+            return -1
+        rows = {
+            n: next(r for r in history[n] if int(r["step"]) == best)
+            for n in by_group[chosen]
+        }
+        if not all(r["path"] for r in rows.values()):
             return None
+        paths = {n: Path(r["path"]) for n, r in rows.items()}
 
         # Only the headers are read here: whether these shards make a whole
         # model is decided now, and the merge itself, which at 1-2B is tens of
         # seconds of disk, waits for `settle_freezes` with no lock held.
         try:
-            plan({n: paths[n] for n in wanted}, job.profile.num_layers)
+            plan(paths, job.profile.num_layers)
         except (MergeError, OSError) as exc:
             # Incomplete or overlapping. Not a checkpoint, and pretending it is
             # would resume some layers from a point they never reached.
             log.warning("cannot freeze a checkpoint", job_id=job.job_id, why=str(exc))
             return -1
-        kinds = {"adapter": {n: paths[n] for n in wanted}}
+        kinds = {"adapter": paths}
 
-        moment_paths = {
-            n: Path(p)
-            for n, p in self.store.adapter_paths(job.job_id, "optimizer").items()
+        # The moments of the same step, or none: another step's moments with
+        # these weights is the same mismatch one level down.
+        optim = self.store.adapter_history(job.job_id, "optimizer")
+        same = {
+            n: next((r for r in optim.get(n, []) if int(r["step"]) == best and r["path"]), None)
+            for n in paths
         }
-        if wanted.issubset(moment_paths):
-            moments = {n: moment_paths[n] for n in wanted}
+        if all(same.values()):
+            moments = {n: Path(r["path"]) for n, r in same.items() if r is not None}
             try:
                 plan(moments, job.profile.num_layers)
             except (MergeError, OSError) as exc:
@@ -2624,13 +2668,19 @@ class JobQueue:
                 )
             else:
                 kinds["optimizer"] = moments
-        chosen = 0
-        if len(by_group) > 1:
-            chosen = next(
-                (g for g, nodes in by_group.items() if set(nodes) == wanted), 0
-            )
-        self._pend(job, step, when, kinds, chosen=chosen)
-        return step
+        self._pend(job, best, when, kinds, chosen=chosen)
+        # A sync boundary newer than the shards is still the resume point:
+        # `/resume` serves the global weights there, and this file stands
+        # behind them under its own step.
+        return step if best < step and self._sync_is(job, step) else best
+
+    @guarded
+    def _sync_is(self, job: Job, step: int) -> bool:
+        """Whether `step` is the boundary of the job's last stored outer sync."""
+        if self.store is None or job.sync_every <= 0:
+            return False
+        meta = self.store.sync_meta(job.job_id)
+        return meta is not None and int(meta["outer_step"]) * job.sync_every == step
 
     @guarded
     def _pend(self, job: Job, step: int, when: float,
@@ -2749,35 +2799,27 @@ class JobQueue:
         return frozen
 
     @guarded
-    def sync_fetch_to(
-        self, job: Job, node_id: str, outer_step: int, out: Path
-    ) -> tuple[int | None, int]:
-        """`sync_fetch`, written to a file: `(result, served)`.
-
-        `result` is None when the step is still open. The slice is bytes rather
-        than arithmetic, so it needs an 8 MB buffer and not the model. Falls
-        back by returning -1 when the global weights are still a database blob,
-        which is a job that predates them being files.
-
-        `served` is the outer step the weights are from - later than
-        `outer_step + 1` for a group that fell behind (D33). Read under the same
-        lock as the slice, so a close cannot land between the two.
-        """
+    def _sync_point(
+        self, job: Job, node_id: str, outer_step: int,
+    ) -> tuple[int, Path | None, tuple[int, int, bool, bool]] | None:
+        """What `sync_fetch_to` cuts from: the step served, the weights file, and
+        this stage's part of the model. None while `outer_step` is still open."""
         if self.store is None:
             raise AdapterError("this orchestrator has no store; nothing can be synced")
         state = self.store.sync_meta(job.job_id)
         if state is None or int(state["outer_step"]) <= outer_step:
-            return None, outer_step
-        served = int(state["outer_step"])
+            return None
         held = self._held_by(job, node_id)
         if held is None:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         paths = self.store.sync_paths(job.job_id)
-        if paths is None:
-            return -1, served
-        start, end, embedding, head = held
-        slicer = diloco.for_layers_int8_to if job.sync_codec == "int8" else diloco.for_layers_to
-        return slicer(paths[0], out, start, end, embedding=embedding, head=head), served
+        return int(state["outer_step"]), (paths[0] if paths is not None else None), held
+
+    @guarded
+    def _sync_served(self, job: Job) -> int:
+        """The outer step the global weights are from now, or -1 for none."""
+        state = self.store.sync_meta(job.job_id) if self.store is not None else None
+        return int(state["outer_step"]) if state is not None else -1
 
     @guarded
     def resume_checkpoint_path(
@@ -2882,7 +2924,7 @@ class JobQueue:
         return {g: sorted(nodes) for g, nodes in sorted(out.items())}
 
     @guarded
-    def assemble_from(self, job: Job, shards: dict[str, bytes]) -> tuple[int, list[int]]:
+    def assemble_from(self, job: Job, shards: Collection[str]) -> tuple[int, list[int]]:
         """Pick the group to build the artefact from. Returns `(chosen, redundant)`.
 
         **This is the whole of #12.** `n_groups = len(peers) // stages_per_group`
@@ -2982,10 +3024,15 @@ class JobQueue:
         }
         by_group = self.groups(job)
         if len(by_group) > 1:
-            shards = self.store.adapter_shards(job.job_id)
-            if not shards:
+            # Who has a shard, from the rows: the bytes are a model per group,
+            # and this runs under the lock for every adapter download (D3).
+            have = {
+                str(r["node_id"]) for r in self.store.adapter_meta(job.job_id)
+                if r["node_id"] not in paths or paths[r["node_id"]].is_file()
+            }
+            if not have:
                 raise AdapterError("no stage has uploaded its adapter yet")
-            chosen, redundant = self.assemble_from(job, shards)
+            chosen, redundant = self.assemble_from(job, have)
             wanted = set(by_group[chosen])
             audit().info(
                 "adapter assembled from one group",
@@ -4058,7 +4105,9 @@ class JobQueue:
         """
         if self.store is None:
             return {}
-        have = self._sync_arrivals(job, outer_step)
+        # The rows, never the uploads: this is asked on every poll and every
+        # tick, under the lock, and the bytes are a model per stage (D1).
+        have = {n for n, step in self._sync_steps(job).items() if step == outer_step}
         out: dict[int, list[str]] = {}
         for group_id, nodes in self.groups(job).items():
             late = [n for n in nodes if n not in have]
@@ -4087,10 +4136,8 @@ class JobQueue:
         if self.store is None:
             return {}
         blobs = self.store.adapter_shards(job.job_id, kind="sync")
-        return {
-            n: b for n, b in blobs.items()
-            if self._sync_steps(job).get(n) == outer_step
-        }
+        steps = self._sync_steps(job)
+        return {n: b for n, b in blobs.items() if steps.get(n) == outer_step}
 
     @guarded
     def _sync_steps(self, job: Job) -> dict[str, int]:
@@ -4524,6 +4571,11 @@ class JobQueue:
             # The weights are saved at the precision the job trained in, which
             # need not be what the config was published with.
             cfg["torch_dtype"] = job.dtype
+            # A split run untied the head (T3) and the artefact carries it as
+            # `lm_head.weight`; said to be tied, a loader would drop it and
+            # point the head at the embedding again.
+            if cfg.get("tie_word_embeddings", True) and self._artefact_has_head(job):
+                cfg["tie_word_embeddings"] = False
             return cfg
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
@@ -4531,6 +4583,18 @@ class JobQueue:
         first = rows[0]
         targets = tuple(t for t in str(first["targets"]).split(",") if t)
         return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
+
+    @guarded
+    def _artefact_has_head(self, job: Job) -> bool:
+        """Whether the shards the artefact is merged from hold an LM head of
+        their own. Headers only."""
+        try:
+            sources, _, _ = self.artefact_sources(job)
+        except (AdapterError, _NotOnDisk):
+            return False
+        return any(
+            e.name.endswith("lm_head.weight") for p in sources.values() for e in read_header(p)[0]
+        )
 
     @guarded
     def get(self, job_id: str) -> Job | None:
@@ -4951,6 +5015,48 @@ def _global_here(queue: JobQueue, job: Job) -> tuple[Path, Path] | None:
     return paths
 
 
+def sync_fetch_to(
+    queue: JobQueue, job: Job, node_id: str, outer_step: int, out: Path
+) -> tuple[int | None, int]:
+    """`sync_fetch`, written to a file: `(result, served)`.
+
+    `result` is None when the step is still open. The slice is bytes rather
+    than arithmetic, so it needs an 8 MB buffer and not the model. Falls
+    back by returning -1 when the global weights are still a database blob,
+    which is a job that predates them being files.
+
+    `served` is the outer step the weights are from - later than
+    `outer_step + 1` for a group that fell behind (D33).
+
+    **A module-level function, cut with the lock released** (D7), as
+    `accept_sync` averages. Every stage fetches at the close,
+    one after another, and the default int8 codec runs numpy over a stage's
+    whole slice: under the lock, each held every other request in the pool
+    for its length. The point is read under the lock, the slice cut outside
+    it, and the point read again: a close replaces the file and moves the
+    step in one locked commit, so a slice whose step still stands was cut
+    from that step's weights, and one that does not is cut again.
+    """
+    for _ in range(SLICE_TRIES):
+        point = queue._sync_point(job, node_id, outer_step)
+        if point is None:
+            return None, outer_step
+        served, weights, (start, end, embedding, head) = point
+        if weights is None:
+            return -1, served
+        slicer = diloco.for_layers_int8_to if job.sync_codec == "int8" else diloco.for_layers_to
+        try:
+            n = slicer(weights, out, start, end, embedding=embedding, head=head)
+        except FileNotFoundError:
+            continue
+        if queue._sync_served(job) == served:
+            return n, served
+    raise AdapterError(
+        f"the global weights of job {job.job_id} changed {SLICE_TRIES} times "
+        "while one stage's slice was cut; ask again"
+    )
+
+
 def accept_sync(
     queue: JobQueue, job: Job, node_id: str, blob: bytes, outer_step: int,
     at: float | None = None, path: str = "", size: int = -1,
@@ -5097,6 +5203,28 @@ def _finish_outer_step(
 
 
 def _average_outer_step(
+    queue: JobQueue, job: Job, outer_step: int, now: float,
+    ready: dict[int, list[str]], late: dict[int, list[str]],
+) -> dict[str, Any]:
+    """The step over the groups that arrived, less any whose weights are not
+    finite. Those close as having missed it (counted, their lease returned,
+    dropped after `max_missed_syncs`) and load the new weights at the next one.
+    Before this a NaN group was averaged into everyone at the first close, and
+    at later closes refused the step on every poll until it uploaded again."""
+    try:
+        return _average_once(queue, job, outer_step, now, ready, late)
+    except diloco.Diverged as exc:
+        kept = {g: nodes for g, nodes in ready.items() if g not in exc.groups}
+        if not kept:
+            raise
+        log.error(
+            "a group sent weights that are not finite; the step closes without it",
+            job_id=job.job_id, outer_step=outer_step + 1, groups=exc.groups, why=str(exc),
+        )
+        return _average_outer_step(queue, job, outer_step, now, kept, late)
+
+
+def _average_once(
     queue: JobQueue, job: Job, outer_step: int, now: float,
     ready: dict[int, list[str]], late: dict[int, list[str]],
 ) -> dict[str, Any]:

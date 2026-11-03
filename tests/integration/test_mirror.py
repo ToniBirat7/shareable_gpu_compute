@@ -70,23 +70,19 @@ def served(mirror_dir, monkeypatch):
     reaches for `urllib` against a URL, so the only way to test the shipped
     client unchanged is to give it something to connect to.
 
-    The mirror router alone rather than `create_app()`, because the application's
-    lifespan builds a hivemind DHT and the test image never installs the `gpu`
-    extra - which is the same reason the rest of the integration suite uses
-    `ASGITransport`. Nothing here is about the orchestrator's startup; the
-    router is mounted at the same prefix `server.py` mounts it at.
+    The app the binary runs, `coordinator.create_app()`, and not the router on
+    an app of the test's own: that is how these passed while the shipped
+    coordinator answered every mirror request 404. Its lifespan is off, so no
+    dispatcher thread starts; nothing here is about startup.
     """
-    from fastapi import FastAPI
-
-    from daemon.api.mirror import mirror_router
     from daemon.api.orchestrator import reset_state
     from daemon.config import get_settings
+    from daemon.coordinator import create_app
 
     get_settings.cache_clear()
     reset_state()
-    app = FastAPI()
-    app.include_router(mirror_router, prefix="/mirror")
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+    app = create_app(db_path=None)
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

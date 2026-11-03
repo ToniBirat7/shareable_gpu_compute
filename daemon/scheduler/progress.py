@@ -237,6 +237,31 @@ class StageProgress:
 
 
 # What an `account` may carry: seconds over a run, or milliseconds of a token.
+# Larger than any count a stage can report, and inside SQLite's 64-bit integer.
+NUMBER_MAX = 2**62
+
+
+def clean_event(value: Any) -> Any:
+    """A worker's event with every number a store can hold, the rest `None` (D5).
+
+    Python's JSON parser takes `NaN`, `Infinity` and 1e19, and one of them in one
+    event made every later save of the job fail: a NaN is NULL in a `REAL NOT
+    NULL` column, 1e19 overflows SQLite's integer, and `int(inf)` raised out of
+    the route. As `None`, a field that must be a number fails its cast and the
+    event is dropped as malformed; a NaN loss still counts its step, and draws
+    no point.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(value) and abs(value) <= NUMBER_MAX else None
+    if isinstance(value, dict):
+        return {k: clean_event(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_event(v) for v in value]
+    return value
+
+
 # It comes from a worker and is stored, so it is these names and finite numbers.
 _ACCOUNT_KEYS = frozenset(
     {f"{part}_s" for part in PARTS} | {"wall_s", "unaccounted_s"} | set(STEP_PARTS)

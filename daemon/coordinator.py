@@ -30,6 +30,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -103,6 +104,47 @@ ASK_EVERY_S = 60.0
 
 # What a stand-in answers while it hands the pool back.
 HANDING_ANSWERS = ("/api/v1/pool/handover", "/api/v1/workers/heartbeat", "/health", "/api/v1/health")
+
+# Every JSON route reads its whole body before its handler runs, and so before
+# any credential is looked at: one 300 MB POST to an open route took this
+# process from 83 MB to 983 MB, and answered it. The largest body a route here
+# takes is a progress report carrying a generate job's answers, about 8 MB.
+MAX_BODY = 16 * 1024 * 1024
+# The routes that take files. Each streams to disk under a cap of its own.
+STREAMED = re.compile(
+    r"^/api/v1/(jobs/[^/]+/adapter|jobs/[^/]+/sync/[^/]+(/share)?|datasets|corpora/[^/]+)$")
+
+
+class BodyCap:
+    """Refuses a body over `MAX_BODY` before anything reads it. A declared
+    length is answered 413 at once; a chunked body is cut off where it passes
+    the cap, which the app sees as the client going away."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or STREAMED.match(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope["headers"]).get(b"content-length", b"0")
+        if not length.isdigit() or int(length) > MAX_BODY:
+            await JSONResponse(status_code=413, content={
+                "detail": f"a request body here is at most {MAX_BODY >> 20} MB"})(scope, receive, send)
+            return
+        seen = 0
+
+        async def capped() -> Any:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > MAX_BODY:
+                    return {"type": "http.disconnect"}
+            return message
+
+        await self.app(scope, capped, send)
+
 
 _moved: tuple[election.Tally, str] | None = None
 # What is serving, so that it can be told to stop. Not by a signal: uvicorn
@@ -388,6 +430,13 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     from daemon.api.openai import router as openai_router
 
     app.include_router(openai_router, tags=["openai"])
+    # The campus model mirror (#34). A worker fetches every model from
+    # `$DSCP_ORCHESTRATOR/mirror`, so without it a model not already on the
+    # machine cannot be fetched at all. Its own prefix, because its file route
+    # ends in a greedy `{filename:path}`.
+    from daemon.api.mirror import mirror_router
+
+    app.include_router(mirror_router, prefix="/mirror", tags=["mirror"])
 
     @app.exception_handler(RequestValidationError)
     async def _validation_exception_handler(
@@ -430,6 +479,9 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
             return JSONResponse(status_code=503, content={
                 "detail": "this machine is handing the pool back to the machine that made it"})
         return await call_next(request)
+
+    # Last, so it is outermost: nothing reads a body before it is measured.
+    app.add_middleware(BodyCap)
 
     # The same check the router serves at /api/v1/health, mounted at the path
     # `scripts/ops/pool.sh` and every other `curl -f` already uses. It used to

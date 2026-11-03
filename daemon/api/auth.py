@@ -43,6 +43,7 @@ process says so at startup.
 from __future__ import annotations
 
 import hmac
+import re
 import secrets
 import threading
 import time
@@ -50,6 +51,7 @@ from hashlib import sha256
 
 from fastapi import HTTPException, Request
 
+from daemon import problems
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -135,6 +137,33 @@ def _within_quota(node_id: str, path: str) -> None:
         detail=f"{node_id} has made more than {_machine_rpm} requests this minute; wait",
         headers={"retry-after": str(60 - int(now % 60))},
     )
+
+
+# A machine's name is part of file names (`sync-{node_id}.safetensors`), so it
+# is one: no slash, no leading dot, and short enough that the longest file it
+# names stays under the 255 bytes a file name can be. Dots stay, because they
+# are in every FQDN and every Mac's `*.local` (D4).
+NODE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
+
+def check_name(node_id: str) -> None:
+    """Refuse a name that is not a machine's name, saying what to do about it."""
+    if NODE_NAME.fullmatch(node_id):
+        return
+    shown = "".join(c for c in node_id[:64] if c.isprintable()) or "(no name)"
+    said = problems.say("machine-name", name=shown)
+    raise HTTPException(
+        status_code=422, detail=f"{said['sentence']} On that machine: {said['remedy']}",
+    )
+
+
+def _parts(token: str) -> tuple[str, str, str] | None:
+    """A worker token's `node.epoch.mac`, read from the right: a name may hold
+    dots, and an epoch and a MAC never do."""
+    parts = token.rsplit(".", 2)
+    if len(parts) != 3 or not parts[0] or not parts[2] or not parts[1].isdigit():
+        return None
+    return parts[0], parts[1], parts[2]
 
 
 def mint(node_id: str) -> str:
@@ -229,10 +258,10 @@ def token_node(token: str) -> str | None:
     token is real rather than merely not refused - registration by a machine
     that joined with an invitation and holds no shared secret (D36).
     """
-    claimed, _, rest = token.partition(".")
-    epoch_s, _, mac = rest.partition(".")
-    if not claimed or not mac or not epoch_s.isdigit():
+    parts = _parts(token)
+    if parts is None:
         return None
+    claimed, epoch_s, mac = parts
     if not hmac.compare_digest(mac, hmac.new(
         _SALT, f"{claimed}:{epoch_s}".encode(), sha256
     ).hexdigest()):
@@ -250,13 +279,16 @@ def verify_worker(request: Request, node_id: str = "") -> str:
     upload an adapter over somebody else's - all of which are the same request
     with a different name in it.
     """
+    # In an open pool too: there every name is taken at its word, and routes
+    # put it in file names before anything else is asked.
+    if node_id:
+        check_name(node_id)
     if not enabled():
         return node_id
-    token = presented(request)
-    claimed, _, rest = token.partition(".")
-    epoch_s, _, mac = rest.partition(".")
-    if not claimed or not mac or not epoch_s.isdigit():
+    parts = _parts(presented(request))
+    if parts is None:
         raise _deny("this needs a worker token from POST /workers/register")
+    claimed, epoch_s, mac = parts
     if not hmac.compare_digest(mac, hmac.new(
         _SALT, f"{claimed}:{epoch_s}".encode(), sha256
     ).hexdigest()):

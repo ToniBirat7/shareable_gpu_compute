@@ -112,6 +112,19 @@ async def test_a_model_nobody_serves_is_refused_in_openais_own_shape():
         assert r.json()["error"]["code"] == "model_not_found"
 
 
+async def test_a_seed_the_trainer_cannot_take_is_refused_at_the_door():
+    """A seed outside 64 bits reached the first stage's `manual_seed`, which
+    raised and failed the served model for everyone (I1). Bounded so it never
+    leaves the coordinator; the wait is there so a regression fails, not hangs
+    for the pickup timeout."""
+    async with _app() as c:
+        await _serve(c)
+        for seed in (2**64, -(2**63) - 1):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, "seed": seed}), timeout=5)
+            assert r.status_code in (400, 422), seed
+
+
 async def test_what_would_be_silently_ignored_is_refused():
     async with _app() as c:
         await _serve(c)

@@ -8,7 +8,7 @@ import { Machine } from "./pages/Machine";
 import { Network } from "./pages/Network";
 import { Pool } from "./pages/Pool";
 import { Settings } from "./pages/Settings";
-import { Dot, describe, usePoll } from "./parts";
+import { Dot, PageGuard, describe, usePoll } from "./parts";
 
 const NAV = [
   { id: "machine", label: "This machine", hint: "sharing, what it did", icon: LaptopMinimal },
@@ -76,10 +76,12 @@ export function App() {
         </div>
       </nav>
       <main id="main" className="min-w-0 flex-1 overflow-y-auto">
-        {page === "machine" && <Machine status={status} onChange={refresh} />}
-        {page === "network" && <Network status={status} />}
-        {page === "pool" && <Pool status={status} />}
-        {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}
+        <PageGuard key={page}>
+          {page === "machine" && <Machine status={status} onChange={refresh} />}
+          {page === "network" && <Network status={status} />}
+          {page === "pool" && <Pool status={status} />}
+          {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}
+        </PageGuard>
       </main>
     </div>
   );

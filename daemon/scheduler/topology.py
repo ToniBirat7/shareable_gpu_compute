@@ -161,9 +161,11 @@ class ModelProfile:
         """Parameters a full-weight stage owns, and therefore trains.
 
         Its own blocks, plus whichever end of the model the plan says it owns.
-        A tied head *is* the embedding, so it is counted once and charged to the
-        stage holding the embedding: `named_parameters` de-duplicates shared
-        tensors, so the stage at the other end neither trains nor writes it.
+        A tied head is the embedding: one stage holding both trains it once. A
+        stage holding the head but not the embedding unties it and trains a
+        copy of its own (`untie_head` in the trainer), so that copy's gradient
+        and moments are charged there too. Before, it was frozen at that end and
+        the artefact's head was stage 0's embedding (T3).
         """
         if self.weight_bytes_per_param <= 0:
             return 0
@@ -173,6 +175,8 @@ class ModelProfile:
             n += int(self.embedding_bytes / wb)
         if head and not self.tie_word_embeddings:
             n += int(self.lm_head_bytes / wb)
+        elif head and not embedding:
+            n += int(self.embedding_bytes / wb)
         return n
 
 

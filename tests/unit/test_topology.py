@@ -563,6 +563,21 @@ def test_a_tied_head_is_charged_once():
         just_blocks + 200_000_000
 
 
+def test_a_tied_head_split_from_its_embedding_is_trained_at_both_ends():
+    """Split across machines, the stage holding the head unties it and trains a
+    copy of its own, so its gradient and moments are that stage's to hold (T3).
+    Charging it nothing sized the last machine for a frozen head."""
+    model = uniform_model(
+        4, 1.0, weight_bytes_per_param=2.0,
+        embedding_bytes=200 * 1_000_000, lm_head_bytes=0,
+        tie_word_embeddings=True,
+    )
+    blocks = model.params_between(2, 4)
+    assert model.trainable_params(2, 4, embedding=False, head=True) == blocks + 100_000_000
+    assert model.trainable_params(0, 2, embedding=True, head=False) == \
+        model.params_between(0, 2) + 100_000_000
+
+
 def test_the_depth_search_starts_from_what_training_costs():
     """`_min_stages` picks the shallowest pipeline the *weights* fit in. A
     full-weight run needs more, and a search that started too shallow would

@@ -69,6 +69,7 @@ The sections below say what is checked and what is taken on trust.
   Every frame after that is sealed with ChaCha20-Poly1305 under what the two keys make: an activation, a gradient, a label or a decoded token cannot be read from the network, and one that is changed, replayed, dropped or moved does not open and ends the link.
   The keys are thrown away with the connection, so learning a job's token afterwards does not open a recording of it.
   The weights that groups on one switch exchange directly are sealed the same way, in numbered pieces, under a key made from the token for that one file.
+  The secret a job's tokens are derived from reaches the trainer in its environment, which only the machine's own user can read, never on its command line, which every user of a shared lab machine can.
   The page shows a link that is not sealed, and the machine says why (`links-unsealed`).
 
 ## What is not

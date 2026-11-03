@@ -84,6 +84,45 @@ async def test_an_idle_worker_is_told_who_to_probe_and_how(client):
     }
 
 
+async def test_measured_links_outlive_a_coordinator_restart(client, tmp_path):
+    """Machines probe only while idle, and links were kept in memory alone: after
+    the pilot's coordinator restarted at 17:42 on 2026-11-03 with both machines
+    training, every link read unmeasured for the rest of the run. Kept with their
+    time, they come back with their age, and only then go stale."""
+    import time
+
+    from daemon.api.orchestrator import reset_state
+    from daemon.node.workers import LINK_KEPT_S
+
+    db = str(tmp_path / "orch.db")
+    reset_state(db)
+    await register(client, "a", A_CABLE, A_AIR)
+    await register(client, "b", B_CABLE, B_AIR)
+    for src, dst, addr in (("a", "b", B_CABLE), ("b", "a", A_CABLE)):
+        r = await client.post("/api/v1/workers/link", json={
+            "src": src, "dst": dst, "mb_s": 112.4, "via_addr": addr, "via_kind": "wired",
+            "port": 47600,
+        })
+        assert r.status_code == 200, r.text
+
+    reset_state(db)
+    links = (await client.get("/api/v1/workers/links")).json()
+    assert links["islands"] == [["a", "b"]], "the cable is known again with nobody probing"
+    assert {(x["src"], x["dst"], x["mb_s"], x["kind"]) for x in links["links"]} == {
+        ("a", "b", 112.4, "wired"), ("b", "a", 112.4, "wired"),
+    }
+
+    # One measured longer ago than a link is kept is not brought back.
+    from daemon.api import orchestrator
+
+    assert orchestrator._store is not None
+    orchestrator._store.save_link("a", "b", 3.0, addr=B_AIR, kind="wireless", port=None,
+                                  at=time.time() - LINK_KEPT_S - 60)
+    reset_state(db)
+    assert {(x["src"], x["dst"]) for x in (await client.get("/api/v1/workers/links")).json()["links"]} \
+        == {("b", "a")}
+
+
 async def test_a_probe_through_the_cable_makes_an_island_and_leads_the_link(client):
     # Two 12 GB machines: an 8B model at bfloat16 needs both, so there is a
     # boundary for the cable to carry.

@@ -134,6 +134,11 @@ def wired_islands(paths: dict[tuple[str, str], LinkPath]) -> list[list[str]]:
 UPLINK_MIN_BYTES = 1_000_000
 UPLINK_KEPT = 5
 
+# How old a stored link may be and still be restored when the coordinator
+# starts. A week: older than that, the machine has likely moved rooms or
+# networks, and an unmeasured link is honest where a stale one is not.
+LINK_KEPT_S = 7 * 86400.0
+
 # How old a probe may be before its pair is offered for probing again. A cable
 # unplugged or a laptop carried to another room changes the answer, and ten
 # minutes is long enough that probing never competes with training for the air.
@@ -536,6 +541,26 @@ class WorkerRegistry:
         """MB/s to the coordinator, or None until an upload big enough to time."""
         kept = self._uplink.get(node_id)
         return statistics.median(kept) if kept else None
+
+    @guarded
+    def restore_link(
+        self, src: str, dst: str, mb_s: float, *, via_addr: str, via_kind: str,
+        port: int | None, age_s: float,
+    ) -> None:
+        """A measurement kept from before this coordinator started, `age_s` old.
+
+        Restored as it was, with its age, so it is offered for probing again
+        exactly when a measurement that old would have been anyway.
+        """
+        if mb_s <= 0:
+            return
+        self._links[(src, dst)] = mb_s
+        self._paths[(src, dst)] = LinkPath(
+            addr=via_addr, kind=via_kind or "unknown", mb_s=mb_s,
+            at=time.monotonic() - max(age_s, 0.0),
+        )
+        if port is not None:
+            self.record_port(src, dst, port, ok=True)
 
     @guarded
     def path(self, src: str, dst: str) -> LinkPath | None:

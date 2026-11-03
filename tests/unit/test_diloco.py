@@ -609,6 +609,32 @@ def test_the_streamed_seed_is_the_in_memory_one(tmp_path):
     assert values_of(out.read_bytes()) == values_of(want)
 
 
+def test_every_average_names_the_group_whose_weights_are_not_finite(tmp_path):
+    """The first close (`seed`, `seed_to`) averaged a NaN group into the global
+    weights, and every group loaded NaN at the next step (T2). Each average now
+    names the groups that are not finite, so the step can close over the rest,
+    and leaves no half-written file behind."""
+    from daemon.models.diloco import Diverged, apply_to, seed_to
+
+    groups = {0: [shard(range(4), 1.0)], 1: [shard(range(4), math.nan)], 2: [shard(range(4), math.inf)]}
+    with pytest.raises(Diverged) as got:
+        seed(groups)
+    assert got.value.groups == [1, 2]
+
+    paths = {g: [_write(tmp_path / f"g{g}.safetensors", b[0])] for g, b in groups.items()}
+    out = tmp_path / "seeded.safetensors"
+    with pytest.raises(Diverged) as got:
+        seed_to(paths, out)
+    assert got.value.groups == [1, 2]
+    assert not out.exists() and not list(tmp_path.glob("*.partial"))
+
+    outer = _write(tmp_path / "global.safetensors", seed({0: [shard(range(4), 1.0)]}))
+    with pytest.raises(Diverged) as got:
+        apply_to(outer, None, paths, tmp_path / "next.safetensors", tmp_path / "next.mom")
+    assert got.value.groups == [1, 2]
+    assert not list(tmp_path.glob("next*"))
+
+
 def test_a_chunk_boundary_inside_a_tensor_changes_nothing(tmp_path, monkeypatch):
     """The chunk is taken *inside* a tensor, which is what bounds memory by
     something other than the largest parameter - a 135M embedding is 56.6 MB and

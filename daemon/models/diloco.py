@@ -144,6 +144,21 @@ class SyncError(AdapterError):
     """The groups cannot be averaged into one set of weights."""
 
 
+class Diverged(SyncError):
+    """Some groups sent weights that are not all finite. Named, so the step can
+    close over the others instead of refusing forever: one NaN averaged in is
+    every group's NaN at the next step, because the outer weights are fed back."""
+
+    def __init__(self, groups: list[int], name: str) -> None:
+        self.groups = groups
+        super().__init__(f"{name}: group(s) {groups} sent non-finite values")
+
+
+def _poisoned(parts: dict[int, np.ndarray]) -> list[int]:
+    """The groups whose chunk holds a NaN or an infinity."""
+    return sorted(g for g, p in parts.items() if not _finite(p))
+
+
 # ───────────────────────── float bytes ─────────────────────────
 
 
@@ -263,6 +278,11 @@ def average(shards: dict[int, list[bytes]]) -> dict[str, Tensor]:
         if not merged:
             raise SyncError(f"group {group_id} sent no weights")
         per_group[group_id] = merged
+
+    for name in sorted(set().union(*per_group.values())):
+        bad = _poisoned({g: _wide(t[name].data, t[name].dtype) for g, t in per_group.items() if name in t})
+        if bad:
+            raise Diverged(bad, name)
 
     groups = sorted(per_group)
     names = set(per_group[groups[0]])
@@ -643,9 +663,17 @@ def apply_to(
             for start in range(0, w.count, CHUNK_ELEMS):
                 n = min(CHUNK_ELEMS, w.count - start)
                 theta = _read_chunk(w, start, n)
+                parts = {g: _read_chunk(idx[name], start, n) for g, idx in groups.items()}
+                bad = _poisoned(parts)
+                if bad:
+                    wf.close()
+                    mf.close()
+                    w_tmp.unlink(missing_ok=True)
+                    m_tmp.unlink(missing_ok=True)
+                    raise Diverged(bad, name)
                 local = np.zeros(n, dtype=np.float32)
-                for idx in groups.values():
-                    local = _accumulate(local, _read_chunk(idx[name], start, n))
+                for part in parts.values():
+                    local = _accumulate(local, part)
                 local = _mean(local, len(groups))
                 for weight, base, own in extra:
                     b = _read_chunk(base[name], start, n).astype(np.float64)
@@ -838,9 +866,15 @@ def seed_to(shards: dict[int, list[Path]], out: Path) -> int:
             w = first[name]
             for start in range(0, w.count, CHUNK_ELEMS):
                 n = min(CHUNK_ELEMS, w.count - start)
+                parts = {g: _read_chunk(idx[name], start, n) for g, idx in groups.items()}
+                bad = _poisoned(parts)
+                if bad:
+                    fh.close()
+                    tmp.unlink(missing_ok=True)
+                    raise Diverged(bad, name)
                 acc = np.zeros(n, dtype=np.float32)
-                for idx in groups.values():
-                    acc = _accumulate(acc, _read_chunk(idx[name], start, n))
+                for part in parts.values():
+                    acc = _accumulate(acc, part)
                 fh.write(_narrow(_mean(acc, len(groups)), w.dtype))
     tmp.replace(out)
     return len(names)

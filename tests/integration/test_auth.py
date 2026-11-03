@@ -90,6 +90,44 @@ async def test_enrolling_returns_a_token_bound_to_the_node(client):
     )).status_code == 200
 
 
+async def test_a_machine_whose_name_has_dots_keeps_its_token(client):
+    """A lab machine's FQDN, or any Mac's `*.local`, registered and then was
+    refused on every request after: its token was read up to the first dot, so
+    it re-registered forever (D4)."""
+    r = await enrol(client, "lab3.cs.example.edu")
+    assert r.status_code == 200
+    token = r.json()["token"]
+    assert (await client.get(
+        "/api/v1/workers/lab3.cs.example.edu/assignment", headers=bearer(token)
+    )).status_code == 200
+    assert (await client.post("/api/v1/workers/heartbeat", json={
+        "node_id": "lab3.cs.example.edu",
+    }, headers=bearer(token))).status_code != 401
+
+
+@pytest.mark.parametrize("name", ["../../escape", "a/b", "..", ".hidden", "x" * 201, "lab 0"])
+async def test_a_name_that_is_not_a_machine_name_is_refused_at_the_door(client, name):
+    """A name reaches file names (`sync-{node_id}.safetensors`), so one that is
+    a path is refused before it is a machine, with what to do about it."""
+    r = await enrol(client, name)
+    assert r.status_code == 422
+    assert "DSCP_NODE_ID" in r.text
+    refused = (await client.get("/api/v1/workers", headers=bearer(OPERATOR))).json()["refused"]
+    assert [row["code"] for row in refused] == ["machine-name"]
+
+
+async def test_an_open_pool_refuses_a_path_for_a_name_before_it_is_a_file_name(client):
+    """With no secret every name is taken at its word, and the sync upload
+    streams to `shards/<job>/sync-<name>.safetensors` before anything else, so
+    `../..` in the query wrote outside the pool's folders (D4)."""
+    from daemon.api import auth
+
+    auth.configure("", "")
+    r = await client.post("/api/v1/jobs/j/sync/0?node_id=../../../escape", content=b"x")
+    assert r.status_code == 422
+    assert "DSCP_NODE_ID" in r.text
+
+
 # ───────── the binding, which is the point of a per-node token ─────────
 
 

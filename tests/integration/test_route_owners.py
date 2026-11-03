@@ -103,6 +103,10 @@ OWNERS: dict[tuple[str, str], str] = {
     # ── a person with a key ──
     ("POST", "/v1/chat/completions"): PERSON,
     ("GET", "/v1/models"): PERSON,
+    # ── the campus model mirror, which every worker fetches its model from ──
+    ("GET", "/mirror/api/models/{org}/{model}"): DEVICE,
+    ("GET", "/mirror/{org}/{model}/resolve/main/{filename}"): DEVICE,
+    ("GET", "/mirror/status"): DEVICE,
     # ── read by a page before anybody has signed in ──
     ("GET", "/health"): ANYONE,
     ("GET", f"{V1}/health"): ANYONE,
@@ -132,6 +136,37 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/devices/{{device_id}}/credits"): ANYONE,
 }
 
+# The inference-era app `daemon/main.py` serves (`docker compose up
+# daemon-bootstrap`), beside everything above (D9). Its reads are open, as the
+# coordinator's are; what changes the node, stops it or runs its model is the
+# owner's.
+LEGACY_READS = (
+    "/version", "/ready", "/health", "/metrics", "/metrics/prometheus", "/live",
+    "/peers", "/peers/summary", "/peers/{node_id}", "/tracker/scores",
+    "/shard/stats", "/shard/stats/summary", "/shard/stats/by-caller", "/shard/stats/by-hour",
+    "/shard/stats/by-layer", "/shard/stats/by-model",
+    "/shard/history", "/shard/history/minimal", "/shard/history/export",
+    "/shard/history/by-hour", "/shard/history/by-caller", "/shard/history/by-model",
+    "/diagnostics", "/diagnostics/minimal",
+    "/network/peers", "/network/health", "/network/summary",
+    "/inference/stats", "/inference/stats/summary", "/inference/stats/by-status",
+    "/inference/stats/by-caller", "/inference/stats/by-node", "/inference/stats/by-model",
+    "/inference/stats/by-hour", "/rate-limit/status",
+    "/inference/history", "/inference/history/by-hour", "/inference/history/by-model",
+    "/inference/history/by-node", "/inference/history/by-caller", "/inference/history/by-status",
+    "/inference/history/minimal", "/inference/history/export", "/inference/history/{job_id}",
+    "/dht/info", "/models", "/config", "/config/schema", "/credits",
+)
+LEGACY_OWNERS: dict[tuple[str, str], str] = {("GET", p): ANYONE for p in LEGACY_READS} | {
+    ("DELETE", "/peers/{node_id}"): OWNER,
+    ("POST", "/peers/refresh"): OWNER,
+    ("PATCH", "/config"): OWNER,
+    ("POST", "/inference"): OWNER,
+    ("POST", "/inference/stream"): OWNER,
+    ("POST", "/shard"): OWNER,
+    ("POST", "/node/stop"): OWNER,
+}
+
 # The call in a handler that makes it its owner's.
 CHECK = {DEVICE: "verify_worker", OWNER: "require_operator"}
 CALL = re.compile(r"\b(verify_worker|require_operator)\(")
@@ -157,18 +192,18 @@ def routes() -> dict[tuple[str, str], Any]:
     """Every route the coordinator serves, with the function that answers it."""
     from fastapi.routing import APIRoute
 
-    from daemon.api import openai, orchestrator
+    from daemon.api import mirror, openai, orchestrator
     from daemon.coordinator import create_app
 
     found: dict[tuple[str, str], Any] = {}
     app = create_app()
     for prefix, held in ((V1, orchestrator.router.routes), ("", openai.router.routes),
-                         ("", app.routes)):
+                         ("/mirror", mirror.mirror_router.routes), ("", app.routes)):
         for route in held:
             if not isinstance(route, APIRoute):
                 continue
             for method in route.methods:
-                found[(method, prefix + route.path)] = route.endpoint
+                found[(method, prefix + route.path_format)] = route.endpoint
     # What the app really answers, whatever the routers above were walked as.
     served = {(m.upper(), p) for p, methods in app.openapi()["paths"].items() for m in methods}
     assert served <= set(found), f"served but not walked: {sorted(served - set(found))}"
@@ -260,3 +295,73 @@ async def test_no_credential_and_the_wrong_one_are_both_turned_away():
             if owner == ANYONE and "{" not in path and path != f"{V1}/events":
                 got = await _ask(client, spec, method, path, "")
                 assert got == 200, f"{method} {path} answered {got} to a page nobody signed in to"
+
+
+def legacy_routes() -> dict[tuple[str, str], Any]:
+    """The routes only the inference-era app serves, with what answers them."""
+    from fastapi.routing import APIRoute
+
+    from daemon.api.server import create_app
+
+    return {
+        (method, route.path_format): route.endpoint
+        for route in create_app().routes
+        if isinstance(route, APIRoute) and route.endpoint.__module__ == "daemon.api.server"
+        for method in route.methods
+    }
+
+
+def test_every_legacy_route_is_in_its_table_and_calls_the_check_its_row_names():
+    found = legacy_routes()
+    assert sorted(set(found) - set(LEGACY_OWNERS)) == [], "a legacy route has no owner"
+    assert sorted(set(LEGACY_OWNERS) - set(found)) == [], "the legacy table names routes that are gone"
+    for key, endpoint in found.items():
+        called = set(CALL.findall(inspect.getsource(endpoint)))
+        want = {CHECK[LEGACY_OWNERS[key]]} if LEGACY_OWNERS[key] in CHECK else set()
+        assert called == want, f"{key} is the {LEGACY_OWNERS[key]}'s and calls {sorted(called) or 'nothing'}"
+
+
+@pytest.fixture
+def _no_signals(monkeypatch):
+    """`/node/stop` sends SIGTERM to this process: never from a test."""
+    import os
+
+    sent: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(sig))
+    return sent
+
+
+async def test_the_legacy_apps_owner_routes_turn_away_a_caller_with_no_credential(_no_signals):
+    """From another machine, as the Docker deployment is reached: 0.0.0.0:8000."""
+    from daemon.api.server import create_app
+
+    app = create_app()
+    spec = app.openapi()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("10.0.0.9", 40000)), base_url="http://test"
+    ) as client:
+        for (method, path), owner in sorted(LEGACY_OWNERS.items()):
+            if owner == OWNER:
+                for token in ("", "not-the-operator"):
+                    got = await _ask(client, spec, method, path, token)
+                    assert got == 401, f"{method} {path} answered {got} to {token or 'nobody'}"
+    assert _no_signals == []
+
+
+async def test_a_node_is_not_stopped_by_a_name_anyone_can_send(monkeypatch, _no_signals):
+    """`X-DSCP-Node-Id` is whatever the caller writes, and node ids are public:
+    an open pool keeps stopping to its own machine (D9)."""
+    from daemon.api import auth
+    from daemon.api.server import create_app
+    from daemon.config import get_settings
+
+    auth.configure("", "")
+    monkeypatch.setenv("DSCP_TRUSTED_PEERS", '["lab0"]')
+    get_settings.cache_clear()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(), client=("10.0.0.9", 40000)), base_url="http://test"
+    ) as client:
+        r = await client.post("/node/stop", headers={"X-DSCP-Node-Id": "lab0"})
+    get_settings.cache_clear()
+    assert r.status_code == 403
+    assert _no_signals == []

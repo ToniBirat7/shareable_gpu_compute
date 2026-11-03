@@ -41,6 +41,7 @@ process that dials it, and the orchestrator never sees one.
 from __future__ import annotations
 
 import contextlib
+import errno
 import ipaddress
 import socket
 import time
@@ -216,17 +217,31 @@ def dial(
         time.sleep(min(1.0, left))
 
 
-def listen(port: int) -> socket.socket:
+# How long a stage waits for its port to come free. Its own supervisor's
+# dial-back check holds the data port for a few seconds every ten minutes, and
+# a stage that starts in that window failed its job on EADDRINUSE (W8).
+LISTEN_WAIT_S = 30.0
+
+
+def listen(port: int, wait_s: float = LISTEN_WAIT_S) -> socket.socket:
     """A listening socket on every address family this machine has.
 
     Dual-stack where it can be, so one socket takes an IPv4 peer over Wi-Fi and
     an IPv6 link-local one over a cable. `create_server` also gets
     `SO_REUSEADDR` right per platform: on Windows it lets a second process bind
-    the same port, which is not what it means anywhere else.
+    the same port, which is not what it means anywhere else. A port in use is
+    asked for again for `wait_s`, then refused as it was.
     """
-    if socket.has_dualstack_ipv6():
-        return socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
-    return socket.create_server(("", port))
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            if socket.has_dualstack_ipv6():
+                return socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
+            return socket.create_server(("", port))
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
 
 
 def accept_peer(

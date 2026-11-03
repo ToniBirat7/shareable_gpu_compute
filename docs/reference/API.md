@@ -123,7 +123,7 @@ The problem stands only while it is still the job's reason: a job refused for no
 
 A machine refused at `/workers/register` or `/devices/enrol` never registers, so it is on no list: its owner reads a sentence, and the pool's owner saw nothing.
 The coordinator keeps each refusal for an hour, one entry per name and address with a count of its tries, at most 32, in memory.
-Two codes: `joiner-version` (another release, with the command to run on that machine) and `joiner-refused` (an invitation that expired or was never this pool's).
+Three codes: `joiner-version` (another release, with the command to run on that machine), `joiner-refused` (an invitation that expired or was never this pool's) and `machine-name` (a name that cannot be a file name, with what to set on that machine).
 The list is sent only with the operator token, and is empty for everyone else: the name is whatever an unproven request said, cut to 64 printable characters.
 A machine that then registers is taken off it. The Fleet page draws the list above the invitation card.
 
@@ -1032,6 +1032,10 @@ mounts both, the 444 tests in `tests/integration/test_api.py` cover this half, a
 
 Nothing in the training system calls any of it. `docs/AUDIT.md` has the full account.
 
+In a pool with a secret, what changes the node, stops it or runs its model takes the operator token (`DSCP_OPERATOR_TOKEN`, which `daemon/cli.py` sends): `PATCH /config`, `POST /peers/refresh`, `DELETE /peers/{node_id}`, `POST /inference`, `POST /inference/stream` and `POST /shard`.
+`POST /node/stop` is also taken from the machine itself, and never on the word of `X-DSCP-Node-Id`.
+The reads stay open; `tests/integration/test_route_owners.py` holds the table.
+
 **API surface (complete):**
 - `GET /version` - machine-readable build info (version, python, platform, arch, git_commit, api_endpoints count, uptime_seconds, node_id)
 - `GET /health` - node info + readiness + hardware + shard_count + inference_history_count + avg/p50/p99 inference latency + shard avg/p50/p99 latency + inference_timeout_s + tracker_node_count + min_peers + spot_check_pass_rate
@@ -1085,7 +1089,7 @@ Nothing in the training system calls any of it. `docs/AUDIT.md` has the full acc
 - `POST /inference` - single-turn inference (returns job_id); rate-limited, concurrent-capped
 - `POST /inference/stream` - SSE token streaming (per-token idle timeout)
 - `POST /shard` - raw layer execution (pipeline dispatch); records to shard_history
-- `POST /node/stop` - graceful SIGTERM
+- `POST /node/stop` - graceful SIGTERM, from this machine or with the operator token
 - `WS /ws/metrics` - live GPU metrics (2s frames)
 
 **Dashboard layout (3-row grid):**

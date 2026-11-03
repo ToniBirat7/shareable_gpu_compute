@@ -51,7 +51,40 @@ use sha2::{Digest, Sha256};
 const PUBKEY_HEX: &str = include_str!("../release-key.hex");
 
 const REPO: &str = "ToniBirat7/shareable_gpu_compute";
-pub const ASSET: &str = "dscp-worker-x86_64-unknown-linux";
+/// The release asset built for the platform this binary runs on, named as
+/// `install.sh` and `release.sh` name it. `None` off Linux, where no release is
+/// built yet: a Windows or macOS build that fetched the one asset there is
+/// would pass every check below and replace itself with a binary it cannot
+/// start (S2).
+pub fn asset() -> Option<String> {
+    (std::env::consts::OS == "linux").then(|| format!("dscp-worker-{}-unknown-linux", std::env::consts::ARCH))
+}
+
+fn this_platforms_asset() -> Result<String, String> {
+    asset().ok_or_else(|| {
+        format!(
+            "no release is built for {}; this machine is upgraded by installing the new build",
+            std::env::consts::OS
+        )
+    })
+}
+
+/// Whether `staged` starts on this machine and says it is a dscp-worker. A
+/// signed asset for another platform, or one this system cannot load, passes
+/// the signature and the digest and only then never starts again once it is
+/// in place.
+fn starts_here(staged: &Path) -> Result<(), String> {
+    let out = std::process::Command::new(staged)
+        .arg("version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("the new binary does not start on this machine: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || !said.starts_with("dscp-worker ") {
+        return Err(format!("the new binary does not start on this machine (`version` said {:?})", said.trim()));
+    }
+    Ok(())
+}
 
 /// A download that stalls is the normal failure on a campus network, so this is
 /// a read timeout on the whole transfer rather than a connect timeout.
@@ -382,13 +415,14 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> R
     let (sums, sig) = signed_sums(client, base)?;
     println!("    signature ok");
 
-    let want = want_digest(&sums, ASSET).ok_or_else(|| format!("SHA256SUMS has no entry for {ASSET}"))?;
+    let name = this_platforms_asset()?;
+    let want = want_digest(&sums, &name).ok_or_else(|| format!("SHA256SUMS has no entry for {name}"))?;
 
     // Staged beside the binary, not in /tmp: the move into place has to be a
     // rename on one filesystem, and /tmp is very often a different one.
     let staged = dir.join(format!(".staging-{}", std::process::id()));
     let result = (|| -> Result<(), String> {
-        download_to(client, &format!("{base}/{ASSET}"), &staged)?;
+        download_to(client, &format!("{base}/{name}"), &staged)?;
         let got = digest_file(&staged)?;
         if got != want {
             return Err(format!(
@@ -405,6 +439,7 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> R
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| format!("cannot make the new binary executable: {e}"))?;
         }
+        starts_here(&staged)?;
         Ok(())
     })();
 
@@ -444,9 +479,10 @@ fn keep(dir: &Path, sums: &str, sig: &[u8]) {
 pub fn mirror(home: &Path) -> Option<PathBuf> {
     let dir = kept(home);
     let exe = std::env::current_exe().ok()?;
+    let name = asset()?;
     let mine = digest_file(&exe).ok()?;
     let names_me = |(sums, sig): &(String, Vec<u8>)| {
-        verify_sums(sums.as_bytes(), sig).is_ok() && want_digest(sums, ASSET).as_deref() == Some(mine.as_str())
+        verify_sums(sums.as_bytes(), sig).is_ok() && want_digest(sums, &name).as_deref() == Some(mine.as_str())
     };
     let held = std::fs::read_to_string(dir.join("SHA256SUMS"))
         .ok()
@@ -466,7 +502,7 @@ pub fn mirror(home: &Path) -> Option<PathBuf> {
         let (sums, sig) = signed_sums(&client, &base).ok().filter(names_me)?;
         keep(&dir, &sums, &sig);
     }
-    let asset = dir.join(ASSET);
+    let asset = dir.join(&name);
     if digest_file(&asset).ok().as_deref() != Some(mine.as_str()) {
         let staged = dir.join(format!(".staging-{}", std::process::id()));
         std::fs::copy(&exe, &staged).ok()?;
@@ -595,9 +631,39 @@ mod tests {
     }
 
     #[test]
+    fn a_binary_asks_only_for_the_release_built_for_its_own_platform() {
+        let name = asset();
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(name.as_deref(), Some("dscp-worker-x86_64-unknown-linux"));
+        } else if !cfg!(target_os = "linux") {
+            assert_eq!(name, None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_verified_binary_that_cannot_start_here_is_not_put_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dscp-starts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exec = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        // A Windows executable's first bytes: the kernel refuses to run it.
+        assert!(starts_here(&exec("pe", b"MZ\x90\x00\x03\x00\x00\x00")).is_err());
+        assert!(starts_here(&exec("other", b"#!/bin/sh\necho something else\n")).is_err());
+        assert!(starts_here(&exec("fails", b"#!/bin/sh\necho dscp-worker 9.9.9\nexit 1\n")).is_err());
+        assert!(starts_here(&exec("ok", b"#!/bin/sh\necho dscp-worker 9.9.9\n")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_digest_is_found_by_name_not_by_column() {
         let sums = "aa11  install.sh\nbb22  dscp-worker-x86_64-unknown-linux\n";
-        assert_eq!(want_digest(sums, ASSET).as_deref(), Some("bb22"));
+        assert_eq!(want_digest(sums, "dscp-worker-x86_64-unknown-linux").as_deref(), Some("bb22"));
         assert_eq!(want_digest(sums, "install.sh").as_deref(), Some("aa11"));
         assert_eq!(want_digest(sums, "not-there"), None);
     }

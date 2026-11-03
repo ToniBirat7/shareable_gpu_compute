@@ -138,6 +138,33 @@ def test_a_group_rewinds_to_its_checkpoint_and_is_told_to_skip(monkeypatch):
     assert job.group_rollbacks[gid] == 1
 
 
+def test_several_spikes_rewind_to_before_the_first_of_them(monkeypatch):
+    """Two spikes seen together, at 44 and 50, with checkpoints at 20 and 47.
+    Bounded by the newest spike the rewind took 47, three steps after the first
+    bad one: weights that had already taken the bad update. A non-finite update
+    makes those weights NaN on every stage that applied it, so the group spiked
+    again on resume until its rollbacks ran out."""
+    q = JobQueue(pool())
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    gid = job.progress.stages[node].group_id
+
+    def checkpoint_step(self, job, before=None):
+        kept = [c for c in (20, 47) if before is None or c <= before]
+        return max(kept) if kept else -1
+
+    monkeypatch.setattr(JobQueue, "checkpoint_step", checkpoint_step)
+    monkeypatch.setattr(JobQueue, "freeze_for_rollback",
+                        lambda self, job, group_id, at_step, at=None: True)
+
+    _spike(q, job, node, 44)
+    _spike(q, job, node, 50)
+    done = q.rollback_spiked_groups(job, skip_steps=200)
+
+    assert done[0]["rewound_to"] == 20
+    assert job.group_resume[gid] == 20
+
+
 def test_only_the_spiked_group_rewinds(monkeypatch):
     """One group diverging is not a reason to rewind groups that are
     converging. Groups meet only at the outer sync."""

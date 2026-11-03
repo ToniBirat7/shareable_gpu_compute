@@ -833,6 +833,7 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     let name = model_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| model_name.to_string());
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     // The campus mirror (#34), when the orchestrator is running one. Pointing
     // the fetcher at it is the entire client-side change - it already speaks the
     // Hub's paths - and the token goes with it because the mirror requires an
@@ -871,6 +872,11 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
 }
 
 /// Where cached base models live. One directory, so D15's cap means something.
+///
+/// `DSCP_MODEL_DIR` is that directory, never one model's folder (W7): read as
+/// one model's by the trainer and the eval and as the cache by everything else,
+/// set as the docs say it made every job load the cache root as a model, and
+/// set to one model it made every job of any model train on that one.
 fn models_dir() -> PathBuf {
     std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join("models"))
 }
@@ -979,9 +985,12 @@ fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
 /// asked about: the probe listener when it is up, and the data plane's first
 /// port for the moment of the test, unless a stage holds it. Asked from each
 /// address in turn, since the pool dials back only where it was asked from.
-fn watch_reach(base: String, node_id: String, tier: u8, probing: bool) {
+///
+/// Not the data port while this machine holds an assignment (W8): the test
+/// keeps it for seconds, and a stage that started meanwhile could not bind it.
+fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: Arc<guard::Guard>) {
     thread::spawn(move || loop {
-        let held = probe::bind(data_port()).ok();
+        let held = if guards.training() { None } else { probe::bind(data_port()).ok() };
         let mut ports = Vec::new();
         if probing {
             ports.push(probe_port());
@@ -1422,7 +1431,13 @@ fn base_interpreter() -> Option<PathBuf> {
 /// Have `cmd` stopped when this process ends. An agent stopped while it built
 /// a runtime ahead (`vote.rs`) left pip downloading into a stage nobody would
 /// use, for as long as the download took: the agent was gone, so nothing sent
-/// it the signal a unit's stop or a Ctrl-C would have.
+/// it the signal a unit's stop or a Ctrl-C would have. The trainer, the eval,
+/// the verifier and the model fetch too (W10): a supervisor killed outright
+/// (the OOM killer, `pool.sh`) left its trainer holding the card.
+///
+/// The kernel sends it when the *thread* that started `cmd` ends, so a child
+/// that must outlive a short thread is not started from one: these four are
+/// all started from the agent's own loop.
 fn dies_with_us(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
@@ -1935,15 +1950,17 @@ fn find_pool(joined: &pool::Joined) -> String {
 /// Whether anything listens at `base`'s host and port. Not whether it is a
 /// pool: the first request says that, as it always did.
 fn answers(base: &str) -> bool {
-    use std::net::{TcpStream, ToSocketAddrs};
+    use std::net::{SocketAddr, TcpStream};
     let Ok(url) = reqwest::Url::parse(base) else { return true };
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return true;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    (host, port)
-        .to_socket_addrs()
-        .is_ok_and(|mut addrs| addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok()))
+    // Through hickory, never std: the static release core-dumped here on the
+    // first pool named by hostname (`Cargo.toml`, the reqwest line).
+    client::resolve_all(host)
+        .into_iter()
+        .any(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(3)).is_ok())
 }
 
 /// The pool an administrator named (`DSCP_ORCHESTRATOR`), waited for.
@@ -2217,7 +2234,6 @@ fn agent() -> Result<(), String> {
             false
         }
     };
-    watch_reach(base.clone(), node_id.clone(), tier, listening);
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
 
@@ -2231,6 +2247,7 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
+    watch_reach(base.clone(), node_id.clone(), tier, listening, Arc::clone(&guards));
     // A machine that joined a pool takes part in choosing who coordinates it
     // when its coordinator falls silent (D37).
     let watch = joined.as_ref().map(|_| vote::Watch::new(&home()));
@@ -2713,9 +2730,10 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
     let adapter = home().join("adapters").join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
-    c.fetch_adapter(&ch.job_id, &adapter, "adapter", None)?;
+    c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     cmd.arg(&script)
         .arg("--job-id")
         .arg(&ch.job_id)
@@ -2828,9 +2846,7 @@ fn launch_eval(
             script.display()
         ));
     }
-    let model_dir = std::env::var("DSCP_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("models").join(&e.model_name));
+    let model_dir = models_dir().join(&e.model_name);
     if !model_dir.exists() {
         eprintln!("  no weights at {}; fetching", model_dir.display());
         fetch_model(&e.model_name, &model_dir)?;
@@ -2849,6 +2865,7 @@ fn launch_eval(
     let _ = std::fs::remove_file(&eval_out_path);
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     if std::env::var_os("PYTORCH_CUDA_ALLOC_CONF").is_none() {
         cmd.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
     }
@@ -2905,7 +2922,9 @@ fn launch_eval(
 
     let gone = Arc::new(AtomicBool::new(false));
     if let Some(g) = guards {
-        g.hold(child.id(), &e.job_id, Arc::clone(&gone));
+        if g.hold(child.id(), &e.job_id, Arc::clone(&gone)) {
+            stop_yielded(child.id(), &e.job_id, &gone);
+        }
     }
 
     let reader = BufReader::new(stdout);
@@ -2958,18 +2977,31 @@ fn launch_eval(
     Ok(())
 }
 
+/// Give the trainer the secret its data-plane token is derived from, in its
+/// environment rather than on its command line (W2): any user on a shared lab
+/// machine reads every process's `/proc/<pid>/cmdline`, and from the secret
+/// derives the token of every group and can be a stage. A process's
+/// environment is readable by its own user only.
+fn hand_data_plane_key(cmd: &mut Command, secret: &str) {
+    if !secret.is_empty() {
+        cmd.env("DSCP_JOB_SECRET", secret);
+    }
+}
+
 /// Launch the embedded runtime against an assignment.
 ///
 /// The arguments mirror the plan exactly. The layer range in particular has to
 /// match: a stage that disagrees about which layers it owns computes the wrong
 /// ones and produces wrong gradients without failing.
-fn launch_trainer(
+/// Everything a stage's trainer is started with: its command, and where a
+/// served one is left its requests. Fetches the model and the checkpoint it
+/// resumes from on the way, which is most of what can go wrong before it runs.
+fn trainer_command(
     a: &client::Assignment,
     base: &str,
     node_id: &str,
     tier: u8,
-    guards: Option<&Arc<guard::Guard>>,
-) -> Result<(), String> {
+) -> Result<(Command, Option<PathBuf>), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
@@ -2985,9 +3017,7 @@ fn launch_trainer(
             script.display()
         ));
     }
-    let model_dir = std::env::var("DSCP_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home().join("models").join(&a.model_name));
+    let model_dir = models_dir().join(&a.model_name);
     if !model_dir.exists() {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
@@ -2998,6 +3028,7 @@ fn launch_trainer(
     }
 
     let mut cmd = Command::new(&py);
+    dies_with_us(&mut cmd);
     // Set here rather than only inside the trainer, because the caching
     // allocator reads this when CUDA initialises and an import can get there
     // first. Fragmentation, not exhaustion, is what OOMs a card shared with
@@ -3060,9 +3091,7 @@ fn launch_trainer(
     if a.holds_head {
         cmd.arg("--holds-head");
     }
-    if !a.job_secret.is_empty() {
-        cmd.arg("--job-secret").arg(&a.job_secret);
-    }
+    hand_data_plane_key(&mut cmd, &a.job_secret);
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }
@@ -3131,7 +3160,12 @@ fn launch_trainer(
         cmd.arg("--sync-every").arg(a.sync_every.to_string());
     }
     if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
-        cmd.arg("--generate").arg(spec.to_string());
+        // In a file, not on the command line: a job may send 256 prompts of
+        // 16,000 characters, and one argument over 128 KiB (32 KiB on Windows)
+        // fails the spawn on every worker (W5).
+        let path = generate_file(&a.job_id);
+        std::fs::write(&path, spec.to_string()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        cmd.arg("--generate-file").arg(&path);
     }
     // A served model (Q2): where the next request is left for the trainer.
     // Emptied first, so a request fetched for a trainer that has since died is
@@ -3211,7 +3245,48 @@ fn launch_trainer(
     // One left by a trainer that had to be ended would stop this one at once.
     let _ = std::fs::remove_file(stop_file(&a.job_id));
     cmd.env("DSCP_STOP_FILE", stop_file(&a.job_id));
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?;
+    Ok((cmd, inbox))
+}
+
+/// Say that this machine could not start its stage, where it is acted on (W6).
+///
+/// Only this machine knows: the trainer that would have reported it never ran.
+/// Logged and nothing else, the same assignment came back every few seconds
+/// and failed the same way, the page showed nothing, and the job waited out its
+/// start budget to fail as "no stage reported". Reported as the stage's error,
+/// the dispatcher plans the job without this machine, and the reason is on the
+/// page; and on this machine's own, with what to do about it.
+fn not_started(a: &client::Assignment, base: &str, node_id: &str, tier: u8, why: &str) {
+    status::raise(problems::say("job-start-failed", &[("job", &a.job_id), ("why", why)]));
+    let event = serde_json::json!({
+        "event": "error", "job_id": a.job_id, "stage": a.stage_index,
+        "error": format!("could not start on {node_id}: {why}"),
+    });
+    let said =
+        client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.report_progress(&a.job_id, &[event]));
+    if let Err(e) = said {
+        warn!("  could not tell the pool this job did not start: {e}");
+    }
+}
+
+fn launch_trainer(
+    a: &client::Assignment,
+    base: &str,
+    node_id: &str,
+    tier: u8,
+    guards: Option<&Arc<guard::Guard>>,
+) -> Result<(), String> {
+    let started = trainer_command(a, base, node_id, tier).and_then(|(mut cmd, inbox)| {
+        Ok((cmd.spawn().map_err(|e| format!("could not start the trainer: {e}"))?, inbox))
+    });
+    let (mut child, inbox) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            not_started(a, base, node_id, tier, &e);
+            return Err(e);
+        }
+    };
+    status::clear("job-start-failed");
     let stdout = child.stdout.take().ok_or("the trainer has no stdout")?;
 
     let (tx, rx) = mpsc::channel::<serde_json::Value>();
@@ -3234,7 +3309,9 @@ fn launch_trainer(
     // yield that reports itself and then keeps holding the GPU is the cosmetic
     // version of D18.
     if let Some(g) = guards {
-        g.hold(child.id(), &a.job_id, Arc::clone(&gone));
+        if g.hold(child.id(), &a.job_id, Arc::clone(&gone)) {
+            stop_yielded(child.id(), &a.job_id, &gone);
+        }
     }
     // Captured while reading, uploaded after the child exits. Sending 20 MB
     // from inside the read loop would stop draining the pipe, and a pipe that
@@ -3352,6 +3429,7 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
+    let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
     // model ever served is a disk filling by megabytes nobody will look for.
@@ -4254,9 +4332,15 @@ fn spawn_reporter(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The trainer's stdout closed. Send what is left and stop.
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if !batch.is_empty() {
-                        let _ = flush(&c, &job_id, &mut batch);
-                    }
+                    send_last(
+                        &mut batch,
+                        |b| {
+                            let _ = flush(&c, &job_id, b);
+                        },
+                        SYNC_WAIT,
+                        Duration::from_secs(1),
+                        shutting_down,
+                    );
                     return;
                 }
             }
@@ -4302,6 +4386,34 @@ fn spawn_reporter(
             }
         }
     }))
+}
+
+/// Send what a trainer said last, once, or until it lands when it holds the
+/// trainer's `done` or `error` (W9). A stage is done at the orchestrator only
+/// through that event, so one lost to a blip at the end of a job left the job
+/// running for good: on a shaped 5 Mbit uplink the last POST went out while the
+/// final checkpoint filled the link (2026-11-03). Tries for `wait` at most,
+/// further apart each time, and not past a shutdown.
+fn send_last(
+    batch: &mut Vec<serde_json::Value>,
+    mut send: impl FnMut(&mut Vec<serde_json::Value>),
+    wait: Duration,
+    first_pause: Duration,
+    stopping: impl Fn() -> bool,
+) {
+    let last_words = |b: &[serde_json::Value]| {
+        b.iter().any(|v| matches!(v.get("event").and_then(|e| e.as_str()), Some("done" | "error")))
+    };
+    let until = Instant::now() + wait;
+    let mut pause = first_pause;
+    while !batch.is_empty() {
+        send(batch);
+        if batch.is_empty() || !last_words(batch) || stopping() || Instant::now() + pause > until {
+            return;
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_secs(30));
+    }
 }
 
 /// Whether to send now.
@@ -4363,6 +4475,14 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
     }
 }
 
+/// Stop a trainer that started after this machine had yielded (W4), from a
+/// thread of its own as the guard's watch does: this one goes on to read the
+/// trainer's output, which is what lets it leave.
+fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
+    let (job_id, gone) = (job_id.to_string(), Arc::clone(gone));
+    thread::spawn(move || stop_trainer(pid, &job_id, &gone, "D18 yield (before it started)"));
+}
+
 /// Ask the trainer to stop, and insist if it will not.
 ///
 /// TERM first, always. SIGKILL on a process holding a CUDA context can leave
@@ -4399,6 +4519,11 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
 /// Named to every trainer and made only where there is no signal to send.
 fn stop_file(job_id: &str) -> PathBuf {
     home().join(format!("stop-{job_id}"))
+}
+
+/// Where a generate job's spec is left for its trainer, which reads it at start.
+fn generate_file(job_id: &str) -> PathBuf {
+    home().join(format!("generate-{job_id}.json"))
 }
 
 /// Translate one link into the trainer's flags. A link that is neither answered
@@ -4510,6 +4635,90 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_started_with_dies_with_us_is_stopped_when_its_starter_goes() {
+        let started = thread::spawn(|| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            dies_with_us(&mut cmd);
+            cmd.spawn().unwrap()
+        });
+        let mut child = started.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_trainers_last_words_are_sent_until_they_land() {
+        let done = vec![serde_json::json!({"event": "step"}), serde_json::json!({"event": "done"})];
+        let fail_then_land = |fails: usize| {
+            let mut tries = 0;
+            let mut batch = done.clone();
+            send_last(
+                &mut batch,
+                |b| {
+                    tries += 1;
+                    if tries > fails {
+                        b.clear();
+                    }
+                },
+                Duration::from_secs(5),
+                Duration::from_millis(1),
+                || false,
+            );
+            (tries, batch.is_empty())
+        };
+        assert_eq!(fail_then_land(0), (1, true));
+        assert_eq!(fail_then_land(3), (4, true));
+
+        // Anything else is tried once, as before: a step lost at the end costs
+        // a point on a chart, not the job.
+        let mut tries = 0;
+        let mut steps = vec![serde_json::json!({"event": "step"})];
+        send_last(&mut steps, |_| tries += 1, Duration::from_secs(5), Duration::from_millis(1), || false);
+        assert_eq!(tries, 1);
+
+        // And never for longer than it is given.
+        let began = Instant::now();
+        let mut tries = 0;
+        let mut batch = done.clone();
+        send_last(&mut batch, |_| tries += 1, Duration::from_millis(50), Duration::from_millis(10), || false);
+        assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+        assert!((2..=4).contains(&tries), "{tries}");
+
+        // Nor past a shutdown.
+        let mut tries = 0;
+        let mut batch = done.clone();
+        send_last(&mut batch, |_| tries += 1, Duration::from_secs(5), Duration::from_millis(1), || true);
+        assert_eq!(tries, 1);
+    }
+
+    #[test]
+    fn the_data_plane_key_is_never_on_the_trainers_command_line() {
+        let mut cmd = Command::new("python3");
+        cmd.arg("trainer.py");
+        hand_data_plane_key(&mut cmd, "s3cret");
+        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("s3cret")));
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(env, [(std::ffi::OsStr::new("DSCP_JOB_SECRET"), Some(std::ffi::OsStr::new("s3cret")))]);
+
+        let mut none = Command::new("python3");
+        hand_data_plane_key(&mut none, "");
+        assert_eq!(none.get_envs().count(), 0);
+    }
+
     #[test]
     fn anchor_suggestion_needs_a_desktop_wire_and_three_days() {
         #[derive(serde::Deserialize)]
@@ -4567,8 +4776,28 @@ mod tests {
         let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = open.local_addr().unwrap().port();
         assert!(answers(&format!("http://127.0.0.1:{port}")));
+        assert!(answers(&format!("http://localhost:{port}")));
         drop(open);
         assert!(!answers(&format!("http://127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn no_name_is_resolved_through_glibc() {
+        // The release binary is static, and static glibc segfaults on the first
+        // getaddrinfo (`Cargo.toml`). A debug build links glibc dynamically, so
+        // no other test here can see it: the rule is checked in the source.
+        let banned = [["to_socket", "_addrs"].concat(), ["ToSocket", "Addrs"].concat(), ["lookup", "_host"].concat()];
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for word in &banned {
+                assert!(
+                    !text.contains(word.as_str()),
+                    "{} uses {word}; resolve with client::resolve_all",
+                    path.display()
+                );
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ checkpoint, which is an integration concern and a several-gigabyte image.
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1508,6 +1509,42 @@ def test_the_chunked_loss_produces_the_same_gradients(model):
     torch.testing.assert_close(grads[0], grads[1], rtol=1e-4, atol=1e-6)
 
 
+def test_the_last_stage_of_a_split_tied_model_trains_a_head_of_its_own(tmp_path):
+    """A tied head is listed once, under the embedding's name, so the stage that
+    holds the head but not the embedding trained nothing at that end (T3)."""
+    from safetensors.torch import save_file
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    m = LlamaForCausalLM(LlamaConfig(
+        vocab_size=64, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, tie_word_embeddings=True))
+    assert "lm_head.weight" not in dict(m.named_parameters())
+    before = m.get_input_embeddings().weight.detach().clone()
+
+    assert trainer.untie_head(m)
+    params = dict(m.named_parameters())
+    assert torch.equal(params["lm_head.weight"], before)      # starts where it was
+    assert params["model.embed_tokens.weight"].numel() == 0   # let go of on this stage
+    assert m.config.tie_word_embeddings is False
+    assert not trainer.untie_head(m)
+
+    saved = tmp_path / "resume.safetensors"
+    save_file({"model.embed_tokens.weight": torch.zeros(64, 16),
+               "lm_head.weight": torch.full((64, 16), 3.0)}, str(saved))
+    assert trainer.load_weights(m, saved) >= 1
+    assert bool((m.lm_head.weight == 3.0).all())
+
+
+def test_every_stage_refuses_a_non_finite_update():
+    """Only the last stage used to skip a step with a NaN loss; the stages
+    before it received the NaN gradient and applied it (T1)."""
+    assert trainer.update_is_finite(0.7, 2.3)
+    assert trainer.update_is_finite(0.7, None)           # not the last stage
+    assert not trainer.update_is_finite(math.nan, None)  # an earlier stage, NaN arrived
+    assert not trainer.update_is_finite(math.inf, None)
+    assert not trainer.update_is_finite(0.7, math.nan)   # the last stage's own loss
+
+
 def test_a_fully_masked_batch_is_nan_either_way(model):
     """The unchunked path returns NaN for nothing-to-learn-from, and summing to
     zero and dividing would make the chunked path silently report 0.0."""
@@ -2438,3 +2475,62 @@ def test_a_stage_given_only_its_leased_windows_trains_on_the_same_batches(tmp_pa
     assert sorted(f.name.split(".", 1)[1] for f in elsewhere.glob("*.span")) == [
         "1.34-58.span", "held.span",
     ]
+
+
+def test_a_resumed_stage_starts_where_its_lease_had_got_to():
+    """A lease is one outer interval from its first step, or the whole run from
+    step 0 with no outer sync, and a stage resumed inside it read its head again
+    and never reached its end (T6)."""
+    into = trainer.into_lease
+    # Twenty steps an interval, four positions a step.
+    assert into(0, 20, 1.0, 4) == 0
+    assert into(40, 20, 1.0, 4) == 0
+    assert into(45, 20, 1.0, 4) == 5 * 4
+    # At 1.5 updates a step, seven steps into the interval took ten updates (D35).
+    assert into(47, 20, 1.5, 4) == 10 * 4
+    # A one-group run with no outer sync holds one lease for the whole run, so
+    # a wake at step 300 is 300 steps into it.
+    assert into(300, 0, 1.0, 4) == 1200
+    assert into(-1, 0, 1.0, 4) == 0
+
+
+def test_a_window_that_is_all_prompt_is_never_trained_on():
+    """An instruction record whose prompt fills the window scores nothing, so a
+    micro-batch of such windows has a NaN loss by design, which the detector
+    reads as a divergence and rolls the job back (T7)."""
+    from types import SimpleNamespace
+
+    from daemon.data.corpus import IGNORE_INDEX, Window
+
+    def window(k: int) -> Window:
+        ids = tuple(range(k, k + 9))
+        if k % 3:
+            # All prompt. Position 0 is dropped by the causal shift, so a label
+            # there scores nothing either.
+            return Window(ids=ids, labels=(ids[0],) + (IGNORE_INDEX,) * 8)
+        return Window(ids=ids, labels=ids)
+
+    stream = trainer.Batches(
+        lambda k: (window(k), k), count=6, batch=2, held_out=lambda *_: False,
+        spec=SimpleNamespace(holdout=0.0, seed=0),
+    )
+    rows = [stream[i] for i in range(len(stream))]
+    assert all(any(x != IGNORE_INDEX for x in w.labels[1:]) for row in rows for w in row)
+    assert [w.ids[0] for w in rows[0]] == [0, 3]
+
+
+def test_a_generate_spec_is_read_from_its_file(tmp_path):
+    """The supervisor sends the spec as a file: 256 prompts of 16,000
+    characters are megabytes, and one argument over 128 KiB fails the spawn
+    on every worker (W5)."""
+    import json
+    from types import SimpleNamespace
+
+    spec = {"prompts": ["x" * 16_000] * 256, "max_new_tokens": 8}
+    path = tmp_path / "generate-j.json"
+    path.write_text(json.dumps(spec))
+    assert trainer.generate_spec(SimpleNamespace(generate_file=str(path), generate="")) == spec
+    assert trainer.generate_spec(SimpleNamespace(generate_file="", generate='{"prompts": ["hi"]}')) == {
+        "prompts": ["hi"],
+    }
+    assert trainer.generate_spec(SimpleNamespace(generate_file="", generate="")) == {}

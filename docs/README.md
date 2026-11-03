@@ -14,6 +14,7 @@ what it rejected and why.
 | Know what is next and what is blocked on a decision | [`ROADMAP.md`](ROADMAP.md) |
 | Run v2.0's week-long acceptance test | [`design/PILOT.md`](design/PILOT.md) |
 | Know what is still open, and what would settle it | [`ROADMAP.md`](ROADMAP.md), then [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) |
+| Fix the next defect | [`BACKLOG.md`](BACKLOG.md) |
 | Understand the project at all | [`../README.md`](../README.md), then [`DECISIONS.md`](DECISIONS.md) |
 | Change anything | [`DECISIONS.md`](DECISIONS.md), then the design doc for the area |
 | Know if this is even possible | [`research/FEASIBILITY_REALITY_CHECK.md`](research/FEASIBILITY_REALITY_CHECK.md) |
@@ -101,6 +102,7 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`design/ELASTIC_PARTICIPATION.md`](design/ELASTIC_PARTICIPATION.md) | Research: joining and leaving mid-run, per-step quorum, staleness, participant identity. Proposal, not a decision |
 | [`design/PILOT.md`](design/PILOT.md) | The plan for v2.0's acceptance test: a week-long run, a two-machine dry run first, what is checked each day and what decides pass or fail |
 | [`ROADMAP.md`](ROADMAP.md) | Sprints A-K and the zero-setup sprints (L-U) in build order, what each delivered, how each was accepted, and what remains open |
+| [`BACKLOG.md`](BACKLOG.md) | **Status.** Every open defect from the 2026-11-03 audit, ranked P0 to P3, in the order to fix them, with what has been fixed since |
 | [`AUDIT.md`](AUDIT.md) | **History, not status.** The 2026-08-26 gap audit and how each gap was closed; what is open now is in the roadmap |
 
 ### `design/` - what we are building
@@ -135,6 +137,7 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`WIRED_LINKS.md`](research/WIRED_LINKS.md) | What connecting machines by cable changes and what it does not: node-a's actual ports, the compute-to-network ratio per workload, why the outer step barely moves, and the wired-island architecture |
 | [`LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md) | Literature review (2024 to late 2025) on training over slow networks: Streaming DiLoCo, INTELLECT-1/2, SparseLoCo, and Zero Bubble schedules read against D21, D28, D32, D34, D35, D37, D38, D39 |
 | [`RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) | A machine that reaches the pool only through a relay: what the pilot measured, what crosses the link per workload, the owner's three ways to a direct path, placement by measured uplink, and SparseLoCo as the experiment for pre-training |
+| [`AUDIT_2026-11-03.md`](research/AUDIT_2026-11-03.md) | The six read-only audits behind the backlog (worker, coordinator, training, inference, UI, install), each finding with its scenario and quoted line; evidence, not status |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 
 ### `spikes/` - what we actually measured

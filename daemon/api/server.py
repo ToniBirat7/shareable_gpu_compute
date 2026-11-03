@@ -35,6 +35,7 @@ from daemon.accounting.ledger import (
     init_ledger,
     record_task,
 )
+from daemon.api import auth
 from daemon.api.rate_limiter import RateLimiter
 from daemon.config import Settings, get_settings
 from daemon.execution.runner import TaskRequest, TaskResult, run_shard
@@ -725,11 +726,12 @@ def create_app() -> FastAPI:
         return peer
 
     @app.delete("/peers/{node_id}")
-    async def evict_peer(node_id: str) -> dict[str, Any]:
+    async def evict_peer(node_id: str, request: Request) -> dict[str, Any]:
         """Evict a peer from the routing tracker (removes latency/failure history).
 
         The peer may be re-discovered and re-scored on the next DHT refresh.
         """
+        auth.require_operator(request)
         if _state.dispatcher is None:
             raise HTTPException(status_code=503, detail="Dispatcher not initialised")
         evicted = _state.dispatcher.tracker.evict(node_id)
@@ -2729,8 +2731,9 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/peers/refresh")
-    async def peers_refresh(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    async def peers_refresh(request: Request, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
         """Force an immediate DHT peer discovery — does not wait for the 30s background loop."""
+        auth.require_operator(request)
         if _state.dht is None:
             return {"count": 0, "previous_count": 0, "peers_updated": False}
         previous_count = len(_state.remote_peers)
@@ -2789,8 +2792,11 @@ def create_app() -> FastAPI:
         }
 
     @app.patch("/config")
-    async def patch_config(patch: ConfigPatch, cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
+    async def patch_config(
+        patch: ConfigPatch, request: Request, cfg: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
         """Live-update tunable node settings without restart."""
+        auth.require_operator(request)
         if patch.max_requests_per_minute is not None:
             _state.rate_limiter = RateLimiter(patch.max_requests_per_minute)
             logger.info("rate_limiter updated to %d req/min", patch.max_requests_per_minute)
@@ -2928,6 +2934,9 @@ def create_app() -> FastAPI:
         response: Response,
         cfg: Settings = Depends(get_settings),
     ) -> InferenceResponse:
+        # `caller_node_id` is whatever the body says, so it limits who is
+        # served and proves nobody (D9).
+        auth.require_operator(request)
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
@@ -3039,6 +3048,7 @@ def create_app() -> FastAPI:
         Each event: ``data: {"token": "...", "done": false}``
         Final event: ``data: {"token": "", "done": true, "latency_ms": ...}``
         """
+        auth.require_operator(request)
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
@@ -3138,6 +3148,7 @@ def create_app() -> FastAPI:
         Called by peer nodes during pipeline-parallel inference. Runs layers
         [layer_start, layer_end) of the loaded model on the given input tensor.
         """
+        auth.require_operator(request)
         if cfg.trusted_peers and req.caller_node_id not in cfg.trusted_peers:
             raise HTTPException(status_code=403, detail="Caller not in trusted_peers allowlist")
 
@@ -3203,28 +3214,25 @@ def create_app() -> FastAPI:
         return JSONResponse({"status": "alive"})
 
     @app.post("/node/stop")
-    async def stop_node(
-        request: Request, cfg: Settings = Depends(get_settings)
-    ) -> dict[str, str]:
+    async def stop_node(request: Request) -> dict[str, str]:
         """Gracefully stop this node.
 
-        Shutdown is privileged. It is allowed only from a loopback address, or
-        from a caller that identifies itself via the ``X-DSCP-Node-Id`` header
-        with a node_id present in the ``trusted_peers`` allowlist.
+        Shutdown is privileged: from this machine, or with the operator token
+        in a pool that has one. Not from a node id in ``X-DSCP-Node-Id``, which
+        is whatever the caller writes, and node ids are public (D9).
         """
         import os
         import signal
 
         client_host = request.client.host if request.client else ""
-        caller = request.headers.get("X-DSCP-Node-Id", "")
-        is_local = client_host in _LOOPBACK_HOSTS
-        is_trusted = bool(cfg.trusted_peers) and caller in cfg.trusted_peers
-        if not (is_local or is_trusted):
-            logger.warning("Rejected /node/stop from %s (caller=%r)", client_host, caller)
-            raise HTTPException(
-                status_code=403,
-                detail="Shutdown restricted to loopback callers or trusted peers",
-            )
+        if client_host not in _LOOPBACK_HOSTS:
+            if not auth.enabled():
+                logger.warning("Rejected /node/stop from %s", client_host)
+                raise HTTPException(
+                    status_code=403,
+                    detail="Shutdown restricted to this machine in a pool with no operator token",
+                )
+            auth.require_operator(request)
 
         logger.info("Node stop requested via API by %s", client_host)
         if _state.shutdown_event is not None:

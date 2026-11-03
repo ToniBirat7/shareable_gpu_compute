@@ -320,6 +320,30 @@ fn default_stage_kind() -> String {
     "stage".to_string()
 }
 
+/// Refuses a job id or model name that is not a plain name under this
+/// machine's folders. Both are joined onto paths here, and one of those paths
+/// is emptied with `remove_dir_all`: a job id of `/home/alice` is that folder,
+/// since joining an absolute path replaces the base. Whoever answers as the
+/// pool (an elected machine, or anyone on the path of one that is not sealed)
+/// names them, so they are checked here and not trusted. A model may keep one
+/// `org/` part, which is how a Hub id arrives.
+pub fn local_names(job_id: &str, model_name: &str) -> Result<(), String> {
+    fn plain(part: &str) -> bool {
+        !part.is_empty()
+            && part.len() <= 128
+            && part != "."
+            && part != ".."
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    }
+    let parts: Vec<&str> = model_name.split('/').collect();
+    if !plain(job_id) || parts.len() > 2 || !parts.iter().all(|p| plain(p)) {
+        return Err(format!(
+            "refusing work that names {job_id:?} and {model_name:?}: not plain names under this machine's folders"
+        ));
+    }
+    Ok(())
+}
+
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
@@ -687,16 +711,24 @@ pub fn probe_host() -> HostFacts {
 /// perfectly against a bare IP, which is the worst possible way to find out.
 /// Verified by doing exactly that.
 fn resolve(host: &str) -> Option<IpAddr> {
+    resolve_all(host).into_iter().next()
+}
+
+/// Every address `host` names, through the same resolver: the only way any
+/// code here may turn a name into addresses (see `resolve`).
+pub fn resolve_all(host: &str) -> Vec<IpAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(ip);
+        return vec![ip];
     }
     // hickory is async and this supervisor is not, so the runtime exists for
     // the length of one lookup. Built inside it, because the resolver registers
     // with the reactor it is created under.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return Vec::new();
+    };
     rt.block_on(async {
-        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
-        resolver.lookup_ip(host).await.ok()?.iter().next()
+        let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return Vec::new() };
+        builder.build().lookup_ip(host).await.map(|got| got.iter().collect()).unwrap_or_default()
     })
 }
 
@@ -1536,11 +1568,13 @@ impl Client {
             "stage" => {
                 let a: Assignment = serde_json::from_value(val)
                     .map_err(|e| format!("stage assignment was not what we expected: {e}"))?;
+                local_names(&a.job_id, &a.model_name)?;
                 Ok(Some(WorkAssignment::Stage(Box::new(a))))
             }
             "eval" => {
                 let e: EvalAssignment = serde_json::from_value(val)
                     .map_err(|e| format!("eval assignment was not what we expected: {e}"))?;
+                local_names(&e.job_id, &e.model_name)?;
                 Ok(Some(WorkAssignment::Eval(e)))
             }
             unknown => {
@@ -1888,7 +1922,9 @@ impl Client {
             Some(one) => one.clone(),
             None => return Ok(None),
         };
-        serde_json::from_value(first).map(Some).map_err(|e| format!("unusable challenge: {e}"))
+        let ch: Challenge = serde_json::from_value(first).map_err(|e| format!("unusable challenge: {e}"))?;
+        local_names(&ch.job_id, &ch.model_name)?;
+        Ok(Some(ch))
     }
 
     /// Send what this machine computed for a challenged micro-batch.
@@ -1938,6 +1974,32 @@ impl Client {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("{kind} fetch answered {v} where the file was expected")),
         }
+    }
+
+    /// The adapter as it was at `step` exactly, for a verifier (W3): the claim
+    /// it checks was computed from those weights and no others, and LoRA
+    /// weights move every step. Err, and nothing kept, when the pool no longer
+    /// holds that point, so the check is skipped rather than failed against an
+    /// older or newer checkpoint.
+    pub fn fetch_adapter_at(&self, job_id: &str, into: &std::path::Path, step: i64) -> Result<u64, String> {
+        let query = vec![("kind", "adapter".to_string()), ("step", step.to_string())];
+        let ask = Ask { what: "adapter", route: &format!("/jobs/{job_id}/resume"), query: &query };
+        let served = std::cell::Cell::new(None::<i64>);
+        let note = |h: &reqwest::header::HeaderMap| {
+            served.set(h.get("x-dscp-step").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()));
+        };
+        let n = match self.fetch_resumed(&ask, into, &note)? {
+            Fetched::Whole(n) => n,
+            Fetched::Told(v) => return Err(format!("adapter fetch answered {v} where the file was expected")),
+        };
+        if served.get() != Some(step) {
+            let _ = std::fs::remove_file(into);
+            return Err(format!(
+                "the pool no longer holds the weights at step {step} (it served {}); skipping this check",
+                served.get().map_or("no step".to_string(), |s| format!("step {s}"))
+            ));
+        }
+        Ok(n)
     }
 
     /// Fetch an adapter a served request named, for the stage that must attach it.
@@ -2631,6 +2693,31 @@ mod bulk_tests {
     use super::*;
 
     #[test]
+    fn work_that_names_a_path_outside_this_machines_folders_is_refused() {
+        for (job, model) in
+            [("15955223842d", "SmolLM2-360M"), ("j-1", "HuggingFaceTB/SmolLM2-135M"), ("j", "Qwen2.5-7B")]
+        {
+            assert!(local_names(job, model).is_ok(), "{job:?} {model:?}");
+        }
+        for (job, model) in [
+            ("/home/alice", "m"),
+            ("../x", "m"),
+            ("..", "m"),
+            ("", "m"),
+            ("a/b", "m"),
+            ("j", ""),
+            ("j", "."),
+            ("j", "../../etc"),
+            ("j", "/abs"),
+            ("j", "org/"),
+            ("j", "a/b/c"),
+            ("j", "a\\b"),
+        ] {
+            assert!(local_names(job, model).is_err(), "{job:?} {model:?}");
+        }
+    }
+
+    #[test]
     fn a_chosen_card_is_the_only_one_nvidia_smi_is_asked_about() {
         let args = |c: Option<&str>| {
             smi_on(c.map(str::to_string)).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
@@ -3182,6 +3269,28 @@ mod corpus_tests {
         let err = c.fetch_adapter("j", &into, "optimizer", None).unwrap_err();
         assert!(err.starts_with("optimizer fetch rejected with 404"), "{err}");
         served.join().unwrap();
+    }
+
+    #[test]
+    fn a_verifier_recomputes_only_against_the_weights_the_claim_was_made_with() {
+        let body = b"lora weights at step 40".to_vec();
+        let headers =
+            |step: i64| format!("x-dscp-sha256: {}\r\nx-dscp-step: {step}\r\n", hex::encode(Sha256::digest(&body)));
+        let (_scratch, into) = scratch("verify");
+        let into = into.with_file_name("j-verify-40.safetensors");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", &headers(40), &body)]);
+        assert_eq!(c.fetch_adapter_at("j", &into, 40), Ok(body.len() as u64));
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, "GET /api/v1/jobs/j/resume?node_id=lab0&kind=adapter&step=40 HTTP/1.1");
+        std::fs::remove_file(&into).unwrap();
+
+        // Rotated away since the challenge: an older point is no evidence.
+        let (c, served) = orchestrator(vec![reply("200 OK", &headers(20), &body)]);
+        let err = c.fetch_adapter_at("j", &into, 40).unwrap_err();
+        assert!(err.contains("no longer holds the weights at step 40") && err.contains("step 20"), "{err}");
+        served.join().unwrap();
+        assert!(!into.exists());
     }
 
     #[test]
