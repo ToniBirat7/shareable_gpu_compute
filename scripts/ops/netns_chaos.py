@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -643,9 +644,11 @@ def run_scenario_4_link_flapping(run_dir: Path) -> dict[str, bool]:
         cluster.link_state("a", up=True)
         cluster.log("Link restored; injecting 5% packet loss on node-a")
         cluster.shape("a", loss_pct=5.0)
+        log_path = run_dir / "worker-a.log"
+        applied_before = len(re.findall(r"outer sync \d+ applied", log_path.read_text(errors="replace")))
 
         # Wait for job completion or outer sync progress
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             j = cluster.api(f"/jobs/{jid}")
             if j["state"] == "done":
@@ -654,12 +657,13 @@ def run_scenario_4_link_flapping(run_dir: Path) -> dict[str, bool]:
                 break
             time.sleep(2.0)
 
-        log_a = (run_dir / "worker-a.log").read_text(errors="replace")
-        sync_applied = "outer sync" in log_a and "applied" in log_a
-        cluster.log(f"Job state: {j['state']}, sync applied on node-a: {sync_applied}")
+        # The worker's own line for a sync it loaded, counted after the link
+        # came back: two words anywhere in the log matched before it trained.
+        applied = len(re.findall(r"outer sync \d+ applied", log_path.read_text(errors="replace")))
+        cluster.log(f"Job state: {j['state']}, syncs applied on node-a after the drop: {applied - applied_before}")
 
-        results["survived_link_drop_and_packet_loss"] = sync_applied
-        results["outer_sync_applied_under_churn"] = sync_applied
+        results["survived_link_drop_and_packet_loss"] = j["state"] == "done"
+        results["outer_sync_applied_under_churn"] = applied > applied_before
 
     finally:
         cluster.teardown()
