@@ -195,7 +195,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D21 | `daemon/api/orchestrator.py:4610` | Prometheus labels are not escaped; `num_hidden_layers` has no upper bound | Fixed `374b7cf`, red in its tests |
 | D22 | `daemon/api/orchestrator.py:3471` | A hung corpus build blocks that corpus forever | Fixed `fd20ccd`, both hangs red in its test |
 | D23 | `daemon/api/events.py:197` | `request.is_disconnected()` never says yes behind the app's HTTP middleware (it reads inside a task group, in a scope already cancelled); the event stream ends at its next keepalive write instead, so nothing is lost but the check is dead | Open, harmless: measured under uvicorn, the subscriber goes at the next keepalive write after the client leaves; only the check is dead (found with I9) |
-| T17 | `worker/trainer.py:2800` | The in-interval position uses the relative step | Open, traced |
+| T17 | `worker/trainer.py:2800` | The in-interval position uses the relative step | Fixed `1b5a192` (with T6: the position is taken from the absolute step) |
 | T18 | `daemon/scheduler/jobs.py:2333` | Resume steps mean two things, and curves keep pre-rollback values | Open, traced |
 | T19 | `worker/trainer.py:2645` | The spike detector's warmup restarts at every launch | Open, traced |
 | I16 | `daemon/scheduler/serving.py:145` | Requests on a re-planned stage wait out their timeout | Open, traced |
