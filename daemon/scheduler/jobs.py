@@ -1562,15 +1562,28 @@ class JobQueue:
                     #
                     # O1's rerun died this way at step 259 with a complete
                     # checkpoint on disk, restarted from scratch, and looped.
-                    if a.resume_step < 0 and done is not None and done.step >= 0:
+                    #
+                    # **Nor at a resume point it has already trained past.** A
+                    # group admitted at a boundary keeps that boundary, and a
+                    # job that woke keeps the step it woke at, long after the
+                    # stage has trained beyond either. Handed that point, a
+                    # laptop of d864906461a3 restarted twice at step 20 with the
+                    # job past step 100 (2026-10-29), and its next hundred steps
+                    # were dropped as resends. A rewind is not this: the stage's
+                    # step went back to just before it, above. Nor is a wake or
+                    # a re-plan, which start every stage's record afresh. Only
+                    # ever forwards: a point the stage can fetch that is older
+                    # than the one it was given would be a rewind nobody asked
+                    # for.
+                    if done is not None and done.step >= max(a.resume_step, 0):
                         at_step = self._rejoin_step(job, a.group_id)
-                        if at_step >= 0:
+                        if at_step > a.resume_step:
                             log.warning(
                                 "a stage is asking again mid-run; resuming it "
                                 "from a checkpoint it can fetch rather than from scratch",
                                 job_id=job.job_id, node_id=node_id,
                                 group_id=a.group_id, reported_step=done.step,
-                                resume_step=at_step,
+                                resume_step=at_step, was=a.resume_step,
                             )
                             a = dataclasses.replace(a, resume_step=at_step)
                     # Recorded because it makes the plan binding. A worker that
@@ -3368,6 +3381,12 @@ class JobQueue:
         led = self.ledger_for(job)
         if led is None:
             return False, "job has no lease ledger"
+        # A group admitted where the run ends has nothing to train: it takes one
+        # microbatch, reports done, misses every sync after, and is dropped. On
+        # 2026-10-29 one was admitted at step 220 of a 200-step run, and again
+        # at 260.
+        if job.steps > 0 and self.sync_step(job) * job.sync_every >= job.steps:
+            return False, "the run ends at this boundary"
 
         in_use = {
             s.node_id

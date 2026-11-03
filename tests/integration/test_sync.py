@@ -516,6 +516,44 @@ async def test_a_stage_rejoining_a_synced_job_resumes_from_the_global_weights(cl
     assert r.headers["x-dscp-step"] == str(every)
 
 
+@pytest.mark.parametrize("held_by", ["group", "job"])
+async def test_a_stage_rejoining_past_its_resume_point_resumes_at_the_last_sync(client, tmp_path, held_by):
+    """A resume point the stage has trained past is spent (2026-10-29).
+
+    A group admitted at a boundary keeps that boundary as its resume point, and
+    a job that woke keeps the step it woke at. A stage that died later and asked
+    again was handed that point: on d864906461a3 a laptop admitted at step 20
+    restarted twice at step 20 with the job past step 100, and its next hundred
+    steps were dropped as resends. The pilot's own job holds step 1420 from a
+    wake while its stages train past 3300.
+    """
+    from daemon.api import orchestrator
+
+    job = await planned_job(client, tmp_path, extra={"steps": 400})
+    jid = job["job_id"]
+    every = (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]["every"]
+    by_group = stages_by_group(job)
+    for outer in (0, 1):
+        for g in sorted(by_group):
+            for node, layers in by_group[g]:
+                await upload(client, jid, node, outer, 1.0, layers)
+    assert (await client.get(f"/api/v1/jobs/{jid}")).json()["sync"]["outer_step"] == 2
+
+    gid = sorted(by_group)[-1]
+    node, _ = by_group[gid][0]
+    live = orchestrator._jobs.get(jid)
+    assert live is not None
+    if held_by == "group":
+        live.group_resume[gid] = every
+    else:
+        live.resume_step = every
+    await client.post(f"/api/v1/jobs/{jid}/progress", json={
+        "node_id": node, "events": [{"event": "step", "step": 2 * every + 5, "loss": 3.0}],
+    })
+    again = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+    assert again.get("resume_step") == 2 * every, again
+
+
 async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, tmp_path):
     """D35. Groups meet at every outer step, so without this a pool runs at its
     slowest group's pace and the rest wait. The rate each group is served is

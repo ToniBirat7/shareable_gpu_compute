@@ -5,6 +5,18 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A stage resumed at a point it had trained past (2026-10-29, read 2026-11-03)
+
+**The pilot's rate job ended at step 260 of 200, and its record said so.**
+Job `d864906461a3` (200 steps, two groups) admitted node-a's group at the boundary at step 20, and the group kept that step as its resume point.
+node-a's trainer stopped twice mid-run (15:05 and 15:10 UTC) and was handed step 20 both times with the job past step 100; it trained from there, and its next hundred steps were dropped as resends (`progress events were not all applied`, about forty times).
+The outer steps went on closing while node-a's steps went back, and node-c's group missed outer steps 9 and 10, most likely because by its own count it had reached the run's last step; it was dropped for missed syncs and admitted again at step 220, past the end, then at 260, one microbatch each.
+The job closed with `steps_done=260`, and node-c's stage record reads step 260 with `steps` 1.
+Not rare: the week's job holds step 1420 from its first night's wake, so any of its stages that died mid-run would have been handed 1420 with the job past 3300.
+Now a stage that asks again at a resume point it has trained past resumes where its group can fetch, the last outer boundary, and only ever forwards; a wake or a re-plan starts every stage's record afresh and a rewind is served before the check, so neither is changed (`JobQueue.assignment_for`; `test_a_stage_rejoining_past_its_resume_point_resumes_at_the_last_sync`, for a group's point and for the job's).
+And no group is admitted where the run ends (`try_admit_group`; `test_no_group_is_admitted_where_the_run_ends`).
+All three tests fail without the change. The pool keeps 0.12.8 until Thursday.
+
 ## Four rollbacks for noise on the pilot's LoRA job (2026-11-03)
 
 **The pilot's job rewound itself four times in 1,500 steps, and none of the four was a spike.**

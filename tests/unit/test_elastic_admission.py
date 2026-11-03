@@ -208,6 +208,29 @@ def test_outer_sync_closes_renews_leases_and_admits_waiting_group(running_two_gr
         assert e1 <= s2, f"overlapping leases: [{s1}, {e1}) and [{s2}, {e2})"
 
 
+def test_no_group_is_admitted_where_the_run_ends(running_two_groups):
+    """A group admitted at the last boundary has nothing to train. On
+    d864906461a3 one was admitted at step 220 of a 200-step run, took one
+    microbatch, missed every sync after, and was dropped and admitted again at
+    260 (2026-10-29). The same spares are admitted by the test above, where the
+    run goes on past the boundary."""
+    q, job, _, _, _ = running_two_groups
+    job.steps = job.sync_every
+
+    for group_id, nodes in q.groups(job).items():
+        for node in nodes:
+            span = next(
+                (s.layer_start, s.layer_end)
+                for g in job.plan.groups if g.group_id == group_id
+                for s in g.stages if s.node_id == node
+            )
+            accept_sync(q, job, node, adapter_bytes(range(*span)), 0, at=CLOCK + 120.0)
+
+    assert q.sync_step(job) * job.sync_every == job.steps
+    assert len(job.plan.groups) == 2
+    assert q.try_admit_group(job, now=CLOCK + 120.0) == (False, "the run ends at this boundary")
+
+
 def test_reclaim_leases_on_timeout(running_two_groups):
     """Silent/expired group leases are reclaimed back to free."""
     q, job, reg, spares, _ = running_two_groups
