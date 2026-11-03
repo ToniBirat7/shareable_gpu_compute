@@ -57,6 +57,8 @@ CLAUDE.md keeps a one-line form of the ones every session needs; these are the f
 - **A release build replaces itself with its pool's version when turned away (D36, `test_align.sh`); a debug build never does** (`DSCP_ALIGN=1` forces it), so a dev build in `target/` is not overwritten.
 - **`core.filemode` is false**, so a new script's exec bit is not recorded unless you run
   `git update-index --chmod=+x <file>`. Without it a clone cannot run `./scripts/ops/...`.
+- **The netns harnesses find binaries, models and the runtime under `DSCP_DATA`, which defaults to the checkout's parent** (`netns_switch.DATA`).
+  From a worktree under `claude-wt/` every home then links to a `bin/` that is not there and each worker exits at once ("timed out waiting for three workers"); set `DSCP_DATA="/run/media/tonibirat/New Volume"`.
 - **Build the worker from `worker/`.** cargo finds `worker/.cargo/config.toml` from the cwd, so a
   build from the repo root lands in `worker/target/` and everything else runs the old binary.
   The desktop has its own target dir (`target-desktop`): tauri-build copies the sidecar to `debug/dscp-worker`, which in a shared one silently replaced the worker's debug build.

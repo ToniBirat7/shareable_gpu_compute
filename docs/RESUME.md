@@ -78,6 +78,12 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Read for the verdict (19:50): the week's job memorises its corpus. 428 windows, group 1's lease at epoch 81 by step 3560; train loss near 0.003, held-out 1.29, up from its lowest, about 1.15 near step 400. Expected of a control-plane week on a small corpus, and the reason a loss near zero tripped the spike detector; not a model result, and the held-out row only asks that the curve never returns to its start.
   `b93ff49`: two machines of a pool never share a colour (the pilot's two hashed to one); `2f7d20c`: a job nobody submitted is `unbilled`, not an unbalanced ledger (the ledger page said in red that the pilot's did not balance; all sixteen of its jobs are anonymous).
   The desktop app, looked at against the pilot's live home: the Pool page draws a full bar under every job (it is the layer split, one stage a group), shows `step 199 of 200` for a finished job and `x 1 stages`; Network rounds 0.2 MB/s to `0 MB/s`; the nav hint for *This machine* is cut off. Next in that lane.
+- **2026-11-04**, overnight with the owner away: the audit's first thirty fixes merged (`e4a5565`, `claude/backlog-2` at `427ac76`, each with a red test; the list and hashes are in [`BACKLOG.md`](BACKLOG.md)).
+  Validated first on the release binary built from that commit: netns_pilot 11 of 11, chaos scenario 8 5 of 5, scenario 4 2 of 2; then on the merge, pytest 2254 and cargo 203.
+  The pool keeps 0.12.8 until Thursday; these ship in 0.12.9.
+  On the same branch since, not merged yet: D8 (a dropped event stream ends, so the page reconnects), I3 (a served model is placed again when a stage fails or leaves), I4 (stop strings bounded), I5 (an adapter's fetch holds up only its own request), I6 (adapters over nf4), I7 (what an answer would ignore is refused), I8 (a frame over the wire's limit is refused at submission; chunked prefill is I8b).
+  `tests/unit/test_serve.py` is the first test of the serve loop without a GPU: two stages of a tiny model on the CPU over a socket pair, the test playing both supervisors.
+  The first netns_pilot from a worktree failed in two seconds because the harness looked for binaries under the worktree's parent (`reference/GOTCHAS.md`).
 
 ### Phase 2: after the verdict
 
