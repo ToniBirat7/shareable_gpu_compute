@@ -385,3 +385,23 @@ def test_recomputing_the_mlp_alone_sits_between_none_and_the_whole_block():
     # The boolean predates the modes and still means the whole block.
     assert p.per_token(True) == p.recompute_bytes_per_token
     assert p.per_token(False) == p.activation_bytes_per_token
+
+
+def test_a_layer_count_no_model_has_is_refused_before_it_is_counted():
+    """`profile_config` walked `range(num_hidden_layers)` with no bound, so a
+    pasted `1e9` on the job form ran the coordinator out of memory (D21)."""
+    import time
+
+    from daemon.models.profiler import MAX_LAYERS, ProfileError, profile_config
+
+    cfg = {"model_type": "llama", "num_hidden_layers": 10**9, "hidden_size": 64,
+           "num_attention_heads": 4, "vocab_size": 256, "intermediate_size": 128}
+    began = time.monotonic()
+    with pytest.raises(ProfileError, match="num_hidden_layers"):
+        profile_config(cfg)
+    assert time.monotonic() - began < 1.0
+    for bad in (0, -3, True):
+        with pytest.raises(ProfileError):
+            profile_config({**cfg, "num_hidden_layers": bad})
+    assert len(profile_config({**cfg, "num_hidden_layers": MAX_LAYERS}).per_layer_bytes) == MAX_LAYERS
+

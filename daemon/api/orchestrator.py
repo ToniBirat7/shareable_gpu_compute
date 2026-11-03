@@ -4784,6 +4784,12 @@ def metrics() -> dict[str, Any]:
     }
 
 
+def _label(value: str) -> str:
+    """A label value as the text format quotes it. Sent as it was, one quote or
+    newline in a node's name made the whole scrape unparseable (D21)."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 @router.get("/metrics/prometheus")
 def metrics_prometheus() -> Response:
     """The same numbers in the text exposition format, for a scrape."""
@@ -4794,7 +4800,7 @@ def metrics_prometheus() -> Response:
         if not any(line.startswith(f"# HELP {name} ") for line in lines):
             lines.append(f"# HELP {name} {help_text}")
             lines.append(f"# TYPE {name} gauge")
-        tags = "".join(f'{k}="{v}",' for k, v in labels.items()).rstrip(",")
+        tags = ",".join(f'{k}="{_label(v)}"' for k, v in labels.items())
         lines.append(f"{name}{{{tags}}} {value}" if tags else f"{name} {value}")
 
     for state, count in m["jobs"].items():
