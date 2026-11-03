@@ -3099,6 +3099,13 @@ def list_datasets(request: Request) -> dict[str, Any]:
 # claim with it only through this, so it bounds how long a job waits on a
 # builder that is gone; the next asker inherits the build.
 CORPUS_CLAIM_S = 1800.0
+# How long a build here may take to say which corpus it builds, and to build
+# it; past either it is stopped. With no deadline, one hung before it said its
+# name had every corpus nobody held answered "wait", and one hung after held a
+# claim that never lapses (D22). Six hours is past any corpus a coordinator
+# builds from one dataset.
+CORPUS_NAME_S = 300.0
+CORPUS_BUILD_S = 6 * 3600.0
 
 _CORPUS_NAME = re.compile(r"[0-9a-f]{32}\.bin")
 _corpus_claims: dict[str, tuple[str, float]] = {}
@@ -3623,6 +3630,7 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
     """
     global _corpus_pending
     name, pending, error = "", True, ""
+    stops: list[threading.Timer] = []
     try:
         scratch.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
@@ -3630,6 +3638,13 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
             # `daemon` is imported from where this process got it.
             cwd=str(Path(__file__).resolve().parents[2]),
         )
+        stops = [
+            threading.Timer(CORPUS_NAME_S, lambda: None if name else proc.kill()),
+            threading.Timer(CORPUS_BUILD_S, proc.kill),
+        ]
+        for stop in stops:
+            stop.daemon = True
+            stop.start()
         assert proc.stdout is not None
         for line in proc.stdout:
             try:
@@ -3675,6 +3690,8 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
     except OSError as exc:
         log.warning("corpus build here failed", job_id=job_id, corpus=name, why=str(exc))
     finally:
+        for stop in stops:
+            stop.cancel()
         with _corpus_lock:
             if pending:
                 _corpus_pending -= 1
