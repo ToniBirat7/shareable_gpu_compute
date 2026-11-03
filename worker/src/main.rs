@@ -2721,6 +2721,10 @@ fn show_network() -> Result<(), String> {
     Ok(())
 }
 
+/// How long one spot-check may run: a model loaded and one micro-batch
+/// recomputed, which is minutes on the slowest disk, never an hour.
+const VERIFY_FOR: Duration = Duration::from_secs(30 * 60);
+
 /// Answer one spot-check: recompute the micro-batch and report what it came to.
 ///
 /// Run only when this machine has no assignment. A verifier is doing a full
@@ -2733,10 +2737,6 @@ fn show_network() -> Result<(), String> {
 /// same layer range, and the adapter as it was at the challenged step. A
 /// verifier that used its own defaults would recompute a different micro-batch
 /// and condemn a stage that did its work.
-/// How long one spot-check may run: a model loaded and one micro-batch
-/// recomputed, which is minutes on the slowest disk, never an hour.
-const VERIFY_FOR: Duration = Duration::from_secs(30 * 60);
-
 fn answer_challenge(
     ch: &client::Challenge,
     base: &str,
@@ -4595,9 +4595,6 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
     }
 }
 
-/// Stop a trainer that started after this machine had yielded (W4), from a
-/// thread of its own as the guard's watch does: this one goes on to read the
-/// trainer's output, which is what lets it leave.
 /// Wait for `child`, killing it when `asked` says the agent is stopping: a
 /// download is minutes, and a stop asked meanwhile must be one (W17).
 fn wait_unless(child: &mut Child, asked: impl Fn() -> bool) -> Result<std::process::ExitStatus, String> {
@@ -4638,6 +4635,9 @@ fn stop_when(
     });
 }
 
+/// Stop a trainer that started after this machine had yielded (W4), from a
+/// thread of its own as the guard's watch does: this one goes on to read the
+/// trainer's output, which is what lets it leave.
 fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
     let (job_id, gone) = (job_id.to_string(), Arc::clone(gone));
     thread::spawn(move || stop_trainer(pid, &job_id, &gone, "D18 yield (before it started)"));
@@ -4791,15 +4791,6 @@ fn main() {
     }
 }
 
-/// The trainer's stdout as lines, decoded so that a byte that is not UTF-8
-/// costs one replacement character and not the run.
-///
-/// `lines()` fails on such a byte, and the `?` on it returned from
-/// `launch_trainer` before the trainer was stopped, the card released or the
-/// child waited: the trainer kept the GPU and blocked once its pipe filled,
-/// and the guard took this machine for one still training for the rest of
-/// the agent's life (W11). Python's piped stdout is cp1252 on Windows. A read
-/// that fails ends the lines, and the caller goes on to wait the child.
 /// Which trainer lines this agent's own output repeats.
 ///
 /// Under the desktop app that output is `agent.log`, emptied only when the
@@ -4834,6 +4825,15 @@ impl Echo {
     }
 }
 
+/// The trainer's stdout as lines, decoded so that a byte that is not UTF-8
+/// costs one replacement character and not the run.
+///
+/// `lines()` fails on such a byte, and the `?` on it returned from
+/// `launch_trainer` before the trainer was stopped, the card released or the
+/// child waited: the trainer kept the GPU and blocked once its pipe filled,
+/// and the guard took this machine for one still training for the rest of
+/// the agent's life (W11). Python's piped stdout is cp1252 on Windows. A read
+/// that fails ends the lines, and the caller goes on to wait the child.
 fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
     BufReader::new(out).split(b'\n').map_while(|chunk| match chunk {
         Ok(mut bytes) => {
