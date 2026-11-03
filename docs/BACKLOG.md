@@ -146,7 +146,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | D16 | `daemon/store/sqlite.py:581` | The store never rolls back, and does nothing about a corrupt file at start | Fixed `6e2ce1b`, red for the half write and the damaged file; the coordinator on a damaged file says so once and exits |
 | D17 | `daemon/api/orchestrator.py:2421` | Two fetches of one sync slice can delete each other's file | Fixed `c386f8f`, reproduced with two fetches interleaved |
 | D18 | `daemon/models/identity.py:187` | The challenge store is not thread-safe | Fixed `26b71d0`, reproduced with eight threads, four runs in four |
-| T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Open, traced |
+| T11 | `daemon/scheduler/dispatch.py:664` | Lease reclaim compares monotonic time with wall-clock stamps and never fires | Fixed `8d1df06`, red through a wake to fewer groups; the timeout is now of the group's silence, not the lease's age |
 | T13 | `daemon/models/fetch.py:105` | No `HF_TOKEN` and no revision pin; gated models fail with a raw 401; the mirror token is sent to the Hub | Open, traced |
 | T14 | `worker/src/main.rs:3164` | Checkpoints every 20 steps from launch, not aligned to syncs, not sized to cost | Open, traced |
 | T15 | `worker/trainer.py:910` | `--init random` builds the whole model in host RAM on every stage; the planner has no RAM term | Open, traced |
