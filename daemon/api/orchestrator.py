@@ -118,7 +118,8 @@ _keys = Keys()
 
 def _count_usage(ask: Ask, event: dict[str, Any]) -> None:
     """An answered request is counted against whoever asked (Q4)."""
-    _keys.spend(ask.person, int(event.get("prompt_tokens") or 0), int(event.get("tokens") or 0))
+    _keys.spend(ask.person, int(event.get("prompt_tokens") or 0), int(event.get("tokens") or 0),
+                ask.hold)
 
 
 _serving = Serving(answered=_count_usage)

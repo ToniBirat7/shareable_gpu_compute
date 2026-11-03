@@ -555,6 +555,37 @@ async def test_a_days_quota_is_counted_from_what_was_answered_and_then_refuses()
         assert answer.status_code == 200
 
 
+async def test_requests_sent_at_once_cannot_spend_one_day_several_times():
+    """What was left was read once per request and nothing was set aside, so
+    sixteen requests at once from a key with 1,000 tokens left could each be
+    given 1,000 (I10). Each now holds what it may use until it is answered."""
+    from daemon.api.orchestrator import get_serving
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        _, key = await _key(c, "asha", daily_tokens=1000)
+        sent = [asyncio.create_task(c.post(
+            "/v1/chat/completions", json={**ASK, "max_tokens": 1000}, headers=_auth(key)))
+            for _ in range(4)]
+        for _ in range(200):
+            if sum(t.done() for t in sent) == 3:
+                break
+            await asyncio.sleep(0.01)
+        refused = [t.result() for t in sent if t.done()]
+        assert len(refused) == 3, f"{get_serving().waiting(job_id)} let through"
+        assert all(r.status_code == 429 for r in refused)
+        assert {r.json()["error"]["code"] for r in refused} == {"insufficient_quota"}
+        req = await _stage(c, job_id, first, TOKENS)        # 9 prompt + 3 answer tokens
+        assert req["max_tokens"] == 1000
+        (answered,) = [await t for t in sent if not t.done() or t.result().status_code == 200]
+        assert answered.status_code == 200
+        # What the answer did not use is given back.
+        _, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "max_tokens": 1000}, headers=_auth(key)),
+            _stage(c, job_id, first, TOKENS))
+        assert req["max_tokens"] == 1000 - 12
+
+
 async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
     from daemon.api.orchestrator import get_serving
 

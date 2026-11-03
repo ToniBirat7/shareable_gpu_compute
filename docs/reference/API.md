@@ -956,6 +956,7 @@ On a pool with authentication off, where no key is asked for, the machine asking
 
 **`daily_tokens`** is prompt and answer tokens in a UTC day, counted when a request is answered, including one whose client hung up.
 With none left the answer is 429 `insufficient_quota`; with some left `max_tokens` is cut to it.
+A request holds its `max_tokens` of the day from when it is admitted until it is answered, and what it did not use comes back then (all of it when it is never answered), so requests sent at once share what is left: a key with 1,000 left that sends four of `max_tokens` 1,000 gets one answered and three 429s.
 A prompt is not counted until it has been read, so the last request of a day can pass the limit by its own prompt.
 
 ### An adapter the pool trained, attached for one conversation (Q5)

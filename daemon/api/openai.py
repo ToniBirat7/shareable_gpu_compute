@@ -309,13 +309,18 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
     job = min(jobs, key=lambda j: serving.waiting(j.job_id))
 
     stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
+    wanted = body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS
+    # No more than is left of a day's quota, and set aside until answered: the
+    # last request of the day is cut short rather than allowed to run past it,
+    # and requests sent at once share what is left rather than each spending it.
+    keys = get_keys()
+    hold = await run_in_threadpool(keys.reserve, who, wanted)
+    if hold is not None and hold.tokens == 0:
+        return _error(429, f"{who.name}'s requests in progress hold what is left of today's "
+                           f"{who.daily_tokens} tokens", "insufficient_quota", "insufficient_quota")
     payload = {
         "messages": messages,
-        # No more than is left of a day's quota: the last request of the day is
-        # cut short rather than allowed to run past it.
-        "max_tokens": min(
-            body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS,
-            left if left is not None else 1 << 30),
+        "max_tokens": hold.tokens if hold is not None else wanted,
         "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
         "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
         "stop": [s for s in stop if s],
@@ -328,7 +333,9 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
     try:
         ask = serving.ask(job.job_id, payload, who.key_id)
     except Busy as exc:
+        keys.release(hold)
         return _error(429, str(exc), "rate_limit_error", "queue_full")
+    ask.hold = hold
     created = int(time.time())
     log.info("chat request", request=ask.id, job_id=job.job_id, model=body.model,
              stream=body.stream, messages=len(messages),
@@ -360,6 +367,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         finally:
             watch.cancel()
             serving.drop(ask)
+            keys.release(hold)
         return _error(500, "the answer ended without a reason", "server_error")
 
     # A refusal that comes before any text is still a status code, not a stream
@@ -369,11 +377,13 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         first = await anext(events)
     except BaseException:
         serving.drop(ask)
+        keys.release(hold)
         raise
     finally:
         watch.cancel()
     if first.get("event") == "answered" and first.get("error"):
         serving.drop(ask)
+        keys.release(hold)
         status = int(first.get("status", 500))
         return _error(status, str(first["error"]),
                       "server_error" if status >= 500 else "invalid_request_error",
@@ -409,6 +419,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
             # Reached when the client hangs up as well: the stage is told on
             # its next report and stops spending a pipeline on nobody.
             serving.drop(ask)
+            keys.release(hold)
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={
         "cache-control": "no-cache", "x-accel-buffering": "no",
