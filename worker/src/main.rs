@@ -4394,6 +4394,12 @@ const PROGRESS_KEEPALIVE: Duration = Duration::from_secs(30);
 /// under the orchestrator's own per-request cap so a carried-over batch is
 /// never refused for being too big.
 const PROGRESS_CARRY: usize = 256;
+/// The least time between two reports sent for a piece of an answer. A first
+/// stage on a fast card makes a pass in under 10 ms, and a report a pass
+/// passed the 6,000 a minute a machine may send; the rest of that minute was
+/// refused, and the tokens with it (I15). Twenty is 50 a second at most, half
+/// the ceiling, for 20 ms more before a client sees a piece.
+const SPOKEN_GAP: Duration = Duration::from_millis(20);
 
 /// The trainer a reporter speaks for: how to stop it, whether it has gone, and
 /// where a served one is told its client hung up.
@@ -4447,6 +4453,9 @@ fn spawn_reporter(
                             }
                             Err(_) => break,
                         }
+                    }
+                    if urgent {
+                        gather_until(&rx, &mut batch, sent_at + SPOKEN_GAP);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -4576,6 +4585,20 @@ fn arm_watchdog(pid: u32, job_id: String, gone: Arc<AtomicBool>) {
     });
 }
 
+/// Add to `batch` whatever arrives before `until`, up to a full batch.
+fn gather_until(rx: &mpsc::Receiver<serde_json::Value>, batch: &mut Vec<serde_json::Value>, until: Instant) {
+    while batch.len() < PROGRESS_BATCH {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        match rx.recv_timeout(left) {
+            Ok(v) => batch.push(v),
+            Err(_) => return,
+        }
+    }
+}
+
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
@@ -4587,11 +4610,26 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
         }
         Err(e) => {
             warn!("  progress: {e}");
-            if batch.len() > PROGRESS_CARRY {
-                batch.drain(..batch.len() - PROGRESS_CARRY);
-            }
+            trim_kept(batch, PROGRESS_CARRY);
             client::Reply::default()
         }
+    }
+}
+
+/// Keep `keep` of a batch that could not be sent: the oldest steps go first,
+/// and a piece of an answer only when nothing else is left to drop, since a
+/// lost one is a gap in the text somebody is reading, not a point on a chart.
+fn trim_kept(batch: &mut Vec<serde_json::Value>, keep: usize) {
+    let mut over = batch.len().saturating_sub(keep);
+    batch.retain(|v| {
+        if over > 0 && !spoken(v) {
+            over -= 1;
+            return false;
+        }
+        true
+    });
+    if batch.len() > keep {
+        batch.drain(..batch.len() - keep);
     }
 }
 
@@ -5374,6 +5412,46 @@ mod tests {
     #[test]
     fn a_full_batch_goes_at_once() {
         assert!(should_flush(PROGRESS_BATCH, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_fast_model_sends_its_tokens_at_most_once_a_gap() {
+        // A report a token, and a first stage on a fast card makes a pass in
+        // under 10 ms: past the 6,000 requests a minute a machine may send
+        // (I15). Two hundred tokens a millisecond apart now go in a few reports.
+        let (tx, rx) = mpsc::channel();
+        let feeding = thread::spawn(move || {
+            for i in 0..200 {
+                tx.send(serde_json::json!({"event": "token", "text": i})).unwrap();
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let (began, mut reports, mut tokens) = (Instant::now(), 0, 0);
+        let mut sent_at = Instant::now() - SPOKEN_GAP;
+        while let Ok(v) = rx.recv_timeout(Duration::from_secs(2)) {
+            let mut batch = vec![v];
+            gather_until(&rx, &mut batch, sent_at + SPOKEN_GAP);
+            sent_at = Instant::now();
+            reports += 1;
+            tokens += batch.len();
+        }
+        feeding.join().unwrap();
+        assert_eq!(tokens, 200);
+        let most = (began.elapsed().as_millis() / SPOKEN_GAP.as_millis()) as usize + 2;
+        assert!(reports <= most, "{reports} reports in {:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_sent_keeps_the_answer_and_drops_the_steps() {
+        let step = |i: u64| serde_json::json!({"event": "step", "step": i});
+        let token = |i: u64| serde_json::json!({"event": "token", "text": i});
+        let mut batch: Vec<_> = (0..6).map(|i| if i % 2 == 0 { step(i) } else { token(i) }).collect();
+        trim_kept(&mut batch, 4);
+        assert_eq!(batch, vec![token(1), token(3), step(4), token(5)]);
+        // Only pieces of answers left, past the limit: the oldest go.
+        let mut batch: Vec<_> = (0..6).map(token).collect();
+        trim_kept(&mut batch, 4);
+        assert_eq!(batch, (2..6).map(token).collect::<Vec<_>>());
     }
 
     #[test]
