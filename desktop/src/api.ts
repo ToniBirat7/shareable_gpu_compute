@@ -45,6 +45,8 @@ export interface LocalStatus {
   problem: string;
   /** What `dscp storage` prints, measured every few minutes; null before the first. */
   storage?: import("@dash/components/storage").StorageReport | null;
+  /** The runtime this agent builds before it joins, by step; absent or null otherwise. */
+  runtime_build?: { phase: string; step: number; steps: number; started_at: number } | null;
   /** Written recently by a live agent. A stale file is a dead agent's last word. */
   fresh: boolean;
   /** This app started the agent, so quitting it stops sharing. */

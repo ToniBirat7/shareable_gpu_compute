@@ -133,6 +133,13 @@ export function describe(s: LocalStatus | null | undefined): {
       says: "The worker has not written its status for over a minute. It may have crashed.",
     };
   }
+  if (s.runtime_build) {
+    const b = s.runtime_build;
+    return {
+      word: "Setting up", tone: "signal", live: true,
+      says: `Step ${b.step} of ${b.steps}: ${b.phase}.`,
+    };
+  }
   switch (s.state) {
     case "training":
       return {

@@ -79,6 +79,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
               {st.word}
             </div>
             <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
+            {live && status.runtime_build ? <Build build={status.runtime_build} /> : null}
             {live && status.aligned_from ? (
               <p className="mt-2 max-w-lg text-[12px] text-[var(--ink-3)]">
                 Updated itself from {status.aligned_from} to {status.version}, the version the pool runs.
@@ -139,6 +140,22 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
 
       {live && <StorageCard className="mt-4" delay={360} storage={status.storage} />}
     </Frame>
+  );
+}
+
+/** The runtime build's steps, done ones bright and the current one half lit. */
+function Build({ build }: { build: NonNullable<LocalStatus["runtime_build"]> }) {
+  const parts = [
+    { key: "done", size: build.step - 1, color: "var(--signal)" },
+    { key: "now", size: 1, color: "color-mix(in srgb, var(--signal) 40%, transparent)", title: build.phase },
+  ].filter((p) => p.size > 0);
+  return (
+    <div className="mt-4 max-w-lg">
+      <Span total={build.steps} parts={parts} />
+      <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+        {duration(Math.max(0, Date.now() / 1000 - build.started_at))} so far. Most of it is downloading PyTorch, a few GB.
+      </p>
+    </div>
   );
 }
 

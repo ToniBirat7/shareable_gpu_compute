@@ -68,6 +68,20 @@ pub struct Pairing {
     pub expires_at: u64,
 }
 
+/// The runtime an agent with none builds before it joins (N8): where it is, as
+/// one of a few steps, since the minutes go to downloads no step can measure.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RuntimeBuild {
+    pub phase: &'static str,
+    pub step: u8,
+    pub steps: u8,
+    pub started_at: u64,
+}
+
+/// The steps of a build, in order, as the app says them.
+pub const BUILD_PHASES: [&str; 4] =
+    ["fetching Python", "installing PyTorch", "installing transformers and its libraries", "checking that it trains"];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub schema: u32,
@@ -113,6 +127,8 @@ pub struct Status {
     /// What `dscp storage` prints, for the app's card: the same report, taken
     /// every few minutes. None until the first one.
     pub storage: Option<crate::storage::Report>,
+    /// The runtime being built before this agent joins; None otherwise.
+    pub runtime_build: Option<RuntimeBuild>,
 }
 
 impl Status {
@@ -150,6 +166,7 @@ impl Status {
             reach_checked: false,
             problem: String::new(),
             storage: None,
+            runtime_build: None,
         }
     }
 
@@ -206,6 +223,28 @@ pub fn raise(problem: Problem) {
         s.problems.retain(|p| p.code != problem.code);
         s.problems.push(problem);
     });
+}
+
+/// The runtime build has reached `phase`, one of `BUILD_PHASES`. It keeps the
+/// time the build started; nothing is written before `start`, so `provision`
+/// run by hand publishes nothing.
+pub fn building(phase: &'static str) {
+    let step = BUILD_PHASES.iter().position(|p| *p == phase).map_or(0, |i| i as u8 + 1);
+    update(|s| {
+        let started_at = s.runtime_build.as_ref().map_or_else(now, |b| b.started_at);
+        s.runtime_build = Some(RuntimeBuild { phase, step, steps: BUILD_PHASES.len() as u8, started_at });
+    });
+}
+
+/// The build is over, either way.
+pub fn built() {
+    update(|s| s.runtime_build = None);
+}
+
+/// Write the status again unchanged, so a reader that judges an agent by how
+/// recently it wrote does not take a long quiet step for a dead one.
+pub fn touch() {
+    update(|_| {});
 }
 
 /// It is no longer so. Writes nothing when it was not raised.
@@ -301,6 +340,29 @@ mod tests {
         s.stopped = true;
         s.settle();
         assert_eq!(s.state, "stopped");
+    }
+
+    #[test]
+    fn a_runtime_build_is_published_by_step_and_keeps_its_start() {
+        let dir = std::env::temp_dir().join(format!("dscp-status-build-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&dir, base());
+        let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap() };
+        assert!(read()["runtime_build"].is_null());
+        building(BUILD_PHASES[0]);
+        let first = read()["runtime_build"].clone();
+        assert_eq!((first["step"].as_u64(), first["steps"].as_u64()), (Some(1), Some(4)));
+        building(BUILD_PHASES[1]);
+        let second = read()["runtime_build"].clone();
+        assert_eq!(second["phase"], "installing PyTorch");
+        assert_eq!(second["step"], 2);
+        assert_eq!(second["started_at"], first["started_at"], "the build's start is kept across steps");
+        built();
+        assert!(read()["runtime_build"].is_null());
+        if let Ok(mut slot) = CURRENT.lock() {
+            *slot = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -1482,7 +1482,20 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
         let mut cmd = Command::new(py);
         cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
         dies_with_us(&mut cmd);
-        let status = cmd.status().map_err(|e| format!("pip failed to start: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("pip failed to start: {e}"))?;
+        // Polled rather than waited on: a PyTorch download is minutes, and a
+        // stop asked for meanwhile has to be one, not a SIGKILL at systemd's 90 s.
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| format!("pip: {e}"))? {
+                break status;
+            }
+            if is_shutting_down() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("interrupted by shutdown".into());
+            }
+            thread::sleep(Duration::from_millis(200));
+        };
         if status.success() {
             return Ok(());
         }
@@ -1512,6 +1525,7 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
 /// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
 /// cache is touched, so a failure here costs a directory and no more.
 fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>) -> Result<(), String> {
+    status::building(status::BUILD_PHASES[0]);
     let from = python_at(staged, pool)?;
     println!("  building a runtime on {from}");
 
@@ -1524,6 +1538,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     let tmp = home().join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
 
+    status::building(status::BUILD_PHASES[1]);
     println!("  torch {TORCH_VERSION} from {index}");
     let spec = format!("torch=={TORCH_VERSION}");
     pip_install(&py, &[&spec, "--index-url", index], &tmp).map_err(|e| format!("installing torch failed: {e}"))?;
@@ -1532,6 +1547,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     // torch stack. bitsandbytes and accelerate come with it: QLoRA (D2) is the
     // whole reason an 8B model fits on a laptop, and `nf4` is what a job is
     // submitted with unless someone changes it.
+    status::building(status::BUILD_PHASES[2]);
     println!("  transformers, safetensors{}", if want_gpu { ", bitsandbytes, accelerate" } else { "" });
     let tf = format!("transformers=={TRANSFORMERS_VERSION}");
     let st = format!("safetensors=={SAFETENSORS_VERSION}");
@@ -1553,6 +1569,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     // something that cannot train, so it is asked to prove it here - where
     // failing costs a staging directory rather than the runtime a machine was
     // using five minutes ago.
+    status::building(status::BUILD_PHASES[3]);
     println!("  self-check");
     if !runtime_ready(&py, want_gpu) {
         return Err(format!(
@@ -2073,9 +2090,34 @@ fn agent() -> Result<(), String> {
     // the tests, whose agents never train.
     if !python_path().exists() && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
         status::raise(problems::say("runtime-building", &[]));
-        let built = provision_from(Some(&base));
+        // pip writes nothing to the status for minutes, and the app takes an
+        // agent that has not written for 75 s for a dead one.
+        let done = AtomicBool::new(false);
+        let built = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    for _ in 0..20 {
+                        if done.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                    status::touch();
+                }
+            });
+            let built = provision_from(Some(&base));
+            done.store(true, Ordering::Relaxed);
+            built
+        });
+        status::built();
         status::clear("runtime-building");
         if let Err(e) = built {
+            // Asked to stop part-way is not a build that failed; the next start
+            // builds again from the cache.
+            if shutting_down() {
+                status::update(|s| s.stopped = true);
+                return Ok(());
+            }
             status::raise(problems::say("runtime-failed", &[("why", &e)]));
             return Err(e);
         }
@@ -4553,6 +4595,26 @@ mod tests {
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("shutdown"));
         assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_a_pip_install_ends_it_and_does_not_wait_for_pip() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("dscp-pip-midway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // Stands in for a pip fetching a PyTorch wheel: busy for longer than any stop may take.
+        let pip = root.join("python3");
+        std::fs::write(&pip, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&pip, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let started = Instant::now();
+        let res = pip_install_with(&pip, &[], &root, || started.elapsed() > Duration::from_millis(500));
+        assert!(res.unwrap_err().contains("shutdown"));
+        assert!(started.elapsed() < Duration::from_secs(3), "waited {:?} for pip", started.elapsed());
 
         let _ = std::fs::remove_dir_all(&root);
     }

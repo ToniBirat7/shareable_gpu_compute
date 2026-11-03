@@ -57,6 +57,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `pairing` | `{code, expires_at}` after a `pair.request` |
 | `problems`, `problem` | structured problems catalogue list and settled string representation |
 | `storage` | disk usage report for models, datasets, and cache |
+| `runtime_build` | `{phase, step, steps, started_at}` while an agent with no runtime builds one before it joins, null otherwise; the agent rewrites the file every 20 s meanwhile, so minutes of downloading do not read as a dead agent |
 | `pid`, `updated_at`, `stopped` | how the app tells a live agent from a dead one's last word: fresh means written in the last 75 s by a running process that has not said it stopped |
 
 A reader that sees a newer `schema` than it knows shows what it understands.
