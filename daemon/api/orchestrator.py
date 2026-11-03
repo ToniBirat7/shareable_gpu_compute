@@ -2040,10 +2040,15 @@ async def _stream_to_file(request: Request, dest: Path, limit: int) -> int:
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-\d+/\d+")
-# Which request owns each part. A connection that was cut can outlive the retry
-# that replaces it, and two handlers appending to one file is a damaged file.
+# Which request is writing each part. A connection that was cut can outlive the
+# retry that replaces it, and two handlers appending to one file is a damaged
+# file. Only while it writes: a probe or an upload that ended left its entry
+# behind for good (D14).
 _part_owner: dict[str, int] = {}
 _part_seq = itertools.count(1)
+# A part nobody has written to for this long is one its sender gave up on. A
+# cut sender asks again within minutes, and gives up after a few tries.
+PART_TTL_S = 3600.0
 
 
 def _upload_digest(request: Request) -> str | None:
@@ -2076,7 +2081,7 @@ def _held(request: Request, dest: Path) -> int | None:
             status_code=422, detail="a resumed upload names its file by x-dscp-sha256"
         )
     part = _part_of(dest, want)
-    _part_owner[str(part)] = next(_part_seq)
+    _part_owner.pop(str(part), None)
     return part.stat().st_size if part.exists() else 0
 
 
@@ -2115,10 +2120,27 @@ async def _stream_verified(request: Request, dest: Path, limit: int, want: str) 
     """
     part = _part_of(dest, want)
     mine = _part_owner[str(part)] = next(_part_seq)
-    # One part per destination: a part for other bytes is a file nobody will finish.
+    now = time.time()
     for other in dest.parent.iterdir():
-        if other != part and other.name.startswith(dest.name + ".") and other.suffix == ".part":
-            other.unlink(missing_ok=True)
+        if other == part or other.suffix != ".part":
+            continue
+        # One part per destination: a part for other bytes is a file nobody
+        # will finish. And names carry the step, so a part its sender gave up
+        # on was never replaced by the next step's upload: up to 4 GB each (D14).
+        with contextlib.suppress(FileNotFoundError):
+            if (other.name.startswith(dest.name + ".")
+                    or now - other.stat().st_mtime > PART_TTL_S):
+                other.unlink(missing_ok=True)
+    try:
+        return await _receive_part(request, dest, part, mine, limit, want)
+    finally:
+        if _part_owner.get(str(part)) == mine:
+            del _part_owner[str(part)]
+
+
+async def _receive_part(
+    request: Request, dest: Path, part: Path, mine: int, limit: int, want: str,
+) -> int:
     start = _resumed_from(request)
     held = part.stat().st_size if part.exists() else 0
     if start and start != held:
@@ -2156,7 +2178,6 @@ async def _stream_verified(request: Request, dest: Path, limit: int, want: str) 
             detail=f"the body's SHA-256 is not the one declared ({size} bytes); nothing was kept",
         )
     os.replace(part, dest)
-    _part_owner.pop(str(part), None)
     log.info("upload checked", file=dest.name, bytes=size, resumed_from=start)
     return size
 
@@ -2442,6 +2463,10 @@ async def upload_sync(
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
         raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    # Before a byte is read: a group let go in the evening uploads anyway, and
+    # the refusal used to leave the file where it landed (D14, as `464e9ad`).
+    if node_id not in job.progress.stages:
+        raise HTTPException(status_code=409, detail=f"{node_id} is not a stage of job {job_id}")
     # Streamed to disk, exactly as the adapter upload is, and it matters more
     # here: a sync shard is the same size and *three arrive at once*, and the
     # streamed outer step can only be used if there are files to stream. Leaving
@@ -2487,6 +2512,10 @@ async def upload_sync(
             _jobs, job, node_id, b"", outer_step, path=str(dest), size=size,
         )
     except AdapterError as exc:
+        if node_id not in job.progress.stages:
+            # Let go while it was sending: nothing will read the file.
+            with contextlib.suppress(OSError):
+                dest.unlink()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"job_id": job_id, "node_id": node_id, "bytes": size, **result}
 
