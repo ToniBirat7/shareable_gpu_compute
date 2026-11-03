@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any
 
@@ -16,6 +17,12 @@ _INFER_TIMEOUT = 300.0
 
 def _base(args: argparse.Namespace) -> str:
     return str(args.url).rstrip("/")
+
+
+def _owner() -> dict[str, str]:
+    """The operator token, which a node with one asks of whatever changes it."""
+    token = os.environ.get("DSCP_OPERATOR_TOKEN", "")
+    return {"authorization": f"Bearer {token}"} if token else {}
 
 
 def _die(msg: str) -> None:
@@ -116,7 +123,7 @@ def _models(args: argparse.Namespace) -> None:
 
 def _node_stop(args: argparse.Namespace) -> None:
     try:
-        resp = httpx.post(f"{_base(args)}/node/stop", timeout=_TIMEOUT).raise_for_status().json()
+        resp = httpx.post(f"{_base(args)}/node/stop", headers=_owner(), timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     print(f"status: {resp['status']}")
@@ -274,7 +281,7 @@ def _peer(args: argparse.Namespace) -> None:
 def _peer_evict(args: argparse.Namespace) -> None:
     try:
         data = (
-            httpx.delete(f"{_base(args)}/peers/{args.node_id}", timeout=_TIMEOUT)
+            httpx.delete(f"{_base(args)}/peers/{args.node_id}", headers=_owner(), timeout=_TIMEOUT)
             .raise_for_status()
             .json()
         )
@@ -818,7 +825,7 @@ def _network(args: argparse.Namespace) -> None:
 
 def _peers_refresh(args: argparse.Namespace) -> None:
     try:
-        data = httpx.post(f"{_base(args)}/peers/refresh", timeout=_TIMEOUT).raise_for_status().json()
+        data = httpx.post(f"{_base(args)}/peers/refresh", headers=_owner(), timeout=_TIMEOUT).raise_for_status().json()
     except Exception as exc:
         _die(str(exc))
     print(f"peers refreshed: {data['count']} remote peer(s) discovered")
@@ -847,7 +854,7 @@ def _config_set(args: argparse.Namespace) -> None:
         _die("no assignments given — usage: dscp config-set key=value ...")
     try:
         data = (
-            httpx.patch(f"{_base(args)}/config", json=payload, timeout=_TIMEOUT)
+            httpx.patch(f"{_base(args)}/config", json=payload, headers=_owner(), timeout=_TIMEOUT)
             .raise_for_status()
             .json()
         )
@@ -1309,7 +1316,7 @@ def _infer(args: argparse.Namespace) -> None:
     else:
         try:
             data = (
-                httpx.post(f"{_base(args)}/inference", json=payload, timeout=_INFER_TIMEOUT)
+                httpx.post(f"{_base(args)}/inference", json=payload, headers=_owner(), timeout=_INFER_TIMEOUT)
                 .raise_for_status()
                 .json()
             )

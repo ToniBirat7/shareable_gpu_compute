@@ -7178,8 +7178,11 @@ async def test_node_stop_allows_loopback(client):
     assert resp.json() == {"status": "stopping"}
 
 
-async def test_node_stop_allows_trusted_peer_header():
-    """A non-loopback caller in trusted_peers may stop the node via X-DSCP-Node-Id."""
+async def test_node_stop_from_another_machine_needs_the_operator_token():
+    """A name in X-DSCP-Node-Id is whatever the caller writes, and node ids are
+    public, so it stops nothing (D9); the operator token does, in a pool that
+    has one."""
+    from daemon.api import auth
     from daemon.config import Settings, get_settings
 
     restricted = Settings(trusted_peers=["admin-node"])  # type: ignore[arg-type]
@@ -7188,25 +7191,31 @@ async def test_node_stop_allows_trusted_peer_header():
     mock_dht.get_visible_maddrs.return_value = []
     mock_dht.shutdown = MagicMock()
 
-    with (
-        patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
-        patch("daemon.api.server.start_heartbeat"),
-    ):
-        from daemon.api.server import create_app
+    auth.configure("enrol-me", "operator-only")
+    try:
+        with (
+            patch("daemon.api.server.create_dht_node", AsyncMock(return_value=mock_dht)),
+            patch("daemon.api.server.start_heartbeat"),
+        ):
+            from daemon.api.server import create_app
 
-        app = create_app()
-        app.dependency_overrides[get_settings] = lambda: restricted
+            app = create_app()
+            app.dependency_overrides[get_settings] = lambda: restricted
 
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 5555)),
-            base_url="http://test",
-        ) as remote:
-            with patch("os.kill"):
-                ok = await remote.post("/node/stop", headers={"X-DSCP-Node-Id": "admin-node"})
-                bad = await remote.post("/node/stop", headers={"X-DSCP-Node-Id": "stranger"})
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 5555)),
+                base_url="http://test",
+            ) as remote:
+                with patch("os.kill"):
+                    named = await remote.post("/node/stop", headers={"X-DSCP-Node-Id": "admin-node"})
+                    ok = await remote.post(
+                        "/node/stop", headers={"authorization": "Bearer operator-only"},
+                    )
+    finally:
+        auth.configure("", "")
 
+    assert named.status_code == 401
     assert ok.status_code == 200
-    assert bad.status_code == 403
 
 
 def test_dht_info_exposes_peer_id_and_bootstrap_multiaddr():

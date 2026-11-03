@@ -431,7 +431,7 @@ def test_config_set_float_coercion():
     """dscp config-set inference_timeout_s=60.5 sends a float, not a string."""
     captured: list[dict] = []
 
-    def _fake_patch(url, json=None, timeout=None):
+    def _fake_patch(url, json=None, headers=None, timeout=None):
         captured.append(json or {})
         return _mock_response({"inference_timeout_s": 60.5})
 
@@ -445,7 +445,7 @@ def test_config_set_bool_coercion():
     """dscp config-set rate_limit_enabled=true sends a bool."""
     captured: list[dict] = []
 
-    def _fake_patch(url, json=None, timeout=None):
+    def _fake_patch(url, json=None, headers=None, timeout=None):
         captured.append(json or {})
         return _mock_response({"rate_limit_enabled": True})
 
@@ -1726,3 +1726,20 @@ def test_diagnostics_shows_spot_check_pass_rate():
     assert "0.75" in out
     assert "active_tasks_pct" in out
     assert "50.0" in out
+
+
+def test_what_changes_a_node_carries_the_operator_token_when_one_is_set(monkeypatch):
+    """A node with an operator token keeps `PATCH /config` to its owner (D9)."""
+    sent: list[dict] = []
+
+    def _fake_patch(url, json=None, headers=None, timeout=None):
+        sent.append(headers or {})
+        return _mock_response({"min_peers": 2})
+
+    monkeypatch.setenv("DSCP_OPERATOR_TOKEN", "operator-only")
+    with patch("httpx.patch", side_effect=_fake_patch):
+        _run("config-set", "min_peers=2")
+    monkeypatch.delenv("DSCP_OPERATOR_TOKEN")
+    with patch("httpx.patch", side_effect=_fake_patch):
+        _run("config-set", "min_peers=2")
+    assert sent == [{"authorization": "Bearer operator-only"}, {}]
