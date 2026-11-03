@@ -143,6 +143,39 @@ def test_an_adapter_trained_on_another_model_is_refused(tmp_path):
         attached.load("wrong", tmp_path / "wrong.safetensors", ALPHA)
 
 
+class _Packed(torch.nn.Module):
+    """A projection as bitsandbytes' `Linear4bit` holds it: the weight packed
+    two values a byte into one column, the shape it was built with kept as
+    `in_features` and `out_features`, and the arithmetic of the original."""
+
+    def __init__(self, linear):
+        super().__init__()
+        self.in_features, self.out_features = linear.in_features, linear.out_features
+        self.weight = torch.nn.Parameter(torch.zeros(
+            linear.in_features * linear.out_features // 2, 1, dtype=torch.uint8),
+            requires_grad=False)
+        self.register_buffer("_dense", linear.weight.detach().clone())
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self._dense)
+
+
+def test_an_adapter_attaches_over_a_quantised_base(tmp_path):
+    """nf4 is the default for a served model, and its packed weight is never the
+    projection's shape: the shape check refused every adapter over it as
+    "trained on another model" (I6)."""
+    model = _model()
+    merged = _adapter(model, 0, tmp_path / "one.safetensors")
+    served = copy.deepcopy(model)
+    for name, mod in list(served.named_modules()):
+        for leaf in ("q_proj", "v_proj"):
+            if isinstance(getattr(mod, leaf, None), torch.nn.Linear):
+                setattr(mod, leaf, _Packed(getattr(mod, leaf)))
+    stages = _stages(served, (3,), tmp_path, ["one"])
+    got = _prefill(served, stages, PROMPTS[0], 0, "one")
+    assert torch.allclose(got, _logits_alone(merged, PROMPTS[0]), atol=1e-4)
+
+
 def test_the_oldest_unused_adapter_makes_room(tmp_path, monkeypatch):
     import daemon.models.attach as attach
 
