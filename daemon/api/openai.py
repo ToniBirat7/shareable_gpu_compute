@@ -30,6 +30,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from daemon.api import auth
 from daemon.api.keys import ANYONE, OPERATOR, Person
@@ -215,9 +216,11 @@ async def _events(ask: Ask) -> AsyncIterator[dict[str, Any]]:
 async def chat_completions(body: ChatBody, request: Request) -> Any:
     from daemon.api.orchestrator import get_keys, get_queue, get_serving
 
-    if isinstance(who := _who(request), JSONResponse):
+    # Off the event loop, every lookup that takes the shared lock or reads the
+    # store (D6): one waiting there stops uvicorn answering anybody.
+    if isinstance(who := await run_in_threadpool(_who, request), JSONResponse):
         return who
-    left = get_keys().left_today(who)
+    left = await run_in_threadpool(get_keys().left_today, who)
     if left == 0:
         return _error(429, f"{who.name} has used today's {who.daily_tokens} tokens",
                       "insufficient_quota", "insufficient_quota")
@@ -233,7 +236,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       "invalid_request_error", "context_length_exceeded")
 
     serving = get_serving()
-    everything = served(get_queue().all())
+    everything = served(await run_in_threadpool(get_queue().all))
     jobs = [j for j in everything if j.model_name == body.model]
     adapter: dict[str, Any] | None = None
     if not jobs and ":" in body.model:
@@ -243,7 +246,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
 
         base, _, adapter_id = body.model.rpartition(":")
         jobs = [j for j in everything if j.model_name == base]
-        found = attachable(base, adapter_id) if jobs else []
+        found = await run_in_threadpool(attachable, base, adapter_id) if jobs else []
         if jobs and not found:
             return _error(
                 404, f"`{adapter_id}` is not a finished adapter over `{base}`. "

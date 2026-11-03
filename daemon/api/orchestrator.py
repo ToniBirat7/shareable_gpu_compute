@@ -49,6 +49,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from daemon import problems
@@ -1668,14 +1669,14 @@ async def next_request(
     nobody is talking to the model, and a silent job is a stalled one.
     """
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if node_id not in job.progress.stages:
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
-    _jobs.heard(job)
+    await run_in_threadpool(_jobs.heard, job)
     while True:
         if job.state in TERMINAL:
             return {"request": None, "state": job.state.value}
@@ -2141,7 +2142,7 @@ async def upload_adapter(
     # Bound to the `node_id` in the query: uploading over another stage's shard
     # is how a merged adapter comes out as somebody else's weights.
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     # Asked before the body is read as well as after: a group excused while its
@@ -2170,7 +2171,8 @@ async def upload_adapter(
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
     try:
-        _jobs.record_adapter(
+        await run_in_threadpool(
+            _jobs.record_adapter,
             job, node_id, rank=rank, alpha=alpha, targets=targets, step=step,
             kind=kind, path=str(dest), size=size,
         )
@@ -2179,7 +2181,7 @@ async def upload_adapter(
         # the pilot each such checkpoint stayed, 36 MB a time, and the job's
         # shard directory grew with every group excused mid-upload.
         if _store is not None:
-            _store.discard_unrecorded(str(dest))
+            await run_in_threadpool(_store.discard_unrecorded, str(dest))
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
         ) from exc
@@ -2190,7 +2192,7 @@ async def upload_adapter(
             dest.unlink()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    status = _jobs.adapter_status(job)
+    status = await run_in_threadpool(_jobs.adapter_status, job)
     return {
         "job_id": job_id, "node_id": node_id, "bytes": size,
         "complete": status["complete"], "missing": status["missing"],
@@ -2364,7 +2366,7 @@ async def upload_sync(
     # then trains from, so a node able to upload as another node steers the
     # whole job rather than only its own artefact.
     auth.verify_worker(request, node_id)
-    job = _jobs.get(job_id)
+    job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
@@ -2392,7 +2394,9 @@ async def upload_sync(
         raise HTTPException(status_code=422, detail="empty body")
     # The body arrives as the machine sends it, so reading it is its uplink.
     # Only what this request carried: a resumed upload's size is the file's.
-    _registry.record_upload(node_id, size - _resumed_from(request), time.monotonic() - began)
+    await run_in_threadpool(
+        _registry.record_upload, node_id, size - _resumed_from(request), time.monotonic() - began,
+    )
     try:
         # On a worker thread, because this is where the outer step happens.
         # `accept_sync` is module-level so the averaging runs outside the shared
@@ -2585,7 +2589,7 @@ async def peer_share(
     `upload_sync` averages on one.
     """
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = await run_in_threadpool(_sync_job, job_id, outer_step)
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
