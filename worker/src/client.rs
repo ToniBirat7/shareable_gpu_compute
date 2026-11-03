@@ -687,16 +687,24 @@ pub fn probe_host() -> HostFacts {
 /// perfectly against a bare IP, which is the worst possible way to find out.
 /// Verified by doing exactly that.
 fn resolve(host: &str) -> Option<IpAddr> {
+    resolve_all(host).into_iter().next()
+}
+
+/// Every address `host` names, through the same resolver: the only way any
+/// code here may turn a name into addresses (see `resolve`).
+pub fn resolve_all(host: &str) -> Vec<IpAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(ip);
+        return vec![ip];
     }
     // hickory is async and this supervisor is not, so the runtime exists for
     // the length of one lookup. Built inside it, because the resolver registers
     // with the reactor it is created under.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return Vec::new();
+    };
     rt.block_on(async {
-        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
-        resolver.lookup_ip(host).await.ok()?.iter().next()
+        let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return Vec::new() };
+        builder.build().lookup_ip(host).await.map(|got| got.iter().collect()).unwrap_or_default()
     })
 }
 

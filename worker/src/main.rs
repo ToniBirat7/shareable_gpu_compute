@@ -1935,15 +1935,17 @@ fn find_pool(joined: &pool::Joined) -> String {
 /// Whether anything listens at `base`'s host and port. Not whether it is a
 /// pool: the first request says that, as it always did.
 fn answers(base: &str) -> bool {
-    use std::net::{TcpStream, ToSocketAddrs};
+    use std::net::{SocketAddr, TcpStream};
     let Ok(url) = reqwest::Url::parse(base) else { return true };
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return true;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    (host, port)
-        .to_socket_addrs()
-        .is_ok_and(|mut addrs| addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok()))
+    // Through hickory, never std: the static release core-dumped here on the
+    // first pool named by hostname (`Cargo.toml`, the reqwest line).
+    client::resolve_all(host)
+        .into_iter()
+        .any(|ip| TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(3)).is_ok())
 }
 
 /// The pool an administrator named (`DSCP_ORCHESTRATOR`), waited for.
@@ -4567,8 +4569,28 @@ mod tests {
         let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = open.local_addr().unwrap().port();
         assert!(answers(&format!("http://127.0.0.1:{port}")));
+        assert!(answers(&format!("http://localhost:{port}")));
         drop(open);
         assert!(!answers(&format!("http://127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn no_name_is_resolved_through_glibc() {
+        // The release binary is static, and static glibc segfaults on the first
+        // getaddrinfo (`Cargo.toml`). A debug build links glibc dynamically, so
+        // no other test here can see it: the rule is checked in the source.
+        let banned = [["to_socket", "_addrs"].concat(), ["ToSocket", "Addrs"].concat(), ["lookup", "_host"].concat()];
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for word in &banned {
+                assert!(
+                    !text.contains(word.as_str()),
+                    "{} uses {word}; resolve with client::resolve_all",
+                    path.display()
+                );
+            }
+        }
     }
 
     #[test]
