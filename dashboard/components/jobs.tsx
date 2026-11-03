@@ -157,6 +157,10 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         throw new Error(body?.detail?.job?.reason ?? body?.detail ?? `rejected with ${r.status}`);
       }
       onSubmitted?.(body.job_id);
+      // At once, not at the next poll: the detail beside this form shows the
+      // job just picked, and until the list holds it there is nothing to show
+      // (U7).
+      void mutate(`${V1}/jobs`);
       setMsg({
         bad: false,
         text: task === "serve"
@@ -350,7 +354,10 @@ function OuterSync({ job }: { job: Job }) {
           boundary, so any one of them is the artefact.
         </p>
       )}
-      {waiting.length > 0 && (
+      {/* Only a job that is training waits at a barrier: one asleep or not
+          started has nobody there, and said "waiting for group 0 (lab0)"
+          about machines that had left the pool. */}
+      {waiting.length > 0 && (job.state === "running" || job.state === "draining") && (
         <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
           Waiting at the barrier for{" "}
           {waiting.map(([g, nodes]) => `group ${g} (${nodes.join(", ")})`).join("; ")}.
@@ -646,7 +653,11 @@ function AdapterCard({ job }: { job: Job }) {
 function CancelJob({ job }: { job: Job }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const stoppable = ["queued", "admitted", "planned", "running"].includes(job.state);
+  // Every state that is not over: `JobQueue.cancel` takes them all, and an
+  // abandoned job asleep for days is the one D23 says an operator must be
+  // able to end (U8).
+  const stoppable = ["queued", "admitted", "planned", "running", "hibernating", "draining"]
+    .includes(job.state);
   if (!stoppable) return null;
 
   async function cancel() {
@@ -943,11 +954,14 @@ export function JobQueue({
 }
 
 /** Shared selection: the queue picks, the detail shows. Defaults to the newest
- *  job so the page is never empty when there is something to look at. */
+ *  job so the page is never empty when there is something to look at. A job
+ *  picked that the list does not hold yet (just submitted) is shown as
+ *  nothing rather than as another job, which the form beside it contradicted
+ *  (U7). */
 export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
   const [picked, setPicked] = useState<string | null>(null);
   const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
-  const job = jobs.find((j) => j.job_id === picked) ?? jobs[0];
-  return [job, job?.job_id ?? null, setPicked];
+  const job = picked === null ? jobs[0] : jobs.find((j) => j.job_id === picked);
+  return [job, picked ?? job?.job_id ?? null, setPicked];
 }
