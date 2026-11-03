@@ -86,6 +86,9 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   On the branch since, not merged yet: D10 (a value that is not ASCII is a 401, not a 500, on every route, the invitation and a stage's proof) and D12 (`GET /jobs` lists a sketch of each curve and no answers, 1.23 MB to 0.01 MB for two jobs; the page asks for the list at most every 10 s of progress, and for the picked job's own record at once).
   D12b is what is left of it: a job's own record still carries every answer, so a page watching a generation job fetches all of them at each event.
   D13 (a progress report writes what it changed: a keepalive 15.8 ms to 0 under the lock, a step 14.3 ms to 1.5 ms), D14 (refused and abandoned uploads leave nothing behind) and D15 (the maps keyed by what callers choose are bounded).
+  D16 (a failed write is rolled back; a damaged database is said once with the copy to restore, where the coordinator used to restart on a traceback), D17 and D18 (two races, each reproduced), and T11 (a wake to fewer groups no longer leaves a hole in the corpus; the lease timeout is now of the group's silence, since on the right clock the old rule would have taken back every interval longer than fifteen minutes).
+  `test_event_loop.py` no longer measures seconds: on a machine at load 18 it failed with nothing waiting on the lock.
+  Validating `3f8542e` on its release binary from 03:35.
   `tests/unit/test_serve.py` is the first test of the serve loop without a GPU: two stages of a tiny model on the CPU over a socket pair, the test playing both supervisors.
   The first netns_pilot from a worktree failed in two seconds because the harness looked for binaries under the worktree's parent (`reference/GOTCHAS.md`).
 
