@@ -2,6 +2,7 @@ import { Component, useCallback, useEffect, useRef, useState, type ReactNode } f
 import { listen } from "@tauri-apps/api/event";
 
 import { inApp, type LocalStatus } from "./api";
+import { oneAtATime } from "./poll";
 
 /** What the pool said changed (`src-tauri/src/live.rs`). */
 export interface PoolEvent {
@@ -54,7 +55,9 @@ export function usePoll<T>(
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
-    const run = async () => {
+    // One fetch at a time: an event or a wake during one asks for one more
+    // after it, rather than starting a second loop beside the first (U13).
+    const run = oneAtATime(async () => {
       if (document.visibilityState !== "hidden") {
         try {
           const v = await fnRef.current();
@@ -70,11 +73,13 @@ export function usePoll<T>(
           if (alive) setError(e instanceof Error ? e.message : String(e));
         }
       }
+    }, () => {
       if (alive) {
         const every = streamOpen && staleRef.current ? Math.max(ms, SLOW_MS) : ms;
+        window.clearTimeout(timer);
         timer = window.setTimeout(run, every);
       }
-    };
+    });
     let answered = 0;
     let later: number | undefined;
     const heard = (e: PoolEvent | null) => {
