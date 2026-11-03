@@ -112,7 +112,7 @@ export function Rail() {
         <div>
           <div className="mb-1.5 flex items-baseline justify-between">
             <span className="overline text-[8.5px]">Pooled VRAM</span>
-            <span className="num text-[11px] text-[var(--ink-2)]">{pooled.toFixed(1)} GB</span>
+            <span className="num text-[11px] text-[var(--ink-2)]">{fleet ? `${pooled.toFixed(1)} GB` : "-"}</span>
           </div>
           {/* The argument for the whole project, in one line: no single card
               here can hold the model, and the sum of them can. */}
@@ -142,7 +142,7 @@ export function Rail() {
           />
           <span className="overline text-[8.5px]">
             {!online
-              ? "orchestrator offline"
+              ? "coordinator offline"
               : disp?.running
                 ? `watching · ${disp.ticks} ticks`
                 : "not watching"}

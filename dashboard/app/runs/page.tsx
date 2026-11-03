@@ -1,7 +1,7 @@
 "use client";
 
 import useSWR from "swr";
-import { Page, Card, Empty } from "@/components/ui";
+import { Page, Card, Empty, Stale } from "@/components/ui";
 import { RunBoard, ASSUMED_HOURS_PER_DAY } from "@/components/runs";
 import {
   V1, fetcher, poolable, type Attendance, type Fleet, type Job,
@@ -49,23 +49,27 @@ export default function Runs() {
         <Card bodyClass="p-4" rack delay={0}>
           <div className="overline">Training now</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--signal)]">
-            {live}
+            {/* Unknown until the board is read: a 0 there said nothing was
+                training while nothing had been asked yet (U12). */}
+            {jobs ? live : "-"}
           </div>
         </Card>
         <Card bodyClass="p-4" rack delay={40}>
           <div className="overline">Resting</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink-2)]">
-            {resting}
+            {jobs ? resting : "-"}
           </div>
-          <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
-            waiting for somebody to attach
-          </div>
+          {jobs && (
+            <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
+              waiting for somebody to attach
+            </div>
+          )}
         </Card>
         <Card bodyClass="p-4" rack delay={80}>
           <div className="overline">Pooled memory</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink)]">
-            {pooled.toFixed(1)}
-            <span className="ml-1 text-[12px] font-medium text-[var(--ink-muted)]">GB</span>
+            {fleet ? pooled.toFixed(1) : "-"}
+            {fleet && <span className="ml-1 text-[12px] font-medium text-[var(--ink-muted)]">GB</span>}
           </div>
           <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
             {fleet ? `across ${fleet.dispatchable} machine(s)` : "-"}
@@ -73,10 +77,10 @@ export default function Runs() {
         </Card>
       </div>
 
-      {error ? (
+      {error && !jobs ? (
         <Card>
           <Empty
-            title="The orchestrator is not answering"
+            title="The coordinator is not answering"
             body="The board reads from one machine in the department. If it is off, or you are not on the campus network, there is nothing to show."
           />
         </Card>
@@ -92,7 +96,10 @@ export default function Runs() {
           />
         </Card>
       ) : (
-        <RunBoard jobs={jobs} fleet={fleet} hoursPerDay={perDay} />
+        <>
+          <Stale error={error} />
+          <RunBoard jobs={jobs} fleet={fleet} hoursPerDay={perDay} />
+        </>
       )}
 
       <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">

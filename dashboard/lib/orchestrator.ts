@@ -65,6 +65,11 @@ export function authHeaders(): Record<string, string> {
 export const OWNER_ONLY =
   "Only the pool's owner can do this. On the coordinating machine run `dscp coordinator link` and open the link it prints in this browser.";
 
+/** Whether a fetcher's error says the thing is not there (404), rather than
+ *  that the coordinator did not answer. Only the first is a verdict: a relay
+ *  blip read as "no run with that id" and offered to forget a pairing (U9). */
+export const isGone = (e: unknown): boolean => e instanceof Error && e.message === "404";
+
 export const fetcher = (url: string) =>
   fetch(url, { headers: authHeaders() }).then((r) => {
     if (!r.ok) throw new Error(String(r.status));

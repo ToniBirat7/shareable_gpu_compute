@@ -16,9 +16,9 @@ import useSWR from "swr";
 import { Timeline, deviceState } from "@/components/devices";
 import { ProblemList } from "@/components/problems";
 import { StorageCard } from "@/components/storage";
-import { Card, Chip, Empty, Page, Row } from "@/components/ui";
+import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
-import { duration, fetcher, shortGpu, V1 } from "@/lib/orchestrator";
+import { duration, fetcher, isGone, shortGpu, V1 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 function DeviceDetail() {
@@ -34,7 +34,7 @@ function DeviceDetail() {
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(30_000) });
   const now = Date.now() / 1000;
 
-  if (error) {
+  if (error && isGone(error)) {
     return (
       <Page eyebrow="Machine" title="Not on record">
         <Card>
@@ -42,6 +42,18 @@ function DeviceDetail() {
             title="No device with that id"
             body="It may belong to a coordinator whose database has been rebuilt."
             action={<Link className="btn" href="/me">Back to your machine</Link>}
+          />
+        </Card>
+      </Page>
+    );
+  }
+  if (error && !device) {
+    return (
+      <Page eyebrow="Machine" title="Not answering">
+        <Card>
+          <Empty
+            title="The coordinator is not answering"
+            body="It may be off, or you may be off the campus network. This page asks again by itself."
           />
         </Card>
       </Page>
@@ -63,6 +75,7 @@ function DeviceDetail() {
       lede={st.says}
       actions={<Chip tone={st.tone}>{st.label}</Chip>}
     >
+      <Stale error={error} />
       <ProblemList problems={worker?.problems} className="mb-5" />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
         <Card title="Hardware" delay={40}>

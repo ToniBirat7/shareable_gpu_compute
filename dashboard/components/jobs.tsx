@@ -942,7 +942,7 @@ export function JobQueue({
 
   return (
     <Card title="Queue" right={data ? <Chip>{data.count}</Chip> : null} bodyClass="space-y-2 p-3">
-      {error && <p className="text-[12px] text-[var(--ink-muted)]">Cannot reach the orchestrator</p>}
+      {error && <p className="text-[12px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
       {data?.jobs.length === 0 && (
         <Empty title="Nothing submitted" body="A job is planned from a few kilobytes of config.json." />
       )}

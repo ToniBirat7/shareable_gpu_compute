@@ -276,7 +276,9 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
             <div className="mt-0.5 pl-2 text-[10.5px] leading-tight text-[var(--ink-muted)]">
               {here
                 ? stage
-                  ? `step ${stage.step}`
+                  // -1 until the stage reports a step: a machine still loading
+                  // its layers, not one at a step before the first.
+                  ? stage.step >= 0 ? `step ${stage.step}` : "loading"
                   : "attached"
                 : w && w.health === "yielded"
                   // Present, and standing aside: the machine is being used by

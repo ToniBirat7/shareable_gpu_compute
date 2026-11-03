@@ -165,6 +165,18 @@ export function Empty({
   );
 }
 
+/** Over data a page kept when a refresh failed: the last answer, said to be
+ *  the last one, rather than replaced by a verdict (U9). */
+export function Stale({ error }: { error: unknown }) {
+  if (!error) return null;
+  return (
+    <p role="status" className="mb-4 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+      The coordinator did not answer the last refresh. This is what it said before, and the
+      page asks again by itself.
+    </p>
+  );
+}
+
 /** A label and a figure on one ruled line. The table for things that are not
  *  a table. */
 export function Row({

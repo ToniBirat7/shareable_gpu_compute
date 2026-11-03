@@ -13,7 +13,9 @@ import { every } from "@/lib/live";
 
 export default function Desk() {
   const nodeColor = useNodeColor();
-  const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
+  const { data: fleet, error: unreachable } = useSWR<Fleet>(`${V1}/workers`, fetcher, {
+    refreshInterval: every(3000),
+  });
   const { data: jobs } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
     refreshInterval: every(2000),
   });
@@ -48,15 +50,19 @@ export default function Desk() {
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
           label="Pooled free VRAM"
-          value={pooled.toFixed(1)}
-          unit="GB"
+          value={fleet ? pooled.toFixed(1) : "-"}
+          unit={fleet ? "GB" : undefined}
           tone="signal"
+          // "No cards reporting" was said before the pool had been asked, and
+          // of a pool that could not be reached (U12).
           sub={
-            biggest > 0
-              ? `largest single card, ${biggest.toFixed(1)} GB`
-              : workers.length > 0
-                ? "no card is taking work"
-                : "no cards reporting"
+            !fleet
+              ? unreachable ? "the coordinator is not answering" : "reading the pool"
+              : biggest > 0
+                ? `largest single card, ${biggest.toFixed(1)} GB`
+                : workers.length > 0
+                  ? "no card is taking work"
+                  : "no cards reporting"
           }
           delay={0}
         />
@@ -70,16 +76,16 @@ export default function Desk() {
         />
         <Stat
           label="Jobs running"
-          value={running}
+          value={jobs ? running : "-"}
           unit={jobs ? `of ${jobs.count}` : undefined}
           tone={running > 0 ? "signal" : "muted"}
-          sub={disp?.running ? `watched every ${disp.interval_s}s` : "nothing is watching"}
+          sub={!disp ? "" : disp.running ? `watched every ${disp.interval_s}s` : "nothing is watching"}
           delay={120}
         />
         <Stat
           label="Ledger"
           value={credits ? credits.nodes : "-"}
-          unit="nodes"
+          unit={credits ? "nodes" : undefined}
           tone={credits && credits.net !== 0 ? "crit" : "ink"}
           // Every job debits its submitter exactly what it credited the pool, so
           // a non-zero net means an entry lost its counterpart.
@@ -107,7 +113,7 @@ export default function Desk() {
               </>
             ) : (
               <Empty
-                title="Nothing training right now"
+                title={jobs ? "Nothing training right now" : unreachable ? "The coordinator is not answering" : "Reading the pool"}
                 body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job."
               />
             )}
@@ -121,7 +127,9 @@ export default function Desk() {
 
           <Card title="The pool, by machine" note="free VRAM, cold; held, warm">
             {workers.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-muted)]">No workers.</p>
+              <p className="text-[12px] text-[var(--ink-muted)]">
+                {fleet ? "No workers." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
+              </p>
             ) : (
               <>
                 <Span
