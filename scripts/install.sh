@@ -295,7 +295,9 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) say ""
      say "    $BIN_DIR is not on your PATH. Add it:"
-     say "      echo 'export PATH=\"\$PATH:$BIN_DIR\"' >> ~/.profile" ;;
+     say "      echo 'export PATH=\"\$PATH:$BIN_DIR\"' >> ~/.profile"
+     say "    and in this shell, before the commands below:"
+     say "      export PATH=\"\$PATH:$BIN_DIR\"" ;;
 esac
 
 cat <<'NEXT'

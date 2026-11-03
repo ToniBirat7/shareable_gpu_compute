@@ -56,10 +56,10 @@ clear failure. Piping an unauthenticated response into a shell is worth doing
 carefully.
 
 ```
-dscp-worker doctor      what this machine has, and whether it can run
-dscp-worker doctor --fix   the same, after mending what needs nobody's judgement
-dscp-worker provision   the Python runtime and PyTorch, several GB
-DSCP_ORCHESTRATOR=http://orchestrator:8000 DSCP_TIER=2 dscp-worker agent
+dscp doctor      what this machine has, and whether it can run
+dscp doctor --fix   the same, after mending what needs nobody's judgement
+dscp provision   the Python runtime and PyTorch, several GB
+DSCP_ORCHESTRATOR=http://orchestrator:8000 DSCP_TIER=2 dscp agent
 ```
 
 For a lab with no internet, or an imaged fleet, point the same script at a
@@ -130,7 +130,7 @@ killing one: stopping somebody's job is their decision, not a script's.
 ## Provisioning the runtime (#28)
 
 ```
-dscp-worker provision
+dscp provision
 ```
 
 One command, and it either finishes or changes nothing.
@@ -206,7 +206,7 @@ python -m daemon.models.mirror warm Qwen/Qwen3-4B
 python -m daemon.models.mirror status
 ```
 
-Workers need nothing configured: `dscp-worker agent` points its fetcher at
+Workers need nothing configured: `dscp agent` points its fetcher at
 `$DSCP_ORCHESTRATOR/mirror` on its own, and passes its enrolment token with it.
 Set `DSCP_MODEL_MIRROR` on a worker only to override that.
 
@@ -382,7 +382,7 @@ First launch opens the window; set the coordinator in Settings and the agent sta
 Start-at-login is a switch in Settings and starts to the tray only.
 On a lab machine where the worker already runs as a service, turn off *Run the worker from this app*: the app then only watches it.
 
-The agent can be driven without the app, on any machine: `dscp-worker pause`, `dscp-worker resume`, `dscp-worker status` (all under the same `DSCP_HOME` as the agent).
+The agent can be driven without the app, on any machine: `dscp pause`, `dscp resume`, `dscp status` (all under the same `DSCP_HOME` as the agent).
 `design/DESKTOP_APP.md` has the files they share, the per-platform installers and what has been verified.
 
 ## The two-machine run
@@ -436,7 +436,7 @@ Plug an Ethernet cable into both machines. That is the setup: no addresses,
 no switch, no DHCP. Everything else is the two-machine run above, and the pool
 uses the cable for what is heavy and Wi-Fi for everything else.
 
-1. **Check each machine sees its cable.** `dscp-worker net` lists the
+1. **Check each machine sees its cable.** `dscp net` lists the
    interfaces, what each is classified as, and under *cables a link-local peer
    can be reached through* the port the cable is in. If it says `none`, the
    link is down (the other end is unplugged or asleep) or the OS gave the port
@@ -549,8 +549,8 @@ whenever D3's Apple Silicon work happens.
 ### Upgrading a worker
 
 ```
-dscp-worker upgrade             # the latest release
-dscp-worker upgrade v0.2.0      # a specific one
+dscp upgrade             # the latest release
+dscp upgrade v0.2.0      # a specific one
 ```
 
 Fetches, verifies the signature against the key compiled into the running
@@ -736,7 +736,7 @@ Nothing is deleted on a timer. Eviction happens when a fetch needs room, and if 
 cache would not fit, **nothing is deleted at all** - deleting every model a machine has and then
 failing is strictly worse than failing first.
 
-### `dscp-worker doctor`
+### `dscp doctor`
 
 Now reports free disk against the 10% floor, the cache cap, and every cached model checked against
 its stored manifest. A model with no manifest reads **"present, unverified"** rather than
@@ -746,7 +746,7 @@ its stored manifest. A model with no manifest reads **"present, unverified"** ra
 A damaged model blocks READY, because the alternative is discovering it minutes into a run after
 every peer has already loaded.
 
-It also prints the worker's `version` (so does `dscp-worker version`) and a `ports` line: this card's block of 22 ports (47599 to 47620, 30 higher per card above the first) free, or which of them something holds.
+It also prints the worker's `version` (so does `dscp version`) and a `ports` line: this card's block of 22 ports (47599 to 47620, 30 higher per card above the first) free, or which of them something holds.
 That is information and not a failure, since an agent already on the card holds them; it is what tells a person that a second agent would fight the first.
 
 `doctor --fix` runs the same checks, then applies the three remedies that need nobody's judgement and checks again.

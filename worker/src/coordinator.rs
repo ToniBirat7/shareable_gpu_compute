@@ -280,7 +280,7 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
         .bearer_auth(&s.operator)
         .json(&serde_json::json!({ "tier": tier, "ttl_s": hours * 3600.0 }))
         .send()
-        .map_err(|_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator"))?;
+        .map_err(|_| down(&base))?;
     if !resp.status().is_success() {
         let status = resp.status();
         return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
@@ -338,6 +338,36 @@ fn recorded_host(home: &Path) -> Option<String> {
 fn local_base(home: &Path) -> String {
     let host = recorded_host(home).unwrap_or_else(|| "127.0.0.1".into());
     format!("http://{}:{}", bracketed(&host), recorded_port(home))
+}
+
+/// What a command that has to reach the coordinator here says when none answers.
+/// One just installed as a service may still be building its runtime, and a
+/// second one started by hand beside it is the wrong remedy.
+fn down(base: &str) -> String {
+    format!(
+        "no coordinator answers on this machine ({base}). \
+         One started by `dscp service install --coordinator` may still be starting: \
+         journalctl --user -u dscp-coordinator.service. Otherwise start it: dscp coordinator"
+    )
+}
+
+/// Whether the coordinator here answers before `limit` passes: what
+/// `service install --coordinator` waits for, so the command it prints next
+/// finds one. The port is read again each time: a first start records it.
+pub(crate) fn answers_within(home: &Path, limit: std::time::Duration) -> bool {
+    let Ok(client) = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build() else {
+        return false;
+    };
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if client.get(format!("{}/health", local_base(home))).send().is_ok_and(|r| r.status().is_success()) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 }
 
 /// `coordinator backup` and `coordinator snapshot`: what the timers run.
@@ -514,10 +544,7 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
         Some("revoke") => http.delete(format!("{url}/{}", args.get(1).ok_or(USAGE)?)),
         _ => return Err(USAGE.into()),
     };
-    let resp = req
-        .bearer_auth(&s.operator)
-        .send()
-        .map_err(|_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator"))?;
+    let resp = req.bearer_auth(&s.operator).send().map_err(|_| down(&base))?;
     if !resp.status().is_success() {
         let status = resp.status();
         return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
@@ -569,7 +596,7 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
     let s = secrets(home)?;
     let base = format!("{}/api/v1/devices", local_base(home));
     let http = reqwest::blocking::Client::new();
-    let down = |_| format!("no coordinator is running on this machine ({base}). Start it: dscp coordinator");
+    let down = |_| down(&base);
     let listed: serde_json::Value =
         http.get(&base).send().map_err(down)?.json().map_err(|e| format!("bad answer: {e}"))?;
     let devices = listed["devices"].as_array().cloned().unwrap_or_default();
@@ -695,7 +722,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     println!("=== coordinator ===");
     println!("  home     : {}", home.display());
-    println!("  secrets  : {} (see `coordinator secrets`)", dir(&home).join("secrets.json").display());
+    println!("  secrets  : {} (see `dscp coordinator secrets`)", dir(&home).join("secrets.json").display());
     // For `coordinator link`, `invite` and `key`, which have to reach this one.
     let host = host_of(args);
     let _ = std::fs::write(dir(&home).join("port"), &port);
@@ -704,7 +731,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => std::fs::remove_file(dir(&home).join("host")),
     };
     if src.join("web/index.html").is_file() {
-        println!("  web page : {}/ on this machine; `coordinator link` signs its owner in", local_base(&home));
+        println!("  web page : {}/ on this machine; `dscp coordinator link` signs its owner in", local_base(&home));
     } else {
         println!("  web page : not in this build (it was built without the dashboard's export)");
     }
@@ -912,6 +939,29 @@ mod tests {
             .collect();
         assert_eq!(env["PYTHONPATH"], src.to_string_lossy());
         assert_eq!(env["DSCP_WEB_DIR"], src.join("web").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn install_waits_for_a_coordinator_that_answers_late() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let home = scratch("answers");
+        std::fs::create_dir_all(dir(&home)).unwrap();
+        // A port nothing holds yet, recorded the way a started coordinator records it.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(dir(&home).join("port"), port.to_string()).unwrap();
+        assert!(!answers_within(&home, Duration::from_millis(600)), "nothing listens yet");
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
+            let _ = conn.read(&mut [0; 1024]);
+            conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+        });
+        assert!(answers_within(&home, Duration::from_secs(10)), "a coordinator that answers late is waited for");
+        late.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -277,7 +277,7 @@ fn show_identity() -> Result<(), String> {
     let facts = client::probe_host();
     let hw = identity::probe_hardware(facts.gpu_uuid.clone());
 
-    println!("=== dscp-worker identity ===");
+    println!("=== dscp identity ===");
     println!("  home             : {}", h.display());
     let key = identity::key_path(&h);
     if key.exists() {
@@ -437,7 +437,7 @@ fn anchor_candidate(has_battery: Option<bool>, wired: bool, uptime: Option<u64>)
 }
 
 fn doctor() -> Diagnosis {
-    println!("=== dscp-worker doctor ===");
+    println!("=== dscp doctor ===");
     let h = home();
     println!("  DSCP_HOME        : {}", h.display());
     // Which release key this binary trusts. Two workers that disagree here
@@ -555,7 +555,7 @@ fn doctor() -> Diagnosis {
                     println!(
                         "  python headers   : MISSING -> triton cannot build its CUDA helper.\n\
                          \x20                     -> the runtime was built on a system interpreter;\n\
-                         \x20                        re-run `provision`, or install python3-dev."
+                         \x20                        re-run `dscp provision`, or install python3-dev."
                     );
                     ok = false;
                     runtime = true;
@@ -576,7 +576,7 @@ fn doctor() -> Diagnosis {
                     None => {
                         println!(
                             "  quantisation     : NO -> nf4 and int8 jobs cannot run here.\n\
-                             \x20                     -> `provision` installs bitsandbytes."
+                             \x20                     -> `dscp provision` installs bitsandbytes."
                         );
                         ok = false;
                         runtime = true;
@@ -588,19 +588,19 @@ fn doctor() -> Diagnosis {
                 } else {
                     println!(
                         "  torch cuda       : NO -> this build trains on the CPU.\n\
-                         \x20                     -> reinstall with `provision` if a GPU is present."
+                         \x20                     -> reinstall with `dscp provision` if a GPU is present."
                     );
                     ok = false;
                     runtime = true;
                 }
             }
             None => {
-                println!("  torch            : NOT INSTALLED (run `provision`)");
+                println!("  torch            : NOT INSTALLED (run `dscp provision`)");
                 runtime = true;
             }
         }
     } else {
-        println!("  python runtime   : NOT PROVISIONED (run `provision`)");
+        println!("  python runtime   : NOT PROVISIONED (run `dscp provision`)");
         runtime = true;
     }
     // What a job runs. Carried in this binary unless DSCP_REPO points elsewhere,
@@ -661,7 +661,7 @@ fn doctor() -> Diagnosis {
             // refused with 4.7 GB free.
             if !python_path().exists() && free < PROVISION_MIN_GB {
                 println!(
-                    "  disk free        : TOO LITTLE TO PROVISION -> `provision` needs about \
+                    "  disk free        : TOO LITTLE TO PROVISION -> `dscp provision` needs about \
                      {PROVISION_MIN_GB:.0} GB free\n\
                      \x20                     -> free space, or set DSCP_HOME to a larger disk."
                 );
@@ -818,7 +818,7 @@ fn report_guards(tier: u8) {
 fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
-        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+        return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
     }
     let repo = std::env::var("DSCP_MODEL_REPO").unwrap_or_else(|_| model_name.to_string());
     if !repo.contains('/') {
@@ -1091,7 +1091,7 @@ fn verify_models(models: &std::path::Path) -> Result<Vec<(String, bool, Vec<Stri
     }
     let py = python_path();
     if !py.exists() {
-        return Err("no runtime; run `provision` first".into());
+        return Err("no runtime; run `dscp provision` first".into());
     }
     let mut out = Vec::new();
     let entries = std::fs::read_dir(models).map_err(|e| e.to_string())?;
@@ -2584,7 +2584,7 @@ fn show_network() -> Result<(), String> {
 fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
-        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+        return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
     }
     let script =
         std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("worker/trainer.py"));
@@ -2709,7 +2709,7 @@ fn launch_eval(
 ) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
-        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+        return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
     }
     let script =
         std::env::var("DSCP_TRAINER").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("worker/trainer.py"));
@@ -2863,7 +2863,7 @@ fn launch_trainer(
 ) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
-        return Err(format!("no runtime at {}; run `provision` first", py.display()));
+        return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
     }
     // Where the trainer lives differs by machine: a peer gets a synced subset
     // under DSCP_HOME, a development box runs it from the repo. Both are

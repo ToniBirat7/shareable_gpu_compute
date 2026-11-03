@@ -154,9 +154,20 @@ fn systemctl_output(args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("cannot run systemctl: {e}. This machine may not use systemd."))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(format!("`systemctl --user {}` failed: {}{}", args.join(" "), err.trim(), no_manager(&err)))
+}
+
+/// What to do instead when the failure is that no user manager runs here: a
+/// container, or a shell over SSH without a login session.
+fn no_manager(stderr: &str) -> &'static str {
+    if stderr.contains("Failed to connect to") || stderr.contains("not been booted with systemd") {
+        "\nThis session has no systemd user manager, so nothing can be installed as a service. \
+         Run it in the foreground instead: dscp coordinator, or dscp agent"
     } else {
-        Err(format!("`systemctl --user {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        ""
     }
 }
 
@@ -319,8 +330,14 @@ fn install(start: bool) -> Result<(), String> {
     // Without this a user's units stop when the last session ends, and a
     // coordinator that goes home with whoever logged in is not one.
     linger();
-    println!("  the web page's owner link: `coordinator link`");
-    println!("  to let a machine join: `coordinator invite`");
+    println!("  waiting for it to answer (a first start builds its runtime: a minute or two)");
+    if !super::coordinator::answers_within(&home, std::time::Duration::from_secs(300)) {
+        println!("  it has not answered in 5 minutes; what it is doing: journalctl --user -u {COORDINATOR}");
+        return Ok(());
+    }
+    println!("  it answers");
+    println!("  the web page's owner link: `dscp coordinator link`");
+    println!("  to let a machine join: `dscp coordinator invite`");
     Ok(())
 }
 
@@ -588,6 +605,19 @@ mod tests {
         std::fs::remove_file(dir.join(COORDINATOR)).unwrap();
         assert!(repair_in(&dir, &here, home).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_with_no_user_manager_says_what_to_run_instead() {
+        // As systemd 255 and 256 word it, and as a container's does.
+        for stderr in [
+            "Failed to connect to bus: No medium found",
+            "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined",
+            "System has not been booted with systemd as init system (PID 1). Can't operate.",
+        ] {
+            assert!(no_manager(stderr).contains("dscp coordinator, or dscp agent"), "{stderr}");
+        }
+        assert_eq!(no_manager("Unit dscp-worker.service not found."), "");
     }
 
     #[test]

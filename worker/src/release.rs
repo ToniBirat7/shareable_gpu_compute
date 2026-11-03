@@ -340,7 +340,7 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
     println!("==> {version}");
     replace_from(&client, &base, &exe)?;
     println!("    installed {version} at {}", exe.display());
-    println!("\nRestart any running `dscp-worker agent` to pick it up.");
+    println!("\nRestart any running `dscp agent` to pick it up.");
     Ok(())
 }
 

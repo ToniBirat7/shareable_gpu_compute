@@ -144,20 +144,20 @@ On the machine that will hold the pool:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
-dscp-worker service install --coordinator   # keeps the pool running, with a nightly backup
-dscp-worker coordinator link                # prints a link that signs your browser in as the pool's owner
-dscp-worker coordinator invite              # prints a link for each machine that will join
+dscp service install --coordinator   # keeps the pool running, with a nightly backup
+dscp coordinator link                # prints a link that signs your browser in as the pool's owner
+dscp coordinator invite              # prints a link for each machine that will join
 ```
 
 On every machine that lends its card, after the same install:
 
 ```bash
-dscp-worker join <the link>                 # no secret is typed or stored
-dscp-worker service install                 # or `dscp-worker agent` to try it by hand
+dscp join <the link>                 # no secret is typed or stored
+dscp service install                 # or `dscp agent` to try it by hand
 ```
 
 A machine with no Python builds its own runtime the first time it needs one, from the pool, and shows on the web page as idle when it is ready.
-`dscp-worker doctor` says what is missing on a machine that does not.
+`dscp doctor` says what is missing on a machine that does not.
 Submit a job from the web page.
 The steps in full, with the options and the Windows and macOS builds, are in [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
