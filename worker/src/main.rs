@@ -2715,7 +2715,7 @@ fn answer_challenge(ch: &client::Challenge, base: &str, node_id: &str, tier: u8)
     // The weights that produced the claim. Named by the challenge rather than
     // taken from whatever is current, because the adapter moves every step.
     let adapter = home().join("adapters").join(format!("{}-verify-{}.safetensors", ch.job_id, ch.weights_at));
-    c.fetch_adapter(&ch.job_id, &adapter, "adapter", None)?;
+    c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
 
     let mut cmd = Command::new(&py);
     cmd.arg(&script)

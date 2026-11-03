@@ -1976,6 +1976,32 @@ impl Client {
         }
     }
 
+    /// The adapter as it was at `step` exactly, for a verifier (W3): the claim
+    /// it checks was computed from those weights and no others, and LoRA
+    /// weights move every step. Err, and nothing kept, when the pool no longer
+    /// holds that point, so the check is skipped rather than failed against an
+    /// older or newer checkpoint.
+    pub fn fetch_adapter_at(&self, job_id: &str, into: &std::path::Path, step: i64) -> Result<u64, String> {
+        let query = vec![("kind", "adapter".to_string()), ("step", step.to_string())];
+        let ask = Ask { what: "adapter", route: &format!("/jobs/{job_id}/resume"), query: &query };
+        let served = std::cell::Cell::new(None::<i64>);
+        let note = |h: &reqwest::header::HeaderMap| {
+            served.set(h.get("x-dscp-step").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()));
+        };
+        let n = match self.fetch_resumed(&ask, into, &note)? {
+            Fetched::Whole(n) => n,
+            Fetched::Told(v) => return Err(format!("adapter fetch answered {v} where the file was expected")),
+        };
+        if served.get() != Some(step) {
+            let _ = std::fs::remove_file(into);
+            return Err(format!(
+                "the pool no longer holds the weights at step {step} (it served {}); skipping this check",
+                served.get().map_or("no step".to_string(), |s| format!("step {s}"))
+            ));
+        }
+        Ok(n)
+    }
+
     /// Fetch an adapter a served request named, for the stage that must attach it.
     ///
     /// The whole model's adapter, from the serving job's own route: a worker
@@ -3243,6 +3269,28 @@ mod corpus_tests {
         let err = c.fetch_adapter("j", &into, "optimizer", None).unwrap_err();
         assert!(err.starts_with("optimizer fetch rejected with 404"), "{err}");
         served.join().unwrap();
+    }
+
+    #[test]
+    fn a_verifier_recomputes_only_against_the_weights_the_claim_was_made_with() {
+        let body = b"lora weights at step 40".to_vec();
+        let headers =
+            |step: i64| format!("x-dscp-sha256: {}\r\nx-dscp-step: {step}\r\n", hex::encode(Sha256::digest(&body)));
+        let (_scratch, into) = scratch("verify");
+        let into = into.with_file_name("j-verify-40.safetensors");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", &headers(40), &body)]);
+        assert_eq!(c.fetch_adapter_at("j", &into, 40), Ok(body.len() as u64));
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, "GET /api/v1/jobs/j/resume?node_id=lab0&kind=adapter&step=40 HTTP/1.1");
+        std::fs::remove_file(&into).unwrap();
+
+        // Rotated away since the challenge: an older point is no evidence.
+        let (c, served) = orchestrator(vec![reply("200 OK", &headers(20), &body)]);
+        let err = c.fetch_adapter_at("j", &into, 40).unwrap_err();
+        assert!(err.contains("no longer holds the weights at step 40") && err.contains("step 20"), "{err}");
+        served.join().unwrap();
+        assert!(!into.exists());
     }
 
     #[test]
