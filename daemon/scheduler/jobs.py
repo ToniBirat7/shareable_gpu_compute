@@ -1731,6 +1731,39 @@ class JobQueue:
         return job
 
     @guarded
+    def revive(self, job: Job, why: str) -> str | None:
+        """Put a rejected job back to sleep at its frozen resume point. Returns
+        why it cannot, or None.
+
+        For a rejection that was the pool's absence and not the job's fault,
+        found after the fact: the pilot week's job was rejected at an evening
+        stop by a dispatcher defect (D24), with 4,479 steps and a resume point
+        frozen at 4,460. Asleep, it wakes through the ordinary morning path
+        once the pool can hold it.
+
+        The rejection settled it, so `settled` is cleared for the rest of the
+        run to be paid at its end. Nothing is paid twice: the rejection dropped
+        the plan, and the wake's `_settle_outgoing` meters the old stages under
+        no plan, which pays nobody, before it forgets them.
+        """
+        if job.state is not JobState.REJECTED:
+            return f"job {job.job_id} is {job.state.value}; only a rejected job is revived"
+        frozen = self.store.resume_step(job.job_id) if self.store is not None else None
+        if job.resume_step < 0 or frozen != job.resume_step:
+            return f"job {job.job_id} has no frozen checkpoint to wake from"
+        job.state = JobState.HIBERNATING
+        job.reason = f"{why}; hibernating at step {job.resume_step} until the pool can hold it"
+        job.problem = {}
+        job.settled = False
+        job.asleep_since = time.time()
+        job.handed_out_at = None
+        job.last_report_at = None
+        self._audit_transition(job)
+        self._persist(job, progress=True)
+        log.warning("job revived", job_id=job.job_id, resume_step=job.resume_step, why=why)
+        return None
+
+    @guarded
     def settle(self, job: Job, at: float | None = None) -> list[CreditEntry]:
         """Pay out D14 credits for a finished job. Once.
 

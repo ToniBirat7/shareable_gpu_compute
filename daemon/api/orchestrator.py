@@ -1601,6 +1601,22 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
     }
 
 
+@router.post("/jobs/{job_id}/revive")
+def revive_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any]:
+    """Put a job rejected for an empty pool back to sleep at its frozen resume
+    point, to wake when the pool can hold it. The operator's act, for a
+    rejection found to be the pool's absence and not the job's fault (D24)."""
+    auth.require_operator(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    refused = _jobs.revive(job, why=reason or "revived by the operator")
+    if refused is not None:
+        raise HTTPException(status_code=409, detail=refused)
+    _publish_state(job)
+    return {"job_id": job_id, "state": str(job.state), "resume_step": job.resume_step}
+
+
 @router.post("/jobs/{job_id}/progress")
 def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[str, Any]:
     # Bound, because a `ready` event's `tokens_per_step` multiplies straight

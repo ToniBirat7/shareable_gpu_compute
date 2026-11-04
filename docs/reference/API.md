@@ -58,6 +58,17 @@ A job nobody submitted pays the pool and bills no one (D22), so its credit is `u
 
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
 
+## Reviving a rejected job
+
+    POST /api/v1/jobs/{job_id}/revive?reason=...      (the operator token)
+
+    {"job_id": "...", "state": "hibernating", "resume_step": 4460}
+
+For a rejection that was the pool's absence and not the job's fault, found after the fact (D24).
+The job goes back to sleep at its frozen resume point and wakes on the ordinary morning path once the pool can hold it.
+409 when the job is not rejected, or has no frozen checkpoint at its `resume_step`.
+What the rejection paid stays paid; the work after the wake is paid when the job ends.
+
 ## Cancelling a job
 
     DELETE /api/v1/jobs/{job_id}?reason=...

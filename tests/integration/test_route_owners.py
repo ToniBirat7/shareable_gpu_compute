@@ -87,6 +87,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("DELETE", f"{V1}/workers/{{node_id}}"): OWNER,
     ("POST", f"{V1}/jobs"): OWNER,
     ("DELETE", f"{V1}/jobs/{{job_id}}"): OWNER,
+    ("POST", f"{V1}/jobs/{{job_id}}/revive"): OWNER,
     ("POST", f"{V1}/keys"): OWNER,
     ("GET", f"{V1}/keys"): OWNER,
     ("DELETE", f"{V1}/keys/{{key_id}}"): OWNER,
