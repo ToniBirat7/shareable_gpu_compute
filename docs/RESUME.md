@@ -123,6 +123,10 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   The demo pool is now `tests/integration/test_pages.py` (F0), run on the host after the export (`verify.sh` stage `pages`); it can fail a real spot-check and empty the pool for the evening.
   Daemon changes in it, for tonight's validation: the job JSON carries `serve` (U38), and both balance sums count `refused` settlements (U32).
   U28 waits for the owner's answer to question 2; U27 for question 8.
+  The afternoon, still no GPU, on the same branch (head `5f882b3`): F1 (Revive at the frozen step, Cancel asks why), F3 (the pool's name and /health in the header, an owner chip, owner-only actions disabled for a visitor), F25 (a phone: both halves of the navigation in reach, the running job on the Desk's first screen, Jobs opens on the job, wide tables say they scroll), U43 and U39.
+  U43: `/sessions` divided attended time by the whole week whatever the pool's age, so a new pool forecast "188.4 days at 0.0 h/day measured"; now a share of the time watched, with `observed_h`, and the pages call it measured only after a day.
+  U39: the artefact is saved through a link the browser streams (`POST /tickets`: one path, five minutes, GET only, the two artefact routes alone) instead of read whole into the tab.
+  More daemon changes for tonight's validation: `revivable` on the job JSON, `observed_h` on `/sessions`, `POST /tickets`.
 
 ### Phase 2: after the verdict
 
