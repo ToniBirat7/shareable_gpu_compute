@@ -7,7 +7,7 @@ import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
 import { duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
-import { runState } from "@dash/lib/words";
+import { idleWhy, runState } from "@dash/lib/words";
 
 import { api, inApp, setPaused, startAgent, type LocalStatus } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
@@ -31,6 +31,16 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
     (e) => e.kind !== "cluster" && e.data?.job_id === jobId,
   );
 
+  // Why there is no work, from the coordinator (F20): asked only while the
+  // machine is up, unpaused and holds nothing, which is when it is shown.
+  const paused = status?.state === "paused";
+  const waiting = live && !paused && !status.job;
+  const { data: fleet } = usePoll<Fleet | null>(
+    () => (waiting ? api<Fleet>("workers") : Promise.resolve(null)), 15_000, waiting ? status.node_id : "",
+    (e) => e.kind === "cluster",
+  );
+  const idleSays = idleWhy(fleet?.workers.find((w) => w.node_id === status?.node_id)?.idle_reason);
+
   const [busy, setBusy] = useState(false);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -46,7 +56,6 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
     }
   };
 
-  const paused = status?.state === "paused";
   const action = !live ? (
     inApp && (
       <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(startAgent)}>
@@ -129,7 +138,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
           {status?.job && live ? <Work local={status} job={job ?? undefined} /> : (
             <Empty title={paused ? "Paused" : "Nothing running"}
                    body={paused ? "Resume sharing and the pool can hand this machine work again."
-                                : "When a job fits this GPU, the stage it holds and its loss appear here."} />
+                                : idleSays || "When a job fits this GPU, the stage it holds and its loss appear here."} />
           )}
         </Card>
         <Card className="col-span-2" title="This week" note="When this machine was attached">

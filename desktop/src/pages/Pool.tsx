@@ -1,7 +1,7 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
 import { healthTone, nodeColors, poolable, runRank, shortGpu, stepsDone } from "@dash/lib/orchestrator";
-import { runState, workerWhy, workerWord } from "@dash/lib/words";
+import { idleWhy, runState, workerWhy, workerWord } from "@dash/lib/words";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -54,6 +54,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
                       {shortGpu(w.gpu_name).replace(/ Laptop GPU$/, "")} - {w.vram_free_gb.toFixed(1)}/{w.vram_total_gb.toFixed(1)} GB
                     </div>
                     {workerWhy(w) && <div className="text-[11px] leading-snug text-[var(--warn)]">{workerWhy(w)}</div>}
+                    {idleWhy(w.idle_reason) && <div className="text-[11px] leading-snug text-[var(--ink-3)]">{idleWhy(w.idle_reason)}</div>}
                   </div>
                   <Chip tone={healthTone(w.health)}>{workerWord(w)}</Chip>
                 </li>
