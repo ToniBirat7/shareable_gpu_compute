@@ -246,9 +246,49 @@ def require_enrolment(request: Request) -> None:
         )
 
 
-def require_operator(request: Request) -> None:
-    """Submitting, cancelling, and reading the ledger or the artefact."""
+# How long a ticket opens its file for. Long enough to click, short enough
+# that one left in a browser's history is a dead link by the time anyone reads
+# it. The check is at the request, so a download that outlasts it finishes.
+TICKET_TTL_S = 300
+
+
+def _ticket_mac(path: str, expires: int) -> str:
+    return hmac.new(_SALT, f"ticket:{path}:{expires}".encode(), sha256).hexdigest()
+
+
+def ticket(path: str, now: float | None = None) -> str:
+    """A link's worth of the operator's say for one path, for a few minutes.
+
+    A download fetched with the token in a header has to be read whole into
+    the tab before the browser will save it, gigabytes for a pre-trained model
+    (U39); a plain link is streamed to disk by the browser, and cannot carry a
+    header. The ticket goes in its query instead. It names one path, is good
+    only on a route that says it takes one, and dies with the process, like
+    every MAC here.
+    """
+    expires = int((time.time() if now is None else now) + TICKET_TTL_S)
+    return f"{expires}.{_ticket_mac(path, expires)}"
+
+
+def _ticketed(request: Request) -> bool:
+    expires, _, mac = request.query_params.get("ticket", "").partition(".")
+    # Bounded before `int`, which refuses a string past 4,300 digits by raising.
+    if request.method != "GET" or not mac or not (
+        0 < len(expires) <= 12 and expires.isascii() and expires.isdigit()
+    ) or int(expires) < time.time():
+        return False
+    return same(mac, _ticket_mac(request.url.path, int(expires)))
+
+
+def require_operator(request: Request, *, ticket: bool = False) -> None:
+    """Submitting, cancelling, and reading the ledger or the artefact.
+
+    With `ticket`, a ticket minted for this very path will do instead: for a
+    file a browser saves through a plain link.
+    """
     if not enabled():
+        return
+    if ticket and _ticketed(request):
         return
     given = presented(request)
     if _operator_token and same(given, _operator_token):

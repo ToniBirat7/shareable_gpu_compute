@@ -21,9 +21,9 @@
  */
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { CopyButton } from "@/components/copy";
+import { Command } from "@/components/copy";
 import { Card, Page } from "@/components/ui";
 import { rememberDevice, V1 } from "@/lib/orchestrator";
 
@@ -37,26 +37,6 @@ const INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/ToniBirat7/" +
   "shareable_gpu_compute/master/scripts/install.sh | sh";
 
-function Command({ text }: { text: string }) {
-  const code = useRef<HTMLElement>(null);
-  return (
-    <div className="mt-2 flex items-start gap-2">
-      {/* Wrapped, not scrolled. A command with its middle off the edge of a
-          box is one somebody copies half of, and this is the first thing
-          they do. */}
-      <code
-        ref={code}
-        className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
-                   border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
-                   text-[11.5px] leading-relaxed text-[var(--ink-2)]"
-      >
-        {text}
-      </code>
-      <CopyButton text={text} target={code} />
-    </div>
-  );
-}
-
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
     <li className="flex gap-3.5">
@@ -69,7 +49,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
       </span>
       <div className="min-w-0 flex-1">
         <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">{title}</h3>
-        <div className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{children}</div>
+        <div className="mt-1.5 text-[13px] leading-relaxed text-[var(--ink-2)]">{children}</div>
       </div>
     </li>
   );
@@ -168,21 +148,21 @@ export default function Join() {
     >
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         {invited ? (
-        <Card title="Three steps" delay={40}>
+        <Card title="Three steps">
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the program">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
-              <Command text={INSTALL} />
+              <Command text={INSTALL} className="mt-2" />
             </Step>
             <Step n={2} title="Join with the link you opened">
               <p>
                 It finds the pool, checks it is the one this link names, and gives your machine a
                 key of its own. There is no address to type and nothing secret is kept.
               </p>
-              <Command text={`dscp join ${invited}`} />
+              <Command text={`dscp join ${invited}`} className="mt-2" />
               {/* The desktop app registers `dscp://`, and fills its Join card with
                   what follows; the person still presses Join there. */}
-              <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+              <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
                 Installed the desktop app instead?{" "}
                 <a href={`dscp://join/${invited.split("#")[1] ?? ""}`}
                    className="focusable font-semibold text-[var(--ink-2)] underline decoration-[var(--line)] underline-offset-2 hover:text-[var(--ink)]">
@@ -195,16 +175,16 @@ export default function Join() {
                 Start it now with <span className="font-semibold text-[var(--ink)]">dscp agent</span>,
                 or have it start whenever you log in:
               </p>
-              <Command text="dscp service install" />
+              <Command text="dscp service install" className="mt-2" />
             </Step>
           </ol>
         </Card>
         ) : (
-        <Card title="Three steps" delay={40}>
+        <Card title="Three steps">
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the worker">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
-              <Command text={INSTALL} />
+              <Command text={INSTALL} className="mt-2" />
             </Step>
 
             <Step n={2} title="Read the code it prints">
@@ -236,17 +216,17 @@ export default function Join() {
                       aria-invalid={!!error}
                       className="w-[7.5ch] rounded-[var(--radius-tile)] border border-[var(--line-strong)]
                                  bg-[var(--surface-2)] px-2.5 py-2 text-[17px] font-semibold
-                                 tracking-[0.18em] text-[var(--ink)] outline-none
+                                 tracking-[0.18em] text-[var(--ink)]
                                  placeholder:font-normal placeholder:text-[var(--ink-muted)]
                                  focus-visible:border-[var(--signal)]"
                     />
                   </div>
                   <button type="submit" className="btn btn-primary" disabled={code.length !== 4 || busy}>
-                    {busy ? "Connecting..." : "Connect"}
+                    {busy ? "Connecting…" : "Connect"}
                   </button>
                 </div>
                 {error && (
-                  <p id="code-error" role="alert" className="mt-2.5 text-[12px] leading-relaxed text-[var(--crit)]">
+                  <p id="code-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-[var(--crit)]">
                     {error}
                   </p>
                 )}
@@ -257,8 +237,8 @@ export default function Join() {
         )}
 
         {/* Above the button, in the second person, and not behind a link. */}
-        <Card title="What this records about your machine" delay={90}>
-          <div className="flex flex-col gap-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+        <Card title="What this records about your machine">
+          <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
             <p>
               Your machine makes a key the first time it runs, and keeps the private half. That key
               is how the coordinator knows it is the same laptop tomorrow - not your name, and not

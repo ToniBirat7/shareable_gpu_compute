@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import json
 import os
 import secrets
 import time
@@ -60,8 +61,10 @@ INVITE_MAX_TTL_S = 7 * 24 * 3600.0
 # for a few machines sharing a NAT. 32^8 at ten tries a minute is not.
 CODE_GROUPS = 2
 
-# Interfaces whose addresses no other machine can dial.
-_LOCAL_ONLY = ("lo", "docker", "br-", "veth", "virbr", "cni", "flannel")
+# Interfaces whose addresses no other machine can dial: loopback, and the
+# virtual ones the worker skips too, from the list both read (S17).
+_LOCAL_ONLY = ("lo", *json.loads(
+    (Path(__file__).parent.parent / "interfaces.json").read_text(encoding="utf-8"))["virtual"])
 
 # What a nonce may be. Hex and bounded, so the bytes this key signs are always
 # `PREFIX:hex` and never something a caller composed.
@@ -396,6 +399,17 @@ def parse_link(link: str) -> dict[str, object]:
     if not addrs or not 0 < port < 65536 or len(pool_id) != 32:
         raise PoolError("that join link is incomplete")
     return {"pool_id": pool_id, "port": port, "addrs": addrs, "token": token}
+
+
+def invite_id(token: str) -> str:
+    """What names an invitation in a list, and is no use to anyone holding it.
+
+    A digest of the token, not a part of it: the token's own parts are its
+    expiry, its tier and its MAC, and those three together are the token. The
+    store keeps this and never the token, so a copy of the database (D37) lets
+    nobody in (F6).
+    """
+    return sha256(token.encode()).hexdigest()[:16]
 
 
 def invite_code() -> str:

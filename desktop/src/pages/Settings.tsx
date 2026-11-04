@@ -1,11 +1,12 @@
 import { ExternalLink, Link2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Card } from "@dash/components/ui";
+import { aTier } from "@dash/lib/words";
 
 import {
-  autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, saveSettings,
-  type JoinedPool, type LocalStatus, type Settings as S,
+  agentLog, autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, restartAgent,
+  saveSettings, type JoinedPool, type LocalStatus, type Settings as S,
 } from "../api";
 import { Frame } from "../parts";
 
@@ -17,6 +18,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
   const [atLogin, setAtLogin] = useState(false);
   const [note, setNote] = useState("");
   const [asked, setAsked] = useState(false);
+  const [pairFailed, setPairFailed] = useState("");
   const [pool, setPool] = useState<JoinedPool | null>(null);
 
   useEffect(() => {
@@ -49,7 +51,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
       <div className="grid grid-cols-5 gap-3">
         <Pool pool={pool} offered={offered} onChange={(p) => { setPool(p); onChange(); if (p) onOfferUsed?.(); }} />
 
-        <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"} delay={60}
+        <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"}
               note={pool ? undefined : "Only for a pool that gave you an address instead of a link."}
               footer={note || (pool
                 ? "A change to the memory limit restarts the worker."
@@ -101,13 +103,15 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
           </form>
         </Card>
 
-        <Card className="col-span-2" title="Follow this machine on the web" delay={120}
+        <Worker status={status} />
+
+        <Card className="col-span-2" title="Follow this machine on the web"
               note="Pair a browser once; it then shows this machine's hours and credits.">
           {pairing ? (
             <div>
-              <div className="overline text-[9px]">pairing code</div>
+              <div className="overline">Pairing code</div>
               <div className="display mt-2 select-all text-[40px] tracking-[0.06em] text-[var(--signal)]">{pairing.code}</div>
-              <p className="mt-1.5 text-[11.5px] text-[var(--ink-3)]">
+              <p className="mt-1.5 text-[12px] text-[var(--ink-3)]">
                 Works once, for {Math.max(0, Math.round((pairing.expires_at - Date.now() / 1000) / 60))} more minutes.
               </p>
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2" disabled={!web}
@@ -117,15 +121,28 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
             </div>
           ) : (
             <div>
-              <p className="text-[12px] leading-relaxed text-[var(--ink-2)]">
+              <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
                 The code proves you hold this machine. It grants the browser nothing but a view.
               </p>
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2"
                       disabled={!status?.fresh || asked}
-                      onClick={async () => { setAsked(true); await requestPairing(); setTimeout(() => { setAsked(false); onChange(); }, 2500); }}>
-                <Link2 size={14} strokeWidth={2.2} /> {asked ? "Asking the pool..." : "Get a pairing code"}
+                      onClick={async () => {
+                        setAsked(true);
+                        setPairFailed("");
+                        try {
+                          await requestPairing();
+                        } catch (e) {
+                          // Not "Asking the pool…" for good (U16).
+                          setAsked(false);
+                          setPairFailed(`Could not ask: ${e instanceof Error ? e.message : String(e)}`);
+                          return;
+                        }
+                        setTimeout(() => { setAsked(false); onChange(); }, 2500);
+                      }}>
+                <Link2 size={14} strokeWidth={2.2} /> {asked ? "Asking the pool…" : "Get a pairing code"}
               </button>
               {!status?.fresh && <p className="mt-2 text-[11px] text-[var(--ink-muted)]">Needs the worker running.</p>}
+              {pairFailed && <p role="alert" className="mt-2 text-[12px] text-[var(--crit)] [overflow-wrap:anywhere]">{pairFailed}</p>}
             </div>
           )}
         </Card>
@@ -172,15 +189,16 @@ function Pool({ pool, offered, onChange }: {
 
   if (pool) {
     return (
-      <Card className="col-span-5" title="Your pool" delay={0}>
+      <Card className="col-span-5" title="Your pool">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="display truncate text-[26px] text-[var(--ink)]">{pool.name || "A pool with no name"}</div>
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">
+            <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
               This machine is <span className="font-semibold text-[var(--ink)]">{pool.node_id}</span>,{" "}
+              {aTier(pool.tier)}
               {pool.tier === 1
-                ? "an anchor: the pool counts on it staying on."
-                : "a contributor: it works when idle and stops when you need it."}{" "}
+                ? ": the pool counts on it staying on."
+                : ": it works when idle and stops when you need it."}{" "}
               <span className="text-[var(--ink-muted)]">Coordinator {pool.bases[0]?.replace(/^https?:\/\//, "")}.</span>
             </p>
           </div>
@@ -191,7 +209,17 @@ function Pool({ pool, offered, onChange }: {
               </span>
               <button type="button" className="btn btn-ghost" onClick={() => setLeaving(false)}>Stay</button>
               <button type="button" className="btn btn-ghost"
-                      onClick={async () => { await leavePool().catch((e) => setError(String(e))); setLeaving(false); onChange(null); }}>
+                      onClick={async () => {
+                        setLeaving(false);
+                        try {
+                          await leavePool();
+                        } catch (e) {
+                          // Still in it: said, and not drawn as left (U16).
+                          setError(`Could not leave: ${e instanceof Error ? e.message : String(e)}`);
+                          return;
+                        }
+                        onChange(null);
+                      }}>
                 Leave
               </button>
             </div>
@@ -200,21 +228,21 @@ function Pool({ pool, offered, onChange }: {
           )}
         </div>
         {offered && (
-          <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
             You opened an invitation to a pool. A machine is in one pool at a time: leave this one first to use it.
           </p>
         )}
-        {error && <p role="alert" className="mt-2 text-[11.5px] text-[var(--crit)]">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-[12px] text-[var(--crit)]">{error}</p>}
       </Card>
     );
   }
 
   return (
-    <Card className="col-span-5" title="Join a pool" delay={0}
+    <Card className="col-span-5" title="Join a pool"
           note="Paste the link you were sent, or type the code. Nothing else needs setting.">
       <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void join(); }}>
         <label className="block min-w-[280px] flex-1">
-          <span className="overline block text-[9px]">Join link or code</span>
+          <span className="overline block">Join link or code</span>
           <input className="field mt-1.5 w-full" value={link} spellCheck={false} autoComplete="off"
                  aria-invalid={!!error} aria-describedby={error ? "join-error" : undefined}
                  onChange={(e) => { setLink(e.target.value); setError(""); }}
@@ -222,23 +250,23 @@ function Pool({ pool, offered, onChange }: {
         </label>
         {isCode && (
           <label className="block w-[220px]">
-            <span className="overline block text-[9px]">Coordinator's address</span>
+            <span className="overline block">Coordinator's address</span>
             <input className="field mt-1.5 w-full" value={at} spellCheck={false} autoComplete="off"
                    onChange={(e) => { setAt(e.target.value); setError(""); }} placeholder="192.168.10.5" />
           </label>
         )}
         <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-          {busy ? "Joining..." : "Join"}
+          {busy ? "Joining…" : "Join"}
         </button>
       </form>
       {from && (
-        <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Opened from a link, for the coordinator at <span className="font-semibold text-[var(--ink)]">{from}</span>.
           Join if you expected an invitation from it.
         </p>
       )}
       {error && (
-        <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--crit)]">
+        <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[12px] leading-relaxed text-[var(--crit)]">
           {error}
         </p>
       )}
@@ -247,6 +275,72 @@ function Pool({ pool, offered, onChange }: {
 }
 
 /** The first address a join link names, to say where it leads before joining. */
+/** Who runs the worker, and what to do when it misbehaves (F21): restart it,
+ *  or read what it said, without a terminal. Quitting this app stops the
+ *  worker only when this app runs it, and the card says which it is. */
+function Worker({ status }: { status: LocalStatus | null | undefined }) {
+  const [log, setLog] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
+  const [restarting, setRestarting] = useState(false);
+  const showing = log !== null;
+  // Kept at its end, where the newest lines are, unless the reader has
+  // scrolled up to read something older.
+  const box = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [log]);
+  useEffect(() => {
+    if (!showing) return;
+    const read = () => { agentLog().then(setLog).catch((e) => setSaid(String(e))); };
+    read();
+    const every = window.setInterval(read, 3000);
+    return () => window.clearInterval(every);
+  }, [showing]);
+
+  const managed = !!status?.managed;
+  const who = managed
+    ? "This app runs the worker. Quitting DSCP stops it, and sharing with it."
+    : status?.fresh
+      ? "The worker runs outside this app, as a service: quitting DSCP leaves it sharing."
+      : "The worker is not running.";
+  return (
+    <Card className="col-span-5" title="The worker" note={who}>
+      <div className="flex flex-wrap items-center gap-2">
+        {managed && (
+          <button type="button" className="btn btn-ghost" disabled={restarting} onClick={() => {
+            setRestarting(true);
+            setSaid("");
+            restartAgent()
+              .then(() => setSaid("Restarted."))
+              .catch((e) => setSaid(String(e)))
+              .finally(() => setRestarting(false));
+          }}>
+            {restarting ? "Restarting…" : "Restart the worker"}
+          </button>
+        )}
+        <button type="button" className="btn btn-ghost" aria-expanded={showing}
+                onClick={() => { setLog(showing ? null : ""); }}>
+          {showing ? "Hide its log" : "Show its log"}
+        </button>
+        <p role="status" className="text-[12px] text-[var(--ink-3)]">{said}</p>
+      </div>
+      {showing && (
+        <pre ref={box} tabIndex={0} aria-label="The worker's log"
+             onScroll={(e) => {
+               const el = e.currentTarget;
+               atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+             }}
+             className="num mt-3 max-h-64 select-text overflow-auto whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
+                        border border-[var(--line)] bg-[var(--surface-2)] p-2.5 text-[11px] leading-relaxed text-[var(--ink-2)]">
+          {log || "Nothing yet: the worker writes here from when it starts."}
+        </pre>
+      )}
+    </Card>
+  );
+}
+
 function offeredAt(link: string): string {
   const a = /[#,]a=([^,]+)/.exec(link)?.[1] ?? "";
   return a.split("+")[0] ?? "";
@@ -255,9 +349,9 @@ function offeredAt(link: string): string {
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="overline block text-[9px]">{label}</span>
+      <span className="overline block">{label}</span>
       <span className="mt-1.5 block">{children}</span>
-      {hint && <span className="mt-1 block text-[10.5px] text-[var(--ink-muted)]">{hint}</span>}
+      {hint && <span className="mt-1 block text-[11px] text-[var(--ink-muted)]">{hint}</span>}
     </label>
   );
 }
@@ -271,11 +365,11 @@ function Toggle({
       <span className="relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors"
             style={{ background: on ? "var(--signal)" : "var(--surface-3)", boxShadow: "inset 0 0 0 1px var(--line)" }}>
         <span className="absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[var(--ink)] transition-[left] duration-200"
-              style={{ left: on ? 16 : 2, background: on ? "#04121b" : "var(--ink-3)" }} />
+              style={{ left: on ? 16 : 2, background: on ? "var(--on-signal)" : "var(--ink-3)" }} />
       </span>
       <span>
-        <span className="block text-[12.5px] text-[var(--ink)]">{label}</span>
-        <span className="block text-[10.5px] text-[var(--ink-muted)]">{hint}</span>
+        <span className="block text-[13px] text-[var(--ink)]">{label}</span>
+        <span className="block text-[11px] text-[var(--ink-muted)]">{hint}</span>
       </span>
     </button>
   );

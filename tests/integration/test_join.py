@@ -156,6 +156,63 @@ async def test_guessing_codes_is_slowed_to_a_crawl(client):
     assert paired.status_code == 404
 
 
+# ───────────────────────── the invitations out there (F6) ─────────────────────────
+
+
+async def test_the_owner_sees_the_invitations_and_none_of_their_secrets(client):
+    """An invitation went out and nothing kept a record of it: the owner could
+    not say what was still open, to whom, or until when."""
+    lab = await invite(client, tier=1, ttl_s=3600)
+    room = await invite(client, tier=2)
+    assert (await client.get("/api/v1/invites")).status_code == 401
+    r = await client.get("/api/v1/invites", headers=bearer(OPERATOR))
+    assert r.status_code == 200, r.text
+    listed = r.json()["invites"]
+    assert [i["tier"] for i in listed] == [2, 1]          # newest first
+    assert set(listed[0]) == {
+        "id", "tier", "code_hint", "created_at", "expires_at", "uses", "revoked_at", "state",
+    }
+    assert listed[1]["expires_at"] == lab["expires_at"] and listed[1]["state"] == "open"
+    assert room["code"].startswith(listed[0]["code_hint"])
+    # A listing shows enough to tell them apart and not enough to use one.
+    for got in (lab, room):
+        assert token_of(got["link"]) not in r.text and got["code"] not in r.text
+
+
+async def test_a_revoked_invitation_lets_nobody_in(client):
+    got = await invite(client)
+    token = token_of(got["link"])
+    [listed] = (await client.get("/api/v1/invites", headers=bearer(OPERATOR))).json()["invites"]
+    assert (await client.delete(f"/api/v1/invites/{listed['id']}")).status_code == 401
+    r = await client.delete(f"/api/v1/invites/{listed['id']}", headers=bearer(OPERATOR))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"id": listed["id"], "revoked": True, "state": "revoked"}
+
+    _, _, joined = await join(client, token)
+    assert joined.status_code == 401
+    claimed = await client.post("/api/v1/invites/claim", json={"code": got["code"]})
+    assert claimed.status_code == 404 and "not usable" in claimed.text
+    [after] = (await client.get("/api/v1/invites", headers=bearer(OPERATOR))).json()["invites"]
+    assert after["state"] == "revoked" and after["revoked_at"] > 0
+
+    # Again, because a page cannot know whether the first press landed.
+    again = await client.delete(f"/api/v1/invites/{listed['id']}", headers=bearer(OPERATOR))
+    assert again.json()["revoked"] is False
+    missing = await client.delete("/api/v1/invites/0123456789abcdef", headers=bearer(OPERATOR))
+    assert missing.status_code == 404
+
+
+async def test_an_invitation_counts_the_machines_it_let_in(client):
+    """One code on a projector is how a room joins, so an invitation is used
+    many times until it ends, and the owner sees how many."""
+    token = token_of((await invite(client))["link"])
+    for name in ("laptop", "tablet"):
+        _, _, r = await join(client, token, node_id=name)
+        assert r.status_code == 200, r.text
+    [listed] = (await client.get("/api/v1/invites", headers=bearer(OPERATOR))).json()["invites"]
+    assert listed["uses"] == 2 and listed["state"] == "open"
+
+
 # ───────────────────────── joining ─────────────────────────
 
 

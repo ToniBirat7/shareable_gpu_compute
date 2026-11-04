@@ -223,6 +223,39 @@ async def test_the_artefact_needs_the_operator_token(client):
                                  headers=bearer(mine))).status_code == 401
 
 
+async def test_a_ticket_opens_one_artefact_file_for_a_few_minutes(client):
+    """A download fetched with the token in a header is read whole into the
+    tab before it can be saved, gigabytes for a pre-trained model (U39). A
+    ticket lets the browser follow a plain link and stream the file to disk:
+    for the one path it names, by GET, for minutes, from the operator alone."""
+    import time
+
+    from daemon.api import auth
+
+    path = "/api/v1/jobs/j/adapter"
+    mine = (await enrol(client, "lab0")).json()["token"]
+    assert (await client.post("/api/v1/tickets", json={"path": path})).status_code == 401
+    assert (await client.post("/api/v1/tickets", json={"path": path},
+                              headers=bearer(mine))).status_code == 401
+    r = await client.post("/api/v1/tickets", json={"path": path}, headers=bearer(OPERATOR))
+    assert r.status_code == 200
+    ticket = r.json()["ticket"]
+
+    # Past the door: the 404 is the route answering about the job.
+    assert (await client.get(path, params={"ticket": ticket})).status_code == 404
+    # No other file, and no other job's.
+    for other in ("/api/v1/jobs/j/adapter/config", "/api/v1/jobs/k/adapter"):
+        assert (await client.get(other, params={"ticket": ticket})).status_code == 401
+    # Not a way into a route that takes none, even one minted for it.
+    keys = (await client.post("/api/v1/tickets", json={"path": "/api/v1/keys"},
+                              headers=bearer(OPERATOR))).json()["ticket"]
+    assert (await client.get("/api/v1/keys", params={"ticket": keys})).status_code == 401
+    # Not for long, and not forged.
+    stale = auth.ticket(path, now=time.time() - auth.TICKET_TTL_S - 1)
+    for bad in (stale, "9999999999.00", "9" * 5000 + ".00", ticket + "0"):
+        assert (await client.get(path, params={"ticket": bad})).status_code == 401
+
+
 async def test_a_worker_may_still_fetch_what_it_needs_to_run(client):
     """Any enrolled worker, not a named one: a re-plan can hand a job's stages
     to any machine in the pool."""

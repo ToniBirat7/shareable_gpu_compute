@@ -46,13 +46,13 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
       </div>
 
       <div className="mt-4 grid grid-cols-5 gap-3">
-        <Card className="col-span-3" delay={120} title="Interfaces" note="What this machine tells the pool it can be reached on">
+        <Card className="col-span-3" title="Interfaces" note="What this machine tells the pool it can be reached on">
           {ifaces.length ? (
-            <table className="w-full text-[12px]">
+            <table className="w-full text-[13px]">
               <thead>
                 <tr className="text-left">
                   {["kind", "interface", "address", "speed"].map((h) => (
-                    <th key={h} className="overline pb-2 text-[9px] font-medium">{h}</th>
+                    <th key={h} className="overline pb-2 font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -74,7 +74,7 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
             <Empty title="No interfaces reported" body="The worker reports its interfaces when it starts." />
           )}
         </Card>
-        <Card className="col-span-2" delay={180} title="Measured links"
+        <Card className="col-span-2" title="Measured links"
               note="Idle machines time each other; the planner keeps a pipeline on one cable">
           {mine.length || uplink != null ? (
             <div>
@@ -88,13 +88,13 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
                      value={rate(l.mb_s)} />
               ))}
               {island && island.length > 1 && (
-                <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+                <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-2)]">
                   On one cable with <span className="text-[var(--ink)]">{island.filter((n) => n !== me).join(", ")}</span>.
                   Jobs are planned to keep their stages on it.
                 </p>
               )}
               {mine.length > 0 && (
-                <p className="mt-2 text-[10.5px] text-[var(--ink-muted)]">
+                <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
                   oldest measurement {since(Date.now() / 1000 - Math.max(...mine.map((l) => l.age_s)))}
                 </p>
               )}
@@ -117,7 +117,7 @@ function Path({
 }) {
   const on = tone !== "neutral";
   return (
-    <section className="card rack rise p-4">
+    <section className="card rack p-4">
       <div className="flex items-center gap-3">
         <span className="grid h-9 w-9 place-items-center rounded-[5px]"
               style={{ background: on ? `var(--${tone}-soft)` : "var(--surface-3)",
@@ -126,15 +126,15 @@ function Path({
         </span>
         <div className="min-w-0">
           <div className="text-[14px] font-semibold text-[var(--ink)]">{title}</div>
-          <div className="num truncate text-[11.5px] text-[var(--ink-3)]">{state}</div>
+          <div className="num truncate text-[12px] text-[var(--ink-3)]">{state}</div>
         </div>
       </div>
-      <div className="mt-3.5 border-t border-[var(--line)] pt-2.5 text-[11.5px] leading-relaxed">
-        <span className="overline mr-2 text-[9px]">carries</span>
+      <div className="mt-3.5 border-t border-[var(--line)] pt-2.5 text-[12px] leading-relaxed">
+        <span className="overline mr-2">Carries</span>
         <span className={on ? "text-[var(--ink-2)]" : "text-[var(--ink-muted)]"}>{on ? carries : "nothing"}</span>
         {measured && (
           <div className="mt-1">
-            <span className="overline mr-2 text-[9px]">measured</span>
+            <span className="overline mr-2">Measured</span>
             <span className="num text-[var(--ink-2)]">{measured}</span>
           </div>
         )}

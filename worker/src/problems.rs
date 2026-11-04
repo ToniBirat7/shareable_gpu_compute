@@ -16,6 +16,10 @@ pub struct Problem {
     pub sentence: String,
     /// The one thing to do, usually a command. Empty when there is nothing.
     pub remedy: String,
+    /// What the app can do about it itself, as a button (F16): `free-space`,
+    /// `restart-worker` or `join`. Empty, and not written, for the rest.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub action: String,
 }
 
 impl Problem {
@@ -48,6 +52,7 @@ pub fn say(code: &str, fields: &[(&str, &str)]) -> Problem {
         kind: entry["kind"].as_str().unwrap_or("one-action").to_string(),
         sentence: if entry.is_null() { code.to_string() } else { fill("sentence") },
         remedy: fill("remedy"),
+        action: entry["action"].as_str().unwrap_or_default().to_string(),
     }
 }
 
@@ -90,5 +95,15 @@ mod tests {
         let p = say("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]);
         assert_eq!(p.remedy, "dscp upgrade v0.11.0");
         assert_eq!(p.lines(), format!("{}\n  -> dscp upgrade v0.11.0", p.sentence));
+    }
+
+    #[test]
+    fn a_remedy_the_app_can_take_carries_its_action_to_the_app() {
+        let low = say("disk-low", &[("free", "1.2 GB")]);
+        assert_eq!(low.action, "free-space");
+        assert_eq!(serde_json::to_value(&low).unwrap()["action"], "free-space");
+        // None, and not written, where the app has nothing to press.
+        let away = serde_json::to_value(say("pool-unreachable", &[])).unwrap();
+        assert!(away.get("action").is_none());
     }
 }

@@ -13,6 +13,7 @@ Pools a university's idle GPUs (lab workstations + student laptops) for distribu
 Every command, with flags: `docs/reference/COMMANDS.md`.
 - Everything: `./scripts/ops/verify.sh` (`--fast` skips the torch image, the dashboard and the container stages).
 - Tests: `./scripts/ops/test.sh uv run pytest tests/ -q` (`--torch` for the trainer tests); lint `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/`; types `... uv run mypy daemon/`.
+- Pages: after `cd dashboard && DSCP_EXPORT=1 npx next build`, `uv run --extra dev pytest tests/integration/test_pages.py` on the host (Chromium against a demo pool; skipped in the test image). A dashboard defect is red there first.
 - Worker: `cd worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (always from `worker/`: its `.cargo/config.toml` sets the target dir).
 - Coordinator and join, end to end: `./tests/integration/test_coordinator.sh`.
 - Two machines in namespaces: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach`; `netns_pilot.py` after any scheduler, barrier or credit change (`--takeover` after any change to D37).

@@ -719,6 +719,47 @@ def test_a_room_that_leaves_one_group_at_a_time_still_sleeps(running):
     assert order[-1] not in job.excused_groups, "the last group out is the room, not a loss"
 
 
+def test_a_room_that_empties_while_the_step_waits_on_a_silent_group_sleeps(running):
+    """The pilot week's third evening (2026-11-03 22:00 NPT): an outer step was
+    open, node-c had uploaded and said goodbye, and node-a, whose upload was
+    still going, was stopped without one. It was spared while the step was
+    open, then condemned once quiet past `BARRIER_QUIET_S` and owed to the
+    step; `_room` declined, since a report had come inside the barrier's
+    deadline, and the recovery planned onto an empty pool and rejected the
+    week's job. An empty room is never a machine that died."""
+    from daemon.scheduler.dispatch import BARRIER_QUIET_S, SYNC_DEADLINE_S
+
+    d, q, job, reg, ids, _ = running
+    _no_spares(reg, ids, job)
+    groups = group_nodes(q, job)
+    *uploaded, owing = sorted(groups)
+    step = q.sync_step(job)
+    for g in uploaded:
+        for n in groups[g]:
+            span = next((s.layer_start, s.layer_end) for grp in job.plan.groups
+                        if grp.group_id == g for s in grp.stages if s.node_id == n)
+            accept_sync(q, job, n, adapter_bytes(range(*span)), step, at=2.0)
+    assert q.owed_to_open_step(job) == groups[owing]
+    d.tick(now=420.0)                             # everyone seen alive once
+
+    t0 = 430.0
+    # The last report came moments before, on the dispatcher's clock: node-a's
+    # step lines until it was stopped.
+    job.last_report_at = t0 - 5.0
+    for n in groups[owing]:
+        reg.drop(n, said_goodbye=False)           # stopped mid-upload: no goodbye
+    for g in uploaded:
+        for n in groups[g]:
+            reg.drop(n)                           # the evening's goodbyes
+    t = t0
+    while t <= t0 + BARRIER_QUIET_S + SYNC_DEADLINE_S + 60:
+        d.tick(now=t)
+        assert job.state is not JobState.REJECTED, job.reason
+        t += 10.0
+    assert job.state is JobState.HIBERNATING, (job.state, job.reason)
+    assert job.restarts == 0
+
+
 def test_the_last_group_is_never_excused_in_favour_of_ones_already_gone(running):
     """The same shape by the other door: every group's trainer dies in turn.
     An excused group is not training, so it cannot be the healthy rest that

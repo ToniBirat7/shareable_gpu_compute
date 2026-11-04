@@ -10,7 +10,9 @@
    nothing is selectable by accident except what is meant to be copied. */
 html, body, #root { height: 100%; }
 body { overflow: hidden; user-select: none; -webkit-user-select: none; }
-input, .select-all, .num { user-select: text; -webkit-user-select: text; }
+/* An error is selectable: it is what somebody pastes into a message asking
+   for help, and retyping a path or a status code is where it goes wrong. */
+input, .select-all, .num, [role="alert"] { user-select: text; -webkit-user-select: text; }
 .btn { cursor: default; }
 
 /* No infinite animation in a window that is usually left open and unwatched.

@@ -69,6 +69,7 @@ from daemon.scheduler.jobs import (
 )
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.plural import counted, listed
 
 log = get_logger(__name__)
 
@@ -807,7 +808,7 @@ class Dispatcher:
         )
         why = (
             f"every machine is answering but no stage has reported for "
-            f"{budget:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
+            f"{budget:.0f}s; {listed('stage', quiet or ['unknown'])} "
             "stopped reporting"
         )
         # A stall names every stage that has not finished, which on a healthy
@@ -909,7 +910,18 @@ class Dispatcher:
                 self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
             last = job.last_report_at
             if last is None or t - last <= SYNC_DEADLINE_S:
-                return False
+                if live or excused:
+                    return False
+                # An exchange could still be in flight, so this is not yet a
+                # room that emptied; and with nobody in the pool answering it
+                # is not a machine that died either, the answer the caller
+                # takes from `False`, which re-plans onto an empty pool and can
+                # only reject. It is a wait until the deadline says which. The
+                # pilot week's third evening (2026-11-03): node-c said goodbye,
+                # node-a was stopped mid-upload without one, was condemned as
+                # owed to the open step, and the week's job was rejected.
+                if last is not None:
+                    return True
 
         here = participants & (live | excused)
         if here:
@@ -1065,7 +1077,7 @@ class Dispatcher:
         job.handed_out_at = None
         job.last_report_at = None
         job.reason = (
-            f"woke on {len(after)} machine(s) and resumes from step "
+            f"woke on {counted(len(after), 'machine')} and resumes from step "
             f"{job.resume_step}"
         )
         self.queue._persist(job, progress=True)    # noqa: SLF001 - same package
@@ -1198,13 +1210,13 @@ class Dispatcher:
         job.last_report_at = t
         if replaced:
             job.reason = (
-                f"group(s) {', '.join(str(g) for g in hurt)} replaced after {why}; "
-                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+                f"{listed('group', hurt)} replaced after {why}; "
+                f"{listed('group', healthy)} kept training"
             )
         else:
             job.reason = (
-                f"group(s) {', '.join(str(g) for g in excused_groups)} excused after {why}; "
-                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+                f"{listed('group', excused_groups)} excused after {why}; "
+                f"{listed('group', healthy)} kept training"
             )
         self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
         audit().info(

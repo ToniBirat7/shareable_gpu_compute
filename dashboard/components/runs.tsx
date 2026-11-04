@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
-import { Chip } from "@/components/ui";
+import { useState, type ReactNode } from "react";
+import { Card, Chip } from "@/components/ui";
+import { counted, lossText, runState, served, stepWords, workerSentence } from "@/lib/words";
 import {
-  ago, compact, nodeColors, runRank, yieldText, type Fleet, type Job, type Worker,
+  ago, compact, nodeColors, runRank, type Attendance, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -17,56 +18,17 @@ import {
  */
 export const ASSUMED_HOURS_PER_DAY = 5;
 
-// ───────────────────────── what a run is doing, in English ─────────────────────────
-
-type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
-
-/** A state, said the way a participant would say it.
+/** How long a pool must be watched before its attendance is a figure a day.
  *
- *  `RUNNING` and `HIBERNATING` are equally normal here, and that is the whole
- *  point: nineteen hours out of twenty-four the pool is empty, and a surface
- *  that renders that as a failure teaches everyone the wrong thing about it. */
-export function runState(job: Job): { tone: Tone; label: string; says: string } {
-  switch (job.state) {
-    case "running":
-      return { tone: "signal", label: "Training", says: "Machines are attached and stepping." };
-    case "hibernating":
-      return { tone: "neutral", label: "Resting", says: asleep(job) };
-    case "draining":
-      return {
-        tone: "warn", label: "Winding down",
-        says: "Finishing the batches already in flight, then saving.",
-      };
-    case "done":
-      return { tone: "good", label: "Finished", says: "Every step is done." };
-    case "failed":
-      return { tone: "crit", label: "Stopped", says: job.reason || "The run ended early." };
-    case "rejected":
-      return { tone: "crit", label: "Not placed", says: job.problem?.sentence || job.reason || "There was nowhere to run it." };
-    case "cancelled":
-      return { tone: "warn", label: "Cancelled", says: "Somebody asked it to stop." };
-    case "planned":
-      return { tone: "neutral", label: "Waiting to start", says: "Placed on machines that have not reported yet." };
-    default:
-      return { tone: "neutral", label: "Queued", says: "Waiting to be placed." };
-  }
-}
+ *  Attendance has a daily rhythm, lab hours and an empty night, and less than
+ *  one turn of it says nothing about a day: a pool minutes old forecast a run's
+ *  days from its minutes, "at 0.0 h/day measured, 188.4 days". */
+export const MEASURED_AFTER_H = 24;
 
-/** A resting run, said as the facts the coordinator holds (4.8): since when,
- *  and the step it resumes from, rather than left to be read from a gap. */
-export function asleep(job: Pick<Job, "asleep_since" | "resume_step">, now = new Date()): string {
-  const since = job.asleep_since ? new Date(job.asleep_since * 1000) : null;
-  // The date and the age past a day: a weekday alone read nine days asleep
-  // as since Monday (U8).
-  const days = since ? Math.floor((now.getTime() - since.getTime()) / 86_400_000) : 0;
-  const when = !since ? ""
-    : since.toDateString() === now.toDateString()
-      ? ` since ${since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-      : ` since ${since.toLocaleString([], {
-        weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-      })}${days >= 1 ? `, ${days} day${days === 1 ? "" : "s"} ago` : ""}`;
-  const from = job.resume_step >= 0 ? `from step ${job.resume_step.toLocaleString()}` : "from the start";
-  return `Asleep${when}: nobody is attached. It resumes ${from} when a machine joins.`;
+/** The pool's measured hours a day, or null while it is still the assumption. */
+export function measuredHoursPerDay(a: Attendance | undefined): number | null {
+  const perDay = a?.attended?.hours_per_day ?? 0;
+  return perDay > 0 && (a?.observed_h ?? 0) >= MEASURED_AFTER_H ? perDay : null;
 }
 
 // ───────────────────────── the arithmetic, in one place ─────────────────────────
@@ -106,8 +68,12 @@ export function metrics(job: Job, hoursPerDay?: number | null): RunMetrics {
   // at the pace of whoever is behind - measured on this pool, node-a took 2.8 s
   // a step against node-c's 1.0, and averaging those would promise a finish
   // time nothing can meet.
+  // And each stage's wait at the outer-sync barriers, spread over its steps:
+  // without it the finish promised was one the barriers pushed back (U22).
   const timed = stages.filter((s) => s.ms > 0);
-  const msPerStep = timed.length ? Math.max(...timed.map((s) => s.ms)) : 0;
+  const msPerStep = timed.length
+    ? Math.max(...timed.map((s) => s.ms + (s.sync_wait_s && s.step >= 0 ? (s.sync_wait_s * 1000) / (s.step + 1) : 0)))
+    : 0;
 
   const left = Math.max(0, target - done);
   const computeHoursLeft = msPerStep > 0 && target > 0 ? (left * msPerStep) / 3_600_000 : null;
@@ -169,7 +135,7 @@ export function RunRule({ job, m }: { job: Job; m: RunMetrics }) {
         <span
           className="rule-notch"
           style={{ left: pct(job.resume_step) }}
-          title={`resumed here after ${job.restarts} interruption(s)`}
+          title={`resumed here after ${counted(job.restarts, "interruption")}`}
         />
       )}
       {m.done > 0 && m.done < m.target && (
@@ -192,7 +158,7 @@ export function standingAside(job: Job, fleet?: Fleet): string[] {
     const why = nodes
       .map((id) => {
         const w = byId.get(id);
-        if (w?.health === "yielded") return `${id} stepped aside (${w.yield_reason ? yieldText(w.yield_reason) : "in use"})`;
+        if (w?.health === "yielded") return `${id} ${workerSentence(w)}`;
         if (!w || !w.dispatchable) return `${id} is away`;
         return "";
       })
@@ -212,7 +178,7 @@ export function evaluationLines(job: Job): string[] {
   if (job.mode === "generate") return [];
   const lines: string[] = [];
   if (job.eval_perplexity != null) {
-    const loss = job.eval_loss == null ? "" : ` (loss ${job.eval_loss.toFixed(2)})`;
+    const loss = job.eval_loss == null ? "" : ` (loss ${lossText(job.eval_loss)})`;
     lines.push(`Held-out perplexity ${job.eval_perplexity.toFixed(1)}${loss}.`);
   }
   const byBenchmark = job.eval_benchmarks?.micro_eval?.by_benchmark;
@@ -227,14 +193,17 @@ export function evaluationLines(job: Job): string[] {
   return ["Not evaluated yet."];
 }
 
+/** How a finished run scored, or why it was not scored (F9): a card of its
+ *  own on the job and the run pages. It was a paragraph under who carried the
+ *  run on one page and nowhere on the other. */
 export function Evaluation({ job }: { job: Job }) {
   if (job.state !== "done" || job.mode === "generate") return null;
-  const lines = evaluationLines(job);
-  if (!lines.length) return null;
   return (
-    <div className="mt-3 space-y-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
-      {lines.map((line) => <p key={line}>{line}</p>)}
-    </div>
+    <Card title="Evaluation" note="scored by a machine of the pool once the run finished">
+      <div className="space-y-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
+        {evaluationLines(job).map((line) => <p key={line}>{line}</p>)}
+      </div>
+    </Card>
   );
 }
 
@@ -253,7 +222,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
 
   if (ids.length === 0) {
     return (
-      <p className="text-[12.5px] text-[var(--ink-muted)]">
+      <p className="text-[13px] text-[var(--ink-muted)]">
         Nobody has attached to this run yet.
       </p>
     );
@@ -272,13 +241,13 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
             data-here={here}
             style={{ ["--cell-color" as string]: nodeColor(id) }}
           >
-            <div className="num truncate pl-2 text-[12px] text-[var(--ink)]">{id}</div>
-            <div className="mt-0.5 pl-2 text-[10.5px] leading-tight text-[var(--ink-muted)]">
+            <div className="num truncate pl-2 text-[13px] text-[var(--ink)]">{id}</div>
+            <div className="mt-0.5 pl-2 text-[11px] leading-tight text-[var(--ink-muted)]">
               {here
                 ? stage
                   // -1 until the stage reports a step: a machine still loading
                   // its layers, not one at a step before the first.
-                  ? stage.step >= 0 ? `step ${stage.step}` : "loading"
+                  ? stepWords(stage.step)
                   : "attached"
                 : w && w.health === "yielded"
                   // Present, and standing aside: the machine is being used by
@@ -286,9 +255,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
                   // there is the wrong word for the commonest reason a student
                   // machine stops, and it reads as a fault instead of as the
                   // guard doing its job.
-                  ? w.yield_reason === "paused"
-                    ? yieldText(w.yield_reason)
-                    : `paused: ${w.yield_reason ? yieldText(w.yield_reason) : "in use"}`
+                  ? workerSentence(w)
                   : w
                     ? `away, seen ${ago(w.seconds_since_heartbeat)}`
                     : "away"}
@@ -308,15 +275,15 @@ function Figure({ value, unit, label }: { value: ReactNode; unit?: string; label
       <div className="overline">{label}</div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
         <span className="headline text-[var(--ink)]">{value}</span>
-        {unit && <span className="text-[12px] text-[var(--ink-muted)]">{unit}</span>}
+        {unit && <span className="text-[13px] text-[var(--ink-muted)]">{unit}</span>}
       </div>
     </div>
   );
 }
 
 export function RunCard({
-  job, fleet, hoursPerDay, delay = 0,
-}: { job: Job; fleet?: Fleet; hoursPerDay?: number | null; delay?: number }) {
+  job, fleet, hoursPerDay,
+}: { job: Job; fleet?: Fleet; hoursPerDay?: number | null }) {
   const m = metrics(job, hoursPerDay);
   const s = runState(job);
   const here = (job.progress.stages ?? []).filter((st) =>
@@ -324,7 +291,7 @@ export function RunCard({
   ).length;
 
   return (
-    <article className="card rack rise p-5" style={{ animationDelay: `${delay}ms` }}>
+    <article className="card rack p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           {/* A heading, because a board of runs is a list of sections and
@@ -346,15 +313,21 @@ export function RunCard({
         </div>
       </div>
 
-      <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
+      <p className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
 
       <div className="mt-4">
-        <RunRule job={job} m={m} />
+        {!job.serve && <RunRule job={job} m={m} />}
         <div className="num mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-[11px] text-[var(--ink-3)]">
-          <span>
-            {m.target > 0 ? `${m.done} / ${m.target} steps` : "not started"}
-            {m.syncEvery ? ` · sync every ${m.syncEvery}` : ""}
-          </span>
+          {job.serve ? (
+            job.state === "running"
+              ? <Link href="/chat" className="focusable hover:text-[var(--signal)]">ask it in Chat</Link>
+              : <span>{served(job.serve)}</span>
+          ) : (
+            <span>
+              {m.target > 0 ? `${m.done} / ${m.target} steps` : "not started"}
+              {m.syncEvery ? ` · sync every ${m.syncEvery}` : ""}
+            </span>
+          )}
           <span>
             {here > 0
               ? `${here} machine${here === 1 ? "" : "s"} here now`
@@ -366,22 +339,43 @@ export function RunCard({
   );
 }
 
+/** Runs that ended, shown at first and added each time more are asked for:
+ *  the board drew every run the pool ever had, at once (U24). */
+const ENDED_PAGE = 6;
+
 export function RunBoard({
   jobs, fleet, hoursPerDay,
 }: { jobs: Job[]; fleet?: Fleet; hoursPerDay?: number | null }) {
-  // Live first, then resting, then everything that has ended. Somebody opening
-  // this wants to know what is happening, not what happened in July.
-  const sorted = [...jobs].sort((a, b) => runRank(a) - runRank(b));
+  const [endedShown, setEndedShown] = useState(ENDED_PAGE);
+  // Live first, then resting, then what has ended, newest first. Somebody
+  // opening this wants to know what is happening, not what happened in July.
+  const open = jobs.filter((j) => runRank(j) < 3).sort((a, b) => runRank(a) - runRank(b));
+  const ended = jobs
+    .map((j, i) => ({ j, at: j.submitted_at ?? i }))
+    .filter(({ j }) => runRank(j) === 3)
+    .sort((a, b) => b.at - a.at)
+    .map(({ j }) => j);
+  const shown = [...open, ...ended.slice(0, endedShown)];
+  const more = ended.length - Math.min(endedShown, ended.length);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      {sorted.map((j, i) => (
-        <RunCard
-          key={j.job_id} job={j} fleet={fleet}
-          hoursPerDay={hoursPerDay} delay={i * 40}
-        />
-      ))}
-    </div>
+    <>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {shown.map((j) => (
+          <RunCard
+            key={j.job_id} job={j} fleet={fleet}
+            hoursPerDay={hoursPerDay}
+          />
+        ))}
+      </div>
+      {more > 0 && (
+        <div className="mt-4 flex justify-center">
+          <button type="button" className="btn btn-ghost" onClick={() => setEndedShown((n) => n + ENDED_PAGE)}>
+            Show {Math.min(more, ENDED_PAGE)} more of the {counted(ended.length, "run")} that ended
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

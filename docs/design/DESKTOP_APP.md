@@ -34,12 +34,14 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | File | Written by | Read by | Meaning |
 |---|---|---|---|
 | `status.json` | agent | app, `dscp-worker status` | what the agent is doing; schema below |
-| `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
+| `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing; empty until resumed, or `{"until": <unix s>}` for a pause the guard lifts at that time by removing the file (F17) |
 | `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
+| `clear.request` | app ("Free N GB") | agent (between jobs) | empty the downloads (`storage::downloads`: models, datasets, hf-cache, pip-cache) as `dscp storage clear` does, refused while a job runs; the agent deletes it either way and answers in `cleared` |
 | `agent-stop-<pid>` | app, on Windows | the agent with that pid (every 1 s) | exists = stop, as SIGTERM asks where there is one; the agent deletes it, stops its trainer and detaches. By pid, so a service's agent in the same home is never asked |
 | `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
 | `pool.json` | `dscp-worker join`, which the app runs | agent, app | the pool this machine joined: its id, name and addresses, this machine's name and tier; nothing secret (D36) |
-| `agent.log` | agent started by the app | a person | its output, truncated on each start |
+| `agent.log` | agent started by the app | a person, and the app's Settings (its last 200 lines, F21) | its output, truncated on each start |
+| `told-closing` | app | app | that this machine was told once, on the window's first close, that the app goes on in the tray (F21) |
 
 `status.json`, schema 1:
 
@@ -52,6 +54,9 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `connected`, `last_contact` | the last heartbeat's outcome and when one last succeeded |
 | `yielded`, `yield_reason` | the guard's verdict; `paused` is the owner's |
 | `job` | model, mode, group, stage of total, layers, start time; null when idle |
+| `last_job` | the job before, once one has ended: id, model, mode, the `steps` this machine ran of it, how its part `ended` (`finished`, `cancelled`, `failed`, `stepped-aside`, `stopped`), start and end; carried across a restart of the agent (F19) |
+| `fetching` | `{kind, model, bytes, total}` while the job in hand waits on a download: `model` measured from its folder every 2 s, with `total` the size the fetcher writes to `fetch.size` before its first byte (null until then), or `dataset` from the transfer every second, with the pool's size; null otherwise (F22) |
+| `cleared` | `{bytes, error, at}`, the answer to the last `clear.request` (F22) |
 | `gpu_name`, `vram_total_gb`, `vram_free_gb` | the card, as the agent measured it at start (with `DSCP_VRAM_LIMIT_GB` applied) |
 | `interfaces` | what the agent advertises (D28) |
 | `pairing` | `{code, expires_at}` after a `pair.request` |
@@ -91,6 +96,8 @@ Checked: the `.deb`'s entry, the Join card through the dev bridge (`?offer=<link
 ## Who runs the agent
 
 With *Run the worker from this app* on (the default), the app starts the bundled `dscp-worker agent` at launch when no live agent is publishing, with the settings as environment (`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID`, `DSCP_VRAM_LIMIT_GB`, `DSCP_ENROLMENT_SECRET`, `DSCP_TIER=2`).
+It starts nothing for no pool: until one is joined by link or a coordinator is set by hand, the window, the Pool page and the tray say *No pool yet* and offer Join, and no runtime is built (S10, U33).
+There is no default coordinator, and the web address defaults to the coordinator's own, which serves its pages (D36).
 On a machine that joined by link only the memory limit is passed, and the other four are removed from the agent's environment, since any of them would win over `pool.json`.
 Quit in the tray, or SIGTERM to the app (a logout), asks the agent to stop by SIGTERM on Unix or the `agent-stop-<pid>` file on Windows; the agent stops its trainer and detaches from the orchestrator.
 An agent that something else started - a lab machine's service - is watched and never started twice or stopped.

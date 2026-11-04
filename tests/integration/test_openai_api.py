@@ -96,6 +96,23 @@ async def test_a_serving_job_needs_no_prompts_and_takes_none():
         assert r.status_code == 422
 
 
+async def test_a_served_model_says_so_on_its_job():
+    """`serve` lived only inside the assignment's generate blob, so the job
+    page could not tell a served model from a batch of prompts and said "No
+    answers yet" for as long as it served (U38)."""
+    async with _app() as c:
+        job_id, _ = await _serve(c, batch=4)
+        job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
+        assert job["serve"] == {"slots": 4, "context": 256, "answering": 0, "waiting": 0}
+        listed = (await c.get("/api/v1/jobs")).json()["jobs"]
+        assert [j["serve"] for j in listed if j["job_id"] == job_id] == [job["serve"]]
+        r = await c.post("/api/v1/jobs", json={
+            "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
+            "seq_len": 256, "dtype": "bfloat16", "mode": "generate", "prompts": ["x"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["serve"] is None
+
+
 async def test_models_lists_what_is_served_and_stops_when_it_is_cancelled():
     async with _app() as c:
         assert (await c.get("/v1/models")).json() == {"object": "list", "data": []}
@@ -413,6 +430,27 @@ async def test_a_served_model_with_nowhere_to_go_tells_whoever_was_waiting():
         assert "stopped being served" in r.json()["error"]["message"]
 
 
+async def test_a_served_model_that_sleeps_ends_what_it_was_answering():
+    """Every machine of a served model went quiet, so the dispatcher put it
+    to sleep, and an answer its first stage was giving waited out the
+    two-minute token timeout for a 504 (I16). It ends at once as a 503, as
+    on a re-placement; a request nobody had taken waits for the wake."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        talking = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+        await _stage(c, job_id, first, [{"event": "token", "text": "Hel"}])
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        r = await asyncio.wait_for(talking, 5)
+        assert r.status_code == 503, r.text
+        assert "ask again" in r.json()["error"]["message"]
+
+
 async def test_a_full_queue_is_a_429_not_a_connection_left_open():
     from daemon.api.orchestrator import get_serving
     from daemon.scheduler.serving import MAX_WAITING_EACH
@@ -718,8 +756,6 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     """Nothing listened for the client before its first token, so a request
     an SDK gave up on at 60 s stayed in the line, counted against its
     person's sixteen, and was then generated for nobody (I9)."""
-    import time
-
     from daemon.api.orchestrator import get_serving
     from daemon.api.server import create_app
 
@@ -735,14 +771,17 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
         "client": ("127.0.0.1", 1), "server": ("test", 80),
     }
     asked = False
-    gone_at = time.monotonic() + 0.5
+    # The client hangs up once the test has seen it in the line: hanging up
+    # at a fixed time let a loaded machine queue and drop it between two
+    # looks, and the look then waited for ever.
+    in_line = asyncio.Event()
 
     async def receive():
         nonlocal asked
         if not asked:
             asked = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await asyncio.sleep(max(0.0, gone_at - time.monotonic()))
+        await in_line.wait()
         return {"type": "http.disconnect"}
 
     said: list[dict] = []
@@ -752,6 +791,8 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
 
     call = asyncio.create_task(create_app()(scope, receive, send))
     while not get_serving().waiting(job_id):
+        assert not call.done(), f"the request was answered without joining the line: {said}"
         await asyncio.sleep(0.01)
+    in_line.set()
     await asyncio.wait_for(call, timeout=10)
     assert get_serving().waiting(job_id) == 0, "the request left the line with its client"

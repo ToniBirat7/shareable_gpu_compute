@@ -1,15 +1,61 @@
 "use client";
 
+import Link from "next/link";
 import useSWR from "swr";
-import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
+import { Card, Chip, Empty, Page, Row, RowPairs, Span, Stat } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { FleetGrid, useNodeColor } from "@/components/fleet";
 import { JobQueue, PlanBar, useSelectedJob } from "@/components/jobs";
 import {
-  V1, compact, fetcher, jobTone, poolable,
+  V1, compact, fetcher, poolable,
   type DispatcherStatus, type Fleet, type Job,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+import { runState } from "@/lib/words";
+
+/** Where a new pool starts (F28). Every card on an empty Desk said what it
+ *  would show and none said what to do first. Shown only while the pool has
+ *  never had a job: a pool resting at night has jobs, and may have no
+ *  machine attached, and is not new. */
+function FirstRun({ machines }: { machines: number }) {
+  const steps = [
+    {
+      done: machines > 0, href: "/fleet/", title: "Add a machine",
+      how: "Make an invitation on Fleet, then run dscp join with its link on the machine.",
+    },
+    {
+      done: false, href: "/jobs/", title: "Submit a job",
+      how: "Preview it first: it is planned from config.json alone, and the preview makes nothing.",
+    },
+    {
+      done: false, href: "/runs/", title: "Watch it train",
+      how: "Its loss comes here, and anybody can follow it on Runs.",
+    },
+  ];
+  return (
+    <Card title="Start here" note="This goes once a job is submitted." className="mb-4">
+      <ol className="grid gap-3 md:grid-cols-3">
+        {steps.map((s, i) => (
+          <li key={s.title} className="flex gap-3">
+            <span className={`num mt-px shrink-0 text-[13px] ${s.done ? "text-[var(--ink-muted)]" : "text-[var(--signal)]"}`}>
+              {i + 1}
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href={s.href} className={`focusable text-[13px] underline-offset-2 hover:underline ${
+                  s.done ? "text-[var(--ink-3)]" : "text-[var(--ink)]"}`}>
+                  {s.title}
+                </Link>
+                {s.done && <Chip tone="good">Done</Chip>}
+              </div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--ink-3)]">{s.how}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
 
 export default function Desk() {
   const nodeColor = useNodeColor();
@@ -38,7 +84,7 @@ export default function Desk() {
 
   return (
     <Page
-      eyebrow="the array"
+      eyebrow="The array"
       title="One instrument, assembled from parts nobody owns alone"
       lede={
         <>
@@ -47,12 +93,13 @@ export default function Desk() {
         </>
       }
     >
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {fleet && jobs?.count === 0 && <FirstRun machines={fleet.count} />}
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Pooled free VRAM"
           value={fleet ? pooled.toFixed(1) : "-"}
           unit={fleet ? "GB" : undefined}
-          tone="signal"
+          tone={fleet?.count === 0 ? "muted" : "signal"}
           // "No cards reporting" was said before the pool had been asked, and
           // of a pool that could not be reached (U12).
           sub={
@@ -62,17 +109,17 @@ export default function Desk() {
                 ? `largest single card, ${biggest.toFixed(1)} GB`
                 : workers.length > 0
                   ? "no card is taking work"
-                  : "no cards reporting"
+                  : "nobody is attached right now"
           }
-          delay={0}
         />
         <Stat
           label="Dispatchable"
           value={fleet ? fleet.dispatchable : "-"}
           unit={fleet ? `of ${fleet.count}` : undefined}
-          tone={fleet && fleet.dispatchable === 0 ? "crit" : "ink"}
-          sub="only healthy nodes may be given work"
-          delay={60}
+          // Red for machines that are here and cannot work. Nobody here is the
+          // pool between sessions, every evening, and is not a fault (D23, U31).
+          tone={!fleet ? "ink" : fleet.count === 0 ? "muted" : fleet.dispatchable === 0 ? "crit" : "ink"}
+          sub={fleet?.count === 0 ? "nobody is attached right now" : "only healthy nodes may be given work"}
         />
         <Stat
           label="Jobs running"
@@ -80,7 +127,6 @@ export default function Desk() {
           unit={jobs ? `of ${jobs.count}` : undefined}
           tone={running > 0 ? "signal" : "muted"}
           sub={!disp ? "" : disp.running ? `watched every ${disp.interval_s}s` : "nothing is watching"}
-          delay={120}
         />
         <Stat
           label="Ledger"
@@ -90,45 +136,51 @@ export default function Desk() {
           // Every job debits its submitter exactly what it credited the pool, so
           // a non-zero net means an entry lost its counterpart.
           sub={credits ? (credits.net === 0 ? "balanced" : `net ${credits.net}, not balanced`) : ""}
-          delay={180}
         />
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-2">
-          <Card
-            title={job ? `${job.model_name} loss` : "Loss"}
-            note={job?.job_id}
-            right={job ? <Chip tone={jobTone(job.state)}>{job.state}</Chip> : null}
-          >
-            {job && Object.keys(job.progress.losses).length > 0 ? (
-              <>
-                <LossChart losses={job.progress.losses} height={200} />
-                {stages.length > 0 && (
-                  <div className="mt-4 border-t border-[var(--line)] pt-3.5">
-                    <div className="overline mb-2 text-[9px]">How the model is cut</div>
-                    <PlanBar groups={job.plan?.assignments ?? []} layers={job.layers} />
-                  </div>
-                )}
-              </>
-            ) : (
+      {/* Three rows, so that no column ends a screen short of its neighbour
+          whatever the pool's size: the curve beside the queue and the pool,
+          the curve taking the height they need; the machines at full width;
+          how the pool runs at full width. In two columns the machine cards
+          sat under the curve and the side column ended 293 px early with four
+          machines, and later still with eight. */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card
+          className="flex flex-col lg:col-span-2" bodyClass="flex flex-1 flex-col p-4"
+          title={job ? `${job.model_name} loss` : "Loss"}
+          note={job?.job_id}
+          right={job ? <Chip tone={runState(job).tone}>{runState(job).label}</Chip> : null}
+        >
+          {job && Object.keys(job.progress.losses).length > 0 ? (
+            <>
+              <LossChart losses={job.progress.losses} height={200} fill />
+              {stages.length > 0 && (
+                <div className="mt-4 border-t border-[var(--line)] pt-3.5">
+                  <div className="overline mb-2">How the model is cut</div>
+                  <PlanBar groups={job.plan?.assignments ?? []} layers={job.layers} />
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex flex-1 flex-col justify-center">
               <Empty
                 title={jobs ? "Nothing training right now" : unreachable ? "The coordinator is not answering" : "Reading the pool"}
                 body="Losses reach here the long way round: the trainer prints them, the supervisor forwards the lines it was already reading, and the orchestrator folds them into the job."
               />
-            )}
-          </Card>
-
-          <FleetGrid compactView />
-        </div>
+            </div>
+          )}
+        </Card>
 
         <div className="space-y-4">
           <JobQueue selected={selected} onSelect={select} max={6} />
 
-          <Card title="The pool, by machine" note="free VRAM, cold; held, warm">
+          {/* The bar is each machine's free memory. Its note promised a warm "held"
+              part as well, which nothing here draws (F28). */}
+          <Card title="The pool, by machine" note="free GPU memory on each machine">
             {workers.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-muted)]">
-                {fleet ? "No workers." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
+              <p className="text-[13px] text-[var(--ink-muted)]">
+                {fleet ? "Nobody is attached right now." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
               </p>
             ) : (
               <>
@@ -161,46 +213,63 @@ export default function Desk() {
               </>
             )}
           </Card>
-
-          {disp && (
-            <Card title="Dispatcher" note="plans what can be planned, fails what has gone quiet">
-              <Row label="Ticks" value={disp.ticks} />
-              <Row label="Restarts allowed" value={disp.max_restarts} />
-              <Row label="Stall threshold" value={`${disp.stall_after_s}s`} />
-              <Row label="Must start within" value={`${disp.start_within_s}s`} />
-              {disp.last.recovered.length > 0 && (
-                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--warn)]">
-                  {disp.last.recovered[0].reason}
-                </p>
-              )}
-              {disp.last.failed.length > 0 && (
-                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--crit)]">
-                  {disp.last.failed[0].reason}
-                </p>
-              )}
-            </Card>
-          )}
-
-          {fleet && (
-            <Card title="Links">
-              <Row
-                label="Measured"
-                value={
-                  fleet.unmeasured_links === 0
-                    ? "all"
-                    : `${fleet.unmeasured_links} unmeasured`
-                }
-                tone={fleet.unmeasured_links === 0 ? "good" : "warn"}
-              />
-              {/* A plan of one stage a group has no boundary to send one over. */}
-              <Row label="Activation per boundary" value={
-                !job?.plan ? "-"
-                  : job.plan.stages_per_group > 1 ? `${compact(job.plan.activation_bytes)}B`
-                  : "none"
-              } />
-            </Card>
-          )}
         </div>
+      </div>
+
+      <div className="mt-4 space-y-4">
+        <FleetGrid compactView />
+
+        {(disp || fleet) && (
+          <Card title="How the pool runs" note="the dispatcher's limits, and the links between machines">
+            <RowPairs>
+              {disp && (
+                <>
+                  <Row label="Ticks" value={disp.ticks} />
+                  <Row label="Restarts allowed" value={disp.max_restarts} />
+                  <Row label="Stall threshold" value={`${disp.stall_after_s}s`} />
+                  <Row label="Must start within" value={`${disp.start_within_s}s`} />
+                </>
+              )}
+              {fleet && (
+                <>
+                  <Row
+                    label="Measured between machines"
+                    // "all", in green, on a pool of one machine or none was
+                    // true of no link and read as good news.
+                    value={
+                      fleet.count < 2
+                        ? "no two machines yet"
+                        : fleet.unmeasured_links === 0
+                          ? "all"
+                          : `${fleet.unmeasured_links} unmeasured`
+                    }
+                    tone={fleet.count < 2 ? "muted" : fleet.unmeasured_links === 0 ? "good" : "warn"}
+                  />
+                  {/* A plan of one stage a group has no boundary to send one over. */}
+                  <Row label="Activation per boundary" value={
+                    !job?.plan ? "-"
+                      : job.plan.stages_per_group > 1 ? `${compact(job.plan.activation_bytes)}B`
+                      : "none"
+                  } />
+                </>
+              )}
+            </RowPairs>
+            {disp && (
+              <>
+                {disp.last.recovered.length > 0 && (
+                  <p className="mt-2 text-[12px] leading-relaxed text-[var(--warn)]">
+                    {disp.last.recovered[0].reason}
+                  </p>
+                )}
+                {disp.last.failed.length > 0 && (
+                  <p className="mt-2 text-[12px] leading-relaxed text-[var(--crit)]">
+                    {disp.last.failed[0].reason}
+                  </p>
+                )}
+              </>
+            )}
+          </Card>
+        )}
       </div>
     </Page>
   );

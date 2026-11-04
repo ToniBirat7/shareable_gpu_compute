@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 import { ThemeToggle } from "@dash/components/theme";
 
-import { localStatus, onOffered, takeOffered } from "./api";
+import { hasPool as askHasPool, localStatus, onOffered, takeOffered } from "./api";
 import { Machine } from "./pages/Machine";
 import { Network } from "./pages/Network";
 import { Pool } from "./pages/Pool";
@@ -23,7 +23,9 @@ export function App() {
   // The one poll every page shares. A local file read, so two seconds is cheap,
   // and it stops while the window is hidden.
   const { data: status, refresh } = usePoll(localStatus, 2_000);
-  const st = describe(status);
+  // Asked again on each page change: joining and leaving are on Settings.
+  const { data: hasPool = true } = usePoll(askHasPool, 5_000, page);
+  const st = describe(status, hasPool);
   // A join link clicked outside the app: shown on the Join card, not joined.
   const [offered, setOffered] = useState("");
   useEffect(() => {
@@ -46,7 +48,7 @@ export function App() {
           </span>
           <span className="leading-none">
             <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
-            <span className="overline mt-1 block text-[8.5px]">SHARED COMPUTE</span>
+            <span className="overline mt-1 block">Shared compute</span>
           </span>
         </div>
         <div className="flex flex-1 flex-col gap-0.5 p-2">
@@ -61,25 +63,25 @@ export function App() {
                 <Icon size={15} strokeWidth={active ? 2.2 : 1.8} className={active ? "text-[var(--signal)]" : ""} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-medium leading-tight">{label}</span>
-                  <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-muted)]">{hint}</span>
+                  <span className="block truncate text-[11px] leading-tight text-[var(--ink-muted)]">{hint}</span>
                 </span>
               </button>
             );
           })}
         </div>
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] p-3">
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] px-3.5 py-3">
           <span className="flex min-w-0 items-center gap-2">
             <Dot tone={st.tone} live={st.live} />
-            <span className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>
+            <span role="status" className="truncate text-[12px] text-[var(--ink-2)]">{st.word}</span>
           </span>
           <ThemeToggle />
         </div>
       </nav>
       <main id="main" className="min-w-0 flex-1 overflow-y-auto">
         <PageGuard key={page}>
-          {page === "machine" && <Machine status={status} onChange={refresh} />}
+          {page === "machine" && <Machine status={status} hasPool={hasPool} onChange={refresh} onSettings={() => setPage("settings")} />}
           {page === "network" && <Network status={status} />}
-          {page === "pool" && <Pool status={status} />}
+          {page === "pool" && <Pool status={status} hasPool={hasPool} onSettings={() => setPage("settings")} />}
           {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}
         </PageGuard>
       </main>

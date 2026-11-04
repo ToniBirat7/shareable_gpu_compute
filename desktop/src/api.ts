@@ -34,6 +34,8 @@ export interface LocalStatus {
     job_id: string; model: string; mode: string; group: number;
     stage: number; total_stages: number; layers: [number, number]; started_at: number;
   } | null;
+  /** The job before, once one has ended (F19). Absent from an older worker. */
+  last_job?: LastJob | null;
   gpu_name: string;
   vram_total_gb: number;
   vram_free_gb: number;
@@ -45,12 +47,32 @@ export interface LocalStatus {
   problem: string;
   /** What `dscp storage` prints, measured every few minutes; null before the first. */
   storage?: import("@dash/components/storage").StorageReport | null;
+  /** A download the job in hand waits on (F22); `total` is null while the size
+   *  is not known. Absent or null otherwise. */
+  fetching?: { kind: "model" | "dataset"; model: string; bytes: number; total: number | null } | null;
+  /** The agent's answer to the last "Free N GB": what it gave back, or why not. */
+  cleared?: { bytes: number; error: string; at: number } | null;
   /** The runtime this agent builds before it joins, by step; absent or null otherwise. */
   runtime_build?: { phase: string; step: number; steps: number; started_at: number } | null;
+  /** When the owner's pause ends by itself (F17), from the app's own pause
+   *  file; absent for a pause until resumed. */
+  paused_until?: number;
   /** Written recently by a live agent. A stale file is a dead agent's last word. */
   fresh: boolean;
   /** This app started the agent, so quitting it stops sharing. */
   managed: boolean;
+}
+
+/** The job this machine held last, and how its part in it ended. */
+export interface LastJob {
+  job_id: string;
+  model: string;
+  mode: string;
+  /** Steps this machine ran of it. */
+  steps: number;
+  ended: "finished" | "cancelled" | "failed" | "stepped-aside" | "stopped";
+  started_at: number;
+  ended_at: number;
 }
 
 export interface Settings {
@@ -72,11 +94,20 @@ async function dev<T>(path: string): Promise<T> {
 export const localStatus = (): Promise<LocalStatus | null> =>
   inApp ? invoke<LocalStatus | null>("local_status") : dev<LocalStatus>("status").catch(() => null);
 
-export const setPaused = (paused: boolean): Promise<unknown> =>
-  inApp ? invoke("set_paused", { paused }) : dev(`pause?on=${paused ? 1 : 0}`);
+/** Pause for an hour, until tomorrow morning, or until resumed; or resume.
+ *  When it ends is worked out on the Rust side, on this machine's clock. */
+export type PauseSpan = "hour" | "tomorrow";
+
+export const setPaused = (paused: boolean, span?: PauseSpan): Promise<unknown> =>
+  inApp ? invoke("set_paused", { paused, span: span ?? null })
+        : dev(`pause?on=${paused ? 1 : 0}${span ? `&span=${span}` : ""}`);
 
 export const requestPairing = (): Promise<unknown> =>
   inApp ? invoke("request_pairing") : dev("pair");
+
+/** Ask the agent to empty its downloads, as `dscp storage clear` does (F22). */
+export const freeSpace = (): Promise<unknown> =>
+  inApp ? invoke("free_space") : dev("free");
 
 /** A GET under the orchestrator's `/api/v1`, e.g. `api("workers")`. */
 export const api = <T>(path: string): Promise<T> =>
@@ -99,6 +130,10 @@ export interface JoinedPool {
 
 export const getPool = (): Promise<JoinedPool | null> =>
   inApp ? invoke<JoinedPool | null>("get_pool") : dev<JoinedPool | null>("pool");
+
+/** Whether there is a pool to work for, joined or set by hand (S10). */
+export const hasPool = (): Promise<boolean> =>
+  inApp ? invoke<boolean>("has_pool") : dev<boolean>("has-pool");
 
 /** Join from a pasted link, or a code and the coordinator's address. */
 export const joinPool = (link: string, at: string): Promise<JoinedPool> =>
@@ -125,6 +160,14 @@ export const leavePool = (): Promise<unknown> =>
 
 export const startAgent = (): Promise<unknown> =>
   inApp ? invoke("start_agent") : Promise.resolve();
+
+/** Restart the agent this app runs (F21); refused for one it does not. */
+export const restartAgent = (): Promise<unknown> =>
+  inApp ? invoke("restart_agent") : dev("restart");
+
+/** The last lines of the agent's own output since it last started (F21). */
+export const agentLog = (): Promise<string> =>
+  inApp ? invoke<string>("agent_log") : dev<{ log: string }>("log").then((r) => r.log);
 
 export async function openUrl(url: string): Promise<void> {
   if (inApp) {

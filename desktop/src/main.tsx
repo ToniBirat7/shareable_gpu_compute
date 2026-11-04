@@ -13,12 +13,15 @@ import { App } from "./App";
 
 // Before first paint, as the dashboard's ThemeScript does - here as module code,
 // because the app's content security policy allows no inline script.
+// With no choice made, the system's own setting decides (U25).
+let theme: string | null = null;
 try {
-  const t = localStorage.getItem("dscp-theme");
-  if (t) document.documentElement.setAttribute("data-theme", t);
+  theme = localStorage.getItem("dscp-theme");
 } catch {
-  /* storage unavailable: dark, the default */
+  /* storage unavailable: the system's setting */
 }
+if (!theme && window.matchMedia?.("(prefers-color-scheme: light)").matches) theme = "light";
+if (theme) document.documentElement.setAttribute("data-theme", theme);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

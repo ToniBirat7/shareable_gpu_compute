@@ -3,7 +3,7 @@
 import useSWR from "swr";
 import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
 import { useNodeColor } from "@/components/fleet";
-import { V1, compact, fetcher, type Balance } from "@/lib/orchestrator";
+import { V1, VERIFIED_MEANS, compact, fetcher, type Balance } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 interface Credits {
@@ -22,12 +22,18 @@ export default function LedgerPage() {
   const totalFlops = rows.reduce((a, r) => a + Math.max(r.flops, 0), 0);
   const microbatches = rows.reduce((a, r) => a + r.microbatches, 0);
   const uncorroborated = rows.filter((r) => r.balance !== r.verified_credits).length;
+  // Paid nothing, so no sum shows them: a refused machine read 0 of 0, "all"
+  // verified, under "all corroborated" (U32).
+  const refused = rows.filter((r) => (r.refused ?? 0) > 0).length;
+  // Until the ledger answers there is nothing to count: it read "Nothing has
+  // settled yet" and 0 FLOP while it loaded, U12's class on this page (U36).
+  const unknown = error ? "the coordinator is not answering" : "reading the ledger";
 
   return (
     <Page
-      eyebrow="ledger"
+      eyebrow="Ledger"
       title="Credit meters finished work, not time attached"
-      lede={
+      notes={
         <>
           A node that joins a pipeline group and leaves mid-step has negative value: it stalled
           every other node in the group and forced a recovery. Per-second accrual pays exactly that
@@ -36,21 +42,24 @@ export default function LedgerPage() {
         </>
       }
     >
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Nodes with a balance" value={data?.nodes ?? "-"} sub={`${earners.length} in credit`} />
-        <Stat label="Work metered" value={compact(totalFlops)} unit="FLOP" tone="signal" delay={60}
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Nodes with a balance" value={data?.nodes ?? "-"}
+              sub={data ? `${earners.length} in credit` : unknown} />
+        <Stat label="Work metered" value={data ? compact(totalFlops) : "-"} unit={data ? "FLOP" : undefined}
+              tone={data ? "signal" : "ink"}
               sub="6ND over the parameters each stage held" />
-        <Stat label="Micro-batches" value={microbatches.toLocaleString()} delay={120}
+        <Stat label="Micro-batches" value={data ? microbatches.toLocaleString() : "-"}
               sub="the unit D14 actually pays for" />
         <Stat
-          label="Ledger balances"
-          value={data ? (data.net === 0 ? "yes" : "no") : "-"}
-          tone={data && data.net !== 0 ? "crit" : "good"}
-          delay={180}
+          label="Ledger"
+          value={data ? (data.net === 0 ? "Balanced" : "Out of balance") : "-"}
+          tone={!data ? "ink" : data.net !== 0 ? "crit" : "good"}
           // Every job debits its submitter exactly what it credited the pool.
           // One nobody submitted bills no one, and is said apart.
           sub={
-            data && data.net !== 0
+            !data
+              ? unknown
+              : data.net !== 0
               ? `net ${data.net}, an entry lost its counterpart`
               : data?.unbilled
                 ? `every debit has its credit; ${data.unbilled.toFixed(2)} earned on jobs nobody submitted bills no one`
@@ -65,28 +74,35 @@ export default function LedgerPage() {
           title="Balances"
           note={error && data ? "not answering; its last answer" : undefined}
           right={
-            uncorroborated > 0 ? (
+            refused > 0 ? (
+              <Chip tone="crit">{refused} failed a spot-check</Chip>
+            ) : uncorroborated > 0 ? (
               <Chip tone="warn">{uncorroborated} partly uncorroborated</Chip>
             ) : rows.length ? (
               <Chip tone="good">all corroborated</Chip>
             ) : null
           }
-          footer="Verified means a stage's step count matched the group that ran beside it in lockstep, and a stage is paid the median of its group. That is a real check on a real lie. It is not a check of the arithmetic, which needs the same microbatch computed twice; D14 requires that comparison to use a tolerance rather than a hash, because Spike 2b measured honest peers on different CPUs producing float32 gradients differing by up to 1.49e-08."
+          footer={
+            VERIFIED_MEANS +
+            " Recomputed arithmetic is compared within a tolerance, not by hash: honest machines on" +
+            " different CPUs differ in the last bits (D14, Spike 2b)."
+          }
         >
           {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} />}
-          {rows.length === 0 && !error && (
+          {!data && !error && <p className="text-[13px] text-[var(--ink-muted)]">Reading the ledger</p>}
+          {data && rows.length === 0 && (
             <Empty
               title="Nothing has settled yet"
               body="A job settles when it finishes, one way or the other. A failed run is still paid for the steps it completed: twenty of twenty-four is twenty steps of real work."
             />
           )}
           {rows.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
+            <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Balances by machine">
+              <table className="w-full whitespace-nowrap text-[12px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
                 <thead>
                   <tr className="border-b border-[var(--line)] text-left">
-                    {["Node", "Balance", "Verified", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
-                      <th key={h} className={`overline pb-1.5 text-[9px] font-medium ${i > 0 ? "text-right" : ""}`}>
+                    {["Node", "Balance (credits)", "Verified (credits)", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
+                      <th key={h} className={`overline pb-1.5 font-medium ${i > 0 ? "text-right" : ""}`}>
                         {h}
                       </th>
                     ))}
@@ -101,11 +117,15 @@ export default function LedgerPage() {
                           <span className="num text-[var(--ink-2)]">{r.node_id}</span>
                         </span>
                       </td>
-                      <td className={`num py-1.5 text-right ${r.balance < 0 ? "text-[var(--hot)]" : "text-[var(--good)]"}`}>
+                      <td className={`num py-1.5 text-right ${r.balance < 0 ? "text-[var(--hot)]" : r.balance > 0 ? "text-[var(--good)]" : "text-[var(--ink-3)]"}`}>
                         {r.balance.toFixed(6)}
                       </td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">
-                        {r.verified_credits === r.balance ? "all" : r.verified_credits.toFixed(6)}
+                        {(r.refused ?? 0) > 0 ? (
+                          <span className="text-[var(--crit)]">
+                            {r.refused} refused
+                          </span>
+                        ) : r.verified_credits === r.balance ? "all" : r.verified_credits.toFixed(6)}
                       </td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">{compact(r.flops)}</td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">{r.microbatches}</td>
@@ -121,7 +141,7 @@ export default function LedgerPage() {
         <div className="space-y-4">
           <Card title="Share of the work" note="who actually did it">
             {earners.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-muted)]">Nothing earned yet.</p>
+              <p className="text-[13px] text-[var(--ink-muted)]">{data ? "Nothing earned yet." : "Reading the ledger."}</p>
             ) : (
               <>
                 <Span
@@ -152,7 +172,7 @@ export default function LedgerPage() {
             )}
           </Card>
 
-          <Card title="The unit" bodyClass="p-4 text-[12px] leading-relaxed text-[var(--ink-2)]">
+          <Card title="The unit" bodyClass="p-4 text-[13px] leading-relaxed text-[var(--ink-2)]">
             <p>
               One credit is one PFLOP of finished work. A stage holding{" "}
               <span className="num text-[var(--ink)]">L</span> layers over{" "}

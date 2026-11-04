@@ -17,17 +17,17 @@ export function transportOf(protocol: string, hostname: string): Kind {
 const SAID: Record<Kind, { tone: "good" | "neutral" | "warn"; label: string; why: string }> = {
   https: {
     tone: "good",
-    label: "encrypted",
+    label: "Encrypted",
     why: "This page is served over HTTPS, on a certificate the pool's owner supplied.",
   },
   local: {
     tone: "neutral",
-    label: "this machine",
+    label: "This machine",
     why: "This page comes from this machine, so the browser's side of it crosses no network.",
   },
   plain: {
     tone: "warn",
-    label: "not encrypted",
+    label: "Not encrypted",
     why:
       "This page is served over plain HTTP: anything typed into it, the owner's token included, " +
       "crosses the network readable. A browser cannot check the pool's own key, so use the page " +

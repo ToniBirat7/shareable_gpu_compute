@@ -290,6 +290,26 @@ async def test_a_session_is_recorded_from_attaching_to_leaving(client, tmp_path)
     assert body["attended"]["hours_per_day"] >= 0.0
 
 
+async def test_attendance_is_a_share_of_the_time_watched_not_of_a_week(client, tmp_path):
+    """Attended time was divided by the whole week's window whatever the
+    pool's age, so a machine attached for every minute of a new pool's first
+    hour read as 0.14 hours a day, and every run on the board as months long.
+    The span says how long that is out of, so a caller can tell an hour's
+    measurement from a week's."""
+    import time
+
+    from daemon.api import orchestrator
+    from daemon.api.orchestrator import reset_state
+
+    reset_state(str(tmp_path / "s.db"))
+    assert orchestrator._store is not None
+    orchestrator._store.open_session("lab0", time.time() - 3600.0, tier=1)
+
+    body = (await client.get("/api/v1/sessions")).json()
+    assert 23.9 < body["attended"]["hours_per_day"] <= 24.0
+    assert 0.99 < body["observed_h"] < 1.01
+
+
 async def test_a_job_says_how_long_it_is_meant_to_be(client):
     """`stages[].steps` carries the same number and only once a trainer has
     reported it, so a planned job could not say how far it had to go. Anything
@@ -1862,7 +1882,7 @@ async def test_a_public_job_keeps_the_whole_pool(client):
     assert body["dataset_privacy"] == "public" and body["tier1_only"] is False
     # No volunteer was excluded, which is the observable difference. Which
     # machines the solver then picks is D6's business and tested there.
-    assert not [w for w in body["warnings"] if "volunteer" in w], body["warnings"]
+    assert not [w for w in body["warnings"] if "excluded" in w], body["warnings"]
 
 
 @pytest.mark.anyio
@@ -1897,7 +1917,7 @@ async def test_an_operator_can_keep_a_public_job_on_the_lab_machines(client):
     body = r.json()
     assert body["dataset_privacy"] == "public" and body["tier1_only"] is True
     assert all(s["node_id"].startswith("lab") for s in body["progress"]["stages"])
-    assert any("volunteer" in w for w in body["warnings"]), body["warnings"]
+    assert any("excluded, planned on" in w for w in body["warnings"]), body["warnings"]
 
 
 @pytest.mark.anyio

@@ -29,6 +29,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 blake2 = { version = "0.10", default-features = false }
 hex = "0.4"
+# A pause "until tomorrow morning" is a time on this machine's clock (F17).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM to the agent this app started: the agent stops its trainer cleanly on

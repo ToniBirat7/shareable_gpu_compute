@@ -23,6 +23,8 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
 | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
+| `POST /jobs/plan` | a dry run: the split a submission would get, or why not, keeping nothing (F8) |
+| `GET /jobs/{id}/timeline` | each change of the job's state, when, by whom and why (F2) |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
 | `GET /events` | live `job_progress` events, including the reporting group's `throughput` |
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
@@ -33,6 +35,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /replica`, `GET /replica/roster`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
 | `GET /pool`, `POST /pool/prove`, `GET /pool/claim` | which pool this is and at which term, a signature over a caller's nonce that shows it holds the pool's key (D36), and what a machine in the pool's place shows instead (D37) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
+| `GET /invites`, `DELETE /invites/{id}` | the invitations handed out, and taking one back (F6) |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
 | `POST /devices/{id}/tier` | the owner makes a machine an anchor, or stops it being one |
 | `POST`, `DELETE /devices/{id}/refuse` | the owner puts a machine out for good, or lets it back |
@@ -57,6 +60,93 @@ In `GET /api/v1/credits`, `net` sums the entries of jobs with a submitter, and a
 A job nobody submitted pays the pool and bills no one (D22), so its credit is `unbilled`, apart from the net.
 
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
+
+## Why a machine has no work (F20)
+
+Each machine in `GET /api/v1/workers` carries `idle_reason`: null while it holds a stage or is evaluating a finished job, otherwise one code.
+
+| `idle_reason` | when |
+|---|---|
+| `paused` | its owner paused it (`yield_reason` includes `paused`) |
+| `stepped-aside` | a guard fired: on battery, running hot, full screen, a busy GPU (`yield_reason` says which) |
+| `unwell` | not offered work for its health: suspect, draining, migrating or unheard of |
+| `no-job` | nothing is running or waiting in the pool |
+| `too-little-memory` | its usable memory (free less the 0.7 GB the planner reserves) is below the smallest stage of every job running or planned |
+| `standing-by` | a running training job takes new machines at its next outer sync (D17), or a job waits to be placed or woken |
+| `excluded` | jobs run without it and will not grow to it, as a served model does not |
+
+Read off the jobs as they stand; nothing is decided by asking.
+The codes are `jobs.IDLE_REASONS`; a page shows a code it does not know as it came.
+
+## A dry run (F8)
+
+    POST /api/v1/jobs/plan      (the operator token; the body of POST /jobs)
+
+    {"fits": true, "reason": "", "problem": null, "credits": 0.412,
+     "warnings": [],
+     "plan": {"groups": 2, "stages_per_group": 1, "activation_bytes": 2097152,
+              "slowest_boundary_seconds": null,
+              "assignments": [{"group": 0, "stages": [{"node_id": "lab-a", "layers": [0, 36],
+                "holds_embedding": true, "holds_head": true, "bytes_required": 6012954214}]}, ...]}}
+
+    {"fits": false, "reason": "no Tier 1 machine is online to anchor the job",
+     "problem": {"code": "job-needs-lab", "kind": "...", "sentence": "...", "remedy": "..."},
+     "plan": null, "warnings": [], "credits": null}
+
+What `POST /jobs` would decide with that body now, through the same admission, credit floor, planner, Tier 1 fallback and disk check, and none of it kept: no job, no audit line, nothing on any page.
+A refusal says what the submission's would, word for word, so a job that would not fit leaves no rejected job behind.
+`plan` is shaped as a job's `plan`; `credits` is D22's estimate on the Tier 1 plan admission checks a balance against, null when there is none.
+200 whether or not it fits; 422 for what a submission refuses before planning.
+The pool can change between a dry run and the submission; the submission's answer is the one that counts.
+
+## A job's timeline (F2)
+
+    GET /api/v1/jobs/{job_id}/timeline      (open, as the job is)
+
+    {"job_id": "3f1c9a0b7d2e", "events": [
+      {"at": 1793788943.22, "was": "new", "kind": "queued", "by": "operator", "why": ""},
+      {"at": 1793788943.23, "was": "queued", "kind": "admitted", "by": "dispatcher",
+       "why": "anchored on 2 Tier 1 machines"},
+      {"at": 1793788943.24, "was": "admitted", "kind": "planned", "by": "dispatcher", "why": "..."},
+      {"at": 1793789011.80, "was": "planned", "kind": "running", "by": "lab-a", "why": "..."},
+      {"at": 1793792400.00, "was": "running", "kind": "cancelled", "by": "operator",
+       "why": "wrong dataset"}]}
+
+One event per change of state, oldest first.
+`kind` is the state entered and `was` the state left (`new` for the first): a wake reads as `was: hibernating`, a recovery as `was: running` into `admitted`.
+`by` is `operator` (submit, cancel, revive), the node whose report made the change (a stage's first step, a failure, the end), or `dispatcher` for everything its loop and planner decide.
+`why` is the job's reason as it stood.
+Kept in the store's `job_events`, the same record as the `dscp.audit` channel's `job state changed` lines, which now carry `by` too; a job older than the table has no events.
+The job itself carries `submitted_at` (wall clock, the store's `created_at`) and `submitter`, the credit account it was submitted for, `null` for an anonymous job (F10).
+
+## The invitations handed out (F6)
+
+    GET /api/v1/invites                  (the operator token)
+
+    {"invites": [{"id": "9c41d07ab25e33f0", "tier": 2, "code_hint": "GPU-7X2K",
+                  "created_at": 1793788943.2, "expires_at": 1793875343,
+                  "uses": 3, "revoked_at": 0, "state": "open"}]}
+
+    DELETE /api/v1/invites/{id}          (the operator token)
+
+    {"id": "9c41d07ab25e33f0", "revoked": true, "state": "revoked"}
+
+Newest first, at most 200. `state` is `open`, `expired` or `revoked`; `uses` counts the machines that enrolled by it, since one code on a projector is how a room joins.
+The list never carries the token or the whole code: `id` is a digest of the token and `code_hint` the code's first group, so a copy of the store (D37) lets nobody in.
+After a revoke its link is refused at `POST /devices/enrol` (401, as for any invitation that is not valid) and its code at `POST /invites/claim` (404, the one answer); a machine already in by it stays in.
+`revoked` is false when it already was; 404 for an id that names nothing; 503 on a coordinator that keeps no store.
+Invitations minted before this record existed are not listed and cannot be revoked; they run out within a week.
+
+## Reviving a rejected job
+
+    POST /api/v1/jobs/{job_id}/revive?reason=...      (the operator token)
+
+    {"job_id": "...", "state": "hibernating", "resume_step": 4460}
+
+For a rejection that was the pool's absence and not the job's fault, found after the fact (D24).
+The job goes back to sleep at its frozen resume point and wakes on the ordinary morning path once the pool can hold it.
+409 when the job is not rejected, or has no frozen checkpoint at its `resume_step`.
+What the rejection paid stays paid; the work after the wake is paid when the job ends.
 
 ## Cancelling a job
 
@@ -911,11 +1001,12 @@ A model split across the pool answers at the coordinator's own address, in the s
 A serving job is placed like any generation job and then stays loaded until it is cancelled (`DELETE /api/v1/jobs/{id}`).
 `/v1/models` lists the models with a serving job that has not ended; `model` in a request is that job's `model_name`.
 `seq_len` is the context the placement is sized for, prompt and answer together: a longer prompt is refused with 400 `context_length_exceeded`, and `max_tokens` is cut to what is left.
+The job's JSON carries `serve`: `{slots, context, answering, waiting}`, the conversations it takes at once, their length, how many a stage is answering now and how many wait for a row (F11); null on any other job.
 
 Point a client at it by changing the base URL:
 
     from openai import OpenAI
-    client = OpenAI(base_url="http://<coordinator>:47615/v1", api_key="<operator token>")
+    client = OpenAI(base_url="http://<coordinator>:47615/v1", api_key="<a key, from Chat or dscp coordinator key add>")
     for chunk in client.chat.completions.create(model="SmolLM2-360M-Instruct", stream=True,
                                                 messages=[{"role": "user", "content": "Hello"}]):
         ...

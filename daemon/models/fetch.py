@@ -330,7 +330,7 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
 
 def fetch(
     repo: str, root: Path, *, cap_gb: float = 0.0, name: str = "",
-    force: bool = False, base: str = "",
+    force: bool = False, base: str = "", total_file: Path | None = None,
 ) -> dict[str, Any]:
     """Ensure `repo` is present and correct under `root`. Returns what it did.
 
@@ -342,6 +342,10 @@ def fetch(
     model_dir = root / name
     files = manifest(repo, base)
     needed = sum(f.size for f in files)
+    if total_file is not None:
+        # For a caller drawing the download (F22): it measures the folder,
+        # which cannot say what it will come to, and this knows already.
+        total_file.write_text(str(needed), encoding="utf-8")
 
     if not force:
         problems = verify(model_dir, files)
@@ -417,6 +421,8 @@ def main() -> int:
     ap.add_argument("--cap-gb", type=float,
                     default=float(os.environ.get("DSCP_MAX_CACHE_GB", "0") or 0))
     ap.add_argument("--force", action="store_true", help="fetch even if it verifies")
+    ap.add_argument("--total-file", default="",
+                    help="write the model's size in bytes here before downloading")
     ap.add_argument("--verify-only", action="store_true",
                     help="check what is on disk against its stored manifest and exit")
     args = ap.parse_args()
@@ -431,6 +437,7 @@ def main() -> int:
             return 0 if not problems else 1
         print(json.dumps(fetch(
             args.repo, root, cap_gb=args.cap_gb, name=args.name, force=args.force,
+            total_file=Path(args.total_file) if args.total_file else None,
         )))
     except (FetchError, CacheError) as exc:
         print(json.dumps({"error": str(exc)}))

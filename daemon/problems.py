@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any
 
 KINDS = ("fixing-itself", "one-action", "cannot-run")
+# What the desktop app can do itself for a `one-action` problem, as a button
+# beside the remedy (F16): empty the downloads, restart the worker it runs
+# (which builds a failed runtime again), or join from Settings. The page does
+# none of them; a laptop's disk is not the page's to free.
+ACTIONS = ("free-space", "restart-worker", "join")
 CATALOGUE: dict[str, dict[str, str]] = json.loads(
     Path(__file__).with_name("problems.json").read_text(encoding="utf-8")
 )

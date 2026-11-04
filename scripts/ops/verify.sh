@@ -96,6 +96,10 @@ stage "audit"           ./scripts/ops/audit.sh
 
 if [ "$FAST" -eq 0 ] && [ -d dashboard/node_modules ]; then
   stage "tsc"           npx --prefix dashboard tsc --noEmit --project dashboard
+  # The pages in Chromium against a demo pool, from this checkout's export
+  # (`tests/integration/test_pages.py`). On the host: the test image has no
+  # browser, so the pytest stage above skips them.
+  stage "pages"         bash -c 'cd dashboard && DSCP_EXPORT=1 npx next build >/dev/null && cd .. && uv run -q --extra dev pytest tests/integration/test_pages.py -q'
 elif [ "$FAST" -eq 0 ]; then
   NAMES+=("tsc"); RESULTS+=("skipped: dashboard/node_modules absent, run npm install")
 fi

@@ -97,7 +97,7 @@ from daemon.scheduler.jobs import (
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
-from daemon.scheduler.topology import TIER_LAB, TopologyError
+from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
 
@@ -933,6 +933,7 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
 def list_workers(request: Request) -> dict[str, Any]:
     views = _registry.snapshot()
     now = time.time()
+    idle = _jobs.idle_reasons(views)
     return {
         "count": len(views),
         # Machines turned away at the door in the last hour. The owner's alone:
@@ -989,6 +990,9 @@ def list_workers(request: Request) -> dict[str, Any]:
                 # died, and "yielded" alone does not manage that on its own.
                 "yield_reason": v.yield_reason,
                 "dispatchable": v.dispatchable,
+                # Why it has no work, or null while it holds a stage (F20):
+                # one of `jobs.IDLE_REASONS`.
+                "idle_reason": idle.get(v.report.node_id),
                 "phi": round(v.phi, 2),
                 "seconds_since_heartbeat": round(v.seconds_since_heartbeat, 1),
             }
@@ -1240,20 +1244,28 @@ def list_sessions(
     pool with no sessions has an unknown duty cycle, not a duty cycle of zero,
     and a caller that cannot tell those apart will draw a chart of a pool that
     never turns up.
+
+    The share is of the time the pool has been watched inside the window, from
+    its first session, and `observed_h` says how long that is. Divided by the
+    whole window, a machine attached for every minute of a new pool's first
+    hour was attended 0.14 hours a day. An hour's share is still a share of an
+    hour: whether it says anything about a day is the caller's to judge.
     """
     if _store is None:
-        return {"sessions": [], "attended": None, "window_h": window_h}
+        return {"sessions": [], "attended": None, "window_h": window_h, "observed_h": 0.0}
     now = time.time()
     window = max(3600.0, min(float(window_h) * 3600.0, 365 * 24 * 3600.0))
     attached = _store.attached_seconds(now - window, now)
-    days = window / 86400.0
+    first = _store.first_session_at()
+    observed = 0.0 if first is None else min(window, max(0.0, now - first))
     per_node = {
-        node: round(seconds / 86400.0 / days * 24.0, 3)
+        node: round(seconds / observed * 24.0, 3)
         for node, seconds in sorted(attached.items())
-    }
+    } if observed > 0 else {}
     return {
         "sessions": _store.sessions(node_id, limit=max(1, min(limit, 1000))),
         "window_h": round(window / 3600.0, 2),
+        "observed_h": round(observed / 3600.0, 2),
         # Per machine, not per pool: "how long is a machine here on a given day"
         # is what sizes a run, and summing across machines would answer a
         # different question with the same word.
@@ -1314,6 +1326,16 @@ def _listed_json_locked(job: Job) -> dict[str, Any]:
     return out
 
 
+def _served_shape(job: Job) -> dict[str, int] | None:
+    """`{slots, context, answering, waiting}` for a served model, None for any
+    other job. The queue's lock is its own and takes no other, so this is safe
+    under the registry's."""
+    if not job.serves or job.generate is None:
+        return None
+    blob = json.loads(job.generate)
+    return {"slots": int(blob["slots"]), "context": int(blob["context"]), **_serving.load(job.job_id)}
+
+
 def _job_json_locked(job: Job) -> dict[str, Any]:
     out: dict[str, Any] = {
         "job_id": job.job_id,
@@ -1326,6 +1348,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "problem": problem_now(job),
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
+        # When it was asked for, and the credit account it was asked for by:
+        # None for an anonymous job, which nobody is charged for (F10).
+        "submitted_at": job.submitted_at,
+        "submitter": job.submitter_id,
         "restarts": job.restarts,
         "resume_step": job.resume_step,
         # Said as a fact on the page (4.8): asleep since when, resuming from
@@ -1372,6 +1398,13 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # not it has begun averaging. O1 varies exactly this and holds the rest,
         # and answering "which momentum is this run at" meant opening sqlite.
         "outer_momentum": job.outer_momentum,
+        # A served model, and how many conversations of what length it holds.
+        # Only the assignment carried it, so the page could not tell a served
+        # model from a batch of prompts with no answers yet (U38).
+        "serve": _served_shape(job),
+        # Whether the operator can put it back to sleep at its frozen resume
+        # point (D24's way back), so the page offers that only when it works.
+        "revivable": _jobs.revivable(job),
         "progress": job.progress.as_json(job.seq_len),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.
@@ -1401,43 +1434,49 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_candidates": list(job.eval_candidates),
     }
     if job.plan is not None:
-        boundary = job.plan.slowest_boundary_seconds()
-        # The plan sizes a boundary at two bytes a value. An int8 boundary
-        # sends one (D32; the scales are 0.1% at h=2048), and a figure that
-        # ignored it would show a job the network cost it chose not to pay.
-        if job.boundary_codec == "int8" and job.mode != "generate":
-            boundary /= 2
-        out["plan"] = {
-            "groups": job.plan.num_groups,
-            "stages_per_group": job.plan.stages_per_group,
-            "activation_bytes": job.plan.activation_bytes
-            // (2 if job.boundary_codec == "int8" and job.mode != "generate" else 1),
-            # None rather than a number when links are unmeasured. Reporting a
-            # figure here would imply the communication cost is known.
-            "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
-            "assignments": [
-                {
-                    "group": g.group_id,
-                    "stages": [
-                        {
-                            "node_id": s.node_id,
-                            "layers": [s.layer_start, s.layer_end],
-                            "holds_embedding": s.holds_embedding,
-                            "holds_head": s.holds_head,
-                            "bytes_required": s.bytes_required,
-                        }
-                        for s in g.stages
-                    ],
-                }
-                for g in job.plan.groups
-            ],
-        }
+        out["plan"] = _plan_json(job, job.plan)
     return out
 
 
-@router.post("/jobs")
-def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
-    auth.require_operator(request)
+def _plan_json(job: Job, plan: Plan) -> dict[str, Any]:
+    """A plan as a job carries it, and as a dry run shows it (F8)."""
+    boundary = plan.slowest_boundary_seconds()
+    # The plan sizes a boundary at two bytes a value. An int8 boundary
+    # sends one (D32; the scales are 0.1% at h=2048), and a figure that
+    # ignored it would show a job the network cost it chose not to pay.
+    if job.boundary_codec == "int8" and job.mode != "generate":
+        boundary /= 2
+    return {
+        "groups": plan.num_groups,
+        "stages_per_group": plan.stages_per_group,
+        "activation_bytes": plan.activation_bytes
+        // (2 if job.boundary_codec == "int8" and job.mode != "generate" else 1),
+        # None rather than a number when links are unmeasured. Reporting a
+        # figure here would imply the communication cost is known.
+        "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
+        "assignments": [
+            {
+                "group": g.group_id,
+                "stages": [
+                    {
+                        "node_id": s.node_id,
+                        "layers": [s.layer_start, s.layer_end],
+                        "holds_embedding": s.holds_embedding,
+                        "holds_head": s.holds_head,
+                        "bytes_required": s.bytes_required,
+                    }
+                    for s in g.stages
+                ],
+            }
+            for g in plan.groups
+        ],
+    }
+
+
+def _submission(body: SubmitBody) -> tuple[ModelProfile, dict[str, Any]]:
+    """A submission's profile and everything else `JobQueue.submit` takes, or
+    the 422 that refuses it. One for `POST /jobs` and its dry run, so the dry
+    run refuses exactly what a submission does (F8)."""
     try:
         profile = profile_config(
             body.config, name=body.model_name, dtype=body.dtype, seq_len=body.seq_len
@@ -1513,8 +1552,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=422, detail="prompts and serve are only for mode=generate")
 
-    job = _jobs.submit(
-        body.model_name, profile,
+    return profile, dict(
         dtype=body.dtype,
         seq_len=body.seq_len,
         submitter_id=body.submitter_id,
@@ -1547,6 +1585,13 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         warmup_steps=body.warmup_steps,
         max_missed_syncs=body.max_missed_syncs,
     )
+
+
+@router.post("/jobs")
+def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
+    profile, kwargs = _submission(body)
+    job = _jobs.submit(body.model_name, profile, **kwargs)
     try:
         _jobs.plan(job)
     except TopologyError as exc:  # pragma: no cover - plan() handles its own
@@ -1568,6 +1613,30 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
     # machine can, and machines that ask in the meantime are told to wait.
     _build_corpus_here(job)
     return _job_json(job)
+
+
+@router.post("/jobs/plan")
+def preview_job(body: SubmitBody, request: Request) -> dict[str, Any]:
+    """What `POST /jobs` would do with this body now, doing none of it (F8).
+
+    `{fits, reason, problem, plan, warnings, credits}`. `plan` is the split
+    the job would get, as a job carries it (`groups`, `stages_per_group`,
+    `activation_bytes`, `slowest_boundary_seconds`, and per stage its node,
+    layers and `bytes_required`), or null; `reason` and `problem` are what a
+    refusal would say, word for word, and `fits` false; `credits` D22's
+    estimate, null when there is no Tier 1 plan to estimate on. 200 either
+    way, since the answer to the question asked may be no; 422 for what a
+    submission refuses before planning. No job is made and nothing audited,
+    so a refusal leaves no rejected job behind. The operator token, as for
+    submitting.
+    """
+    auth.require_operator(request)
+    profile, kwargs = _submission(body)
+    job = _jobs.submit(body.model_name, profile, draft=True, **kwargs)
+    told = _jobs.preview(job)
+    with _registry.lock:
+        plan = _plan_json(job, told["plan"]) if told["plan"] is not None else None
+    return {**told, "plan": plan}
 
 
 @router.delete("/jobs/{job_id}")
@@ -1599,6 +1668,22 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
         "cancelled": was is not job.state,
         "was": str(was),
     }
+
+
+@router.post("/jobs/{job_id}/revive")
+def revive_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any]:
+    """Put a job rejected for an empty pool back to sleep at its frozen resume
+    point, to wake when the pool can hold it. The operator's act, for a
+    rejection found to be the pool's absence and not the job's fault (D24)."""
+    auth.require_operator(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    refused = _jobs.revive(job, why=reason or "revived by the operator")
+    if refused is not None:
+        raise HTTPException(status_code=409, detail=refused)
+    _publish_state(job)
+    return {"job_id": job_id, "state": str(job.state), "resume_step": job.resume_step}
 
 
 @router.post("/jobs/{job_id}/progress")
@@ -1782,6 +1867,25 @@ def get_job(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _job_json(job)
+
+
+@router.get("/jobs/{job_id}/timeline")
+def job_timeline(job_id: str) -> dict[str, Any]:
+    """What happened to a job, and who made it happen (F2).
+
+    `{job_id, events: [{at, was, kind, by, why}]}`, oldest first: one per
+    change of state. `kind` is the state entered (`queued`, `admitted`,
+    `planned`, `running`, `draining`, `hibernating`, `done`, `failed`,
+    `cancelled`, `rejected`) and `was` the state left, `new` for the first; a
+    wake reads as `was: hibernating`, a recovery as `was: running, kind:
+    admitted`. `by` is `operator`, `dispatcher` or the node whose report made
+    the change, and `why` the job's reason as it stood. Open, as the job is:
+    every word in it is already on the job's page as it happens.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return {"job_id": job_id, "events": _jobs.timeline(job)}
 
 
 @router.post("/jobs/{job_id}/eval")
@@ -2347,11 +2451,24 @@ def download_adapter(job_id: str, request: Request) -> Response:
     perfectly and behaves as the untouched base for the missing layers, so
     handing one over would be handing over a different model without saying so.
     """
-    auth.require_operator(request)
+    auth.require_operator(request, ticket=True)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _stream_adapter(job)
+
+
+class TicketBody(BaseModel):
+    path: str = Field(min_length=1, max_length=512)
+
+
+@router.post("/tickets")
+def mint_ticket(body: TicketBody, request: Request) -> dict[str, Any]:
+    """A ticket for one operator-only file, so a browser can save it through a
+    plain link and stream it to disk rather than hold it whole in a tab (U39).
+    Only the artefact's routes take one; for any other path it opens nothing."""
+    auth.require_operator(request)
+    return {"ticket": auth.ticket(body.path), "expires_in_s": auth.TICKET_TTL_S}
 
 
 @router.get("/jobs/{job_id}/eval/adapter")
@@ -2933,7 +3050,7 @@ def adapter_config(job_id: str, request: Request) -> Response:
     `adapter_config.json` in PEFT's schema for an adapter; the model's own
     `config.json` for a pre-training job, whose artefact is the whole model.
     """
-    auth.require_operator(request)
+    auth.require_operator(request, ticket=True)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -3848,14 +3965,16 @@ _health_said: dict[str, str] = {}
 def _after_tick(report: Any) -> None:
     """What the dispatcher's thread does once a pass has released the lock.
 
-    A served model the pass placed again, or failed, has clients waiting on
-    it here and nowhere else: without this, an answer the old placement was
-    giving waited out its two-minute token timeout, and every request for a
-    failed model its five-minute pickup timeout (I3).
+    A served model the pass placed again, put to sleep or failed, has clients
+    waiting on it here and nowhere else: without this, an answer the old
+    placement was giving waited out its two-minute token timeout, and every
+    request for a failed model its five-minute pickup timeout (I3, I16).
     """
     global _health_said
     for job_id, _ in report.recovered:
         _serving.replaced(job_id)
+    for job_id, _ in report.hibernated:
+        _serving.replaced(job_id, "the machines serving the model went quiet mid-answer; ask again")
     for job_id, _ in report.failed:
         _serving.forget(job_id)
     _publish_tick(report)
@@ -4233,7 +4352,15 @@ def mint_invite(body: InviteBody, request: Request) -> dict[str, Any]:
     except pools.PoolError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     code = pool.put_code(token, expires)
-    audit().info("invitation minted", tier=body.tier, expires_at=expires)
+    if _store is not None:
+        # The first group of the code, which tells two apart on a list and
+        # leaves the rest to guess at ten tries a minute.
+        _store.add_invite(
+            pools.invite_id(token), body.tier, code.rsplit("-", 1)[0], time.time(), expires,
+        )
+    audit().info(
+        "invitation minted", id=pools.invite_id(token), tier=body.tier, expires_at=expires,
+    )
     return {
         **_invitation(token, request),
         "code": code,
@@ -4252,9 +4379,67 @@ def claim_invite(body: InviteClaimBody, request: Request) -> dict[str, Any]:
     if not _invite_limit.allow(_caller(request)):
         raise HTTPException(status_code=429, detail="too many attempts; slow down")
     token = get_pool().claim_code(body.code)
-    if token is None:
+    if token is None or _revoked(token):
         raise HTTPException(status_code=404, detail="that code is not usable")
     return _invitation(token, request)
+
+
+def _revoked(token: str) -> bool:
+    """Whether the owner took this invitation back (F6). An invitation minted
+    before they were recorded cannot have been."""
+    if _store is None:
+        return False
+    row = _store.invite(pools.invite_id(token))
+    return row is not None and row["revoked_at"] > 0
+
+
+def _invite_state(row: dict[str, Any], now: float) -> str:
+    if row["revoked_at"] > 0:
+        return "revoked"
+    return "expired" if now >= row["expires_at"] else "open"
+
+
+@router.get("/invites")
+def list_invites(request: Request) -> dict[str, Any]:
+    """The invitations handed out, newest first (F6).
+
+    `{invites: [{id, tier, code_hint, created_at, expires_at, uses,
+    revoked_at, state}]}`, where `state` is `open`, `expired` or `revoked`
+    and `uses` the machines that enrolled by it. Never the token or the whole
+    code: `id` is a digest of the token and `code_hint` the code's first
+    group. The operator token, as for making one.
+    """
+    auth.require_operator(request)
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    now = time.time()
+    return {"invites": [
+        {
+            "id": r["id"], "tier": r["tier"], "code_hint": r["code_hint"],
+            "created_at": r["created_at"], "expires_at": r["expires_at"],
+            "uses": r["uses"], "revoked_at": r["revoked_at"], "state": _invite_state(r, now),
+        }
+        for r in _store.invites()
+    ]}
+
+
+@router.delete("/invites/{invite_id}")
+def revoke_invite(invite_id: str, request: Request) -> dict[str, Any]:
+    """Take an invitation back (F6): nobody new enrols by its link or its code.
+
+    A machine already in by it stays in; `DELETE /workers/{id}` and
+    `POST /devices/{id}/refuse` are for that. Idempotent: `revoked` is false
+    when it already was. 404 for an id that names no invitation.
+    """
+    auth.require_operator(request)
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    if _store.invite(invite_id) is None:
+        raise HTTPException(status_code=404, detail=f"no invitation {invite_id}")
+    changed = _store.revoke_invite(invite_id, time.time())
+    if changed:
+        audit().info("invitation revoked", id=invite_id)
+    return {"id": invite_id, "revoked": changed, "state": "revoked"}
 
 
 @router.post("/devices/enrol")
@@ -4272,7 +4457,10 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     """
     if body.node_id:
         _named(request, body.node_id)
-    invited = get_pool().invite_tier(auth.presented(request))
+    presented = auth.presented(request)
+    invited = get_pool().invite_tier(presented)
+    if invited is not None and _revoked(presented):
+        invited = None      # the owner took it back: as if it were never valid
     if invited is None:
         try:
             auth.require_enrolment(request)
@@ -4309,6 +4497,8 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
         tier=tier, gpu_name=body.gpu_name, vram_total_mb=body.vram_total_mb,
         at=time.time(),
     )
+    if invited is not None:
+        _store.invite_used(pools.invite_id(presented), time.time())
     log.info(
         "device enrolled" if fresh else "device seen again",
         device_id=device, node_id=body.node_id, tier=tier,

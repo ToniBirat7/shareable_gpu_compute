@@ -16,6 +16,7 @@ import useSWR from "swr";
 import { Timeline, deviceState } from "@/components/devices";
 import { ProblemList } from "@/components/problems";
 import { StorageCard } from "@/components/storage";
+import { tierWord } from "@/lib/words";
 import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
 import { duration, fetcher, isGone, shortGpu, V1 } from "@/lib/orchestrator";
@@ -33,6 +34,21 @@ function DeviceDetail() {
   // measured and sent with a heartbeat. Absent while it is not attached.
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(30_000) });
   const now = Date.now() / 1000;
+
+  // An address with no id asked for nothing and stayed blank for good (U18).
+  if (!id) {
+    return (
+      <Page eyebrow="Machine" title="No machine named">
+        <Card>
+          <Empty
+            title="This address names no machine"
+            body="A machine's page opens from Fleet, or from your own machine's page."
+            action={<Link className="btn" href="/fleet">Go to Fleet</Link>}
+          />
+        </Card>
+      </Page>
+    );
+  }
 
   if (error && isGone(error)) {
     return (
@@ -59,7 +75,13 @@ function DeviceDetail() {
       </Page>
     );
   }
-  if (!device) return null;
+  if (!device) {
+    return (
+      <Page eyebrow="Machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching this machine." /></Card>
+      </Page>
+    );
+  }
 
   const st = deviceState(device, now);
   // Undefined when the machine is not attached: there is no card then, rather
@@ -78,14 +100,14 @@ function DeviceDetail() {
       <Stale error={error} />
       <ProblemList problems={worker?.problems} className="mb-5" />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-        <Card title="Hardware" delay={40}>
+        <Card title="Hardware">
           <div className="flex flex-col gap-2.5">
             <Row label="GPU" value={shortGpu(device.gpu_name) || "unknown"} />
             <Row
               label="Memory"
               value={device.vram_total_mb > 0 ? `${(device.vram_total_mb / 1000).toFixed(1)} GB` : "unknown"}
             />
-            <Row label="Tier" value={device.tier === 1 ? "1 - lab machine" : "2 - personal"} />
+            <Row label="Tier" value={`${device.tier} - ${tierWord(device.tier)}`} />
             <Row label="Label" value={device.node_id || "-"} />
             <Row
               label="Device"
@@ -94,7 +116,7 @@ function DeviceDetail() {
           </div>
         </Card>
 
-        <Card title="When it was working" note="Each bar is one day, midnight to midnight." delay={90}>
+        <Card title="When it was working" note="Each bar is one day, midnight to midnight.">
           {sessions.length > 0 ? (
             <Timeline sessions={sessions} now={now} days={14} />
           ) : (
@@ -105,7 +127,7 @@ function DeviceDetail() {
 
       {storage !== undefined && (
         <div className="mt-5">
-          <StorageCard storage={storage} delay={120} />
+          <StorageCard storage={storage} />
         </div>
       )}
 
@@ -113,7 +135,6 @@ function DeviceDetail() {
         <Card
           title="Sessions"
           note="Newest first. A run that spans two afternoons is two sessions."
-          delay={140}
           bodyClass="p-0"
         >
           {sessions.length === 0 ? (
@@ -124,12 +145,12 @@ function DeviceDetail() {
             <ul className="divide-y divide-[var(--line)]">
               {sessions.map((s) => (
                 <li key={s.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3">
-                  <span className="w-[9rem] shrink-0 text-[12.5px] text-[var(--ink)]">
+                  <span className="w-[9rem] shrink-0 text-[13px] text-[var(--ink)]">
                     {new Date(s.started_at * 1000).toLocaleString([], {
                       month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
                     })}
                   </span>
-                  <span className="w-[4.5rem] shrink-0 text-[12.5px] tabular-nums text-[var(--ink-2)]">
+                  <span className="w-[4.5rem] shrink-0 text-[13px] tabular-nums text-[var(--ink-2)]">
                     {duration(s.seconds)}
                   </span>
                   <span className="shrink-0">
@@ -137,7 +158,7 @@ function DeviceDetail() {
                       ? <Chip tone="good">Attached</Chip>
                       : <Chip tone="neutral">{s.end_reason || "ended"}</Chip>}
                   </span>
-                  <span className="min-w-0 flex-1 text-[11.5px] text-[var(--ink-3)]">
+                  <span className="min-w-0 flex-1 text-[12px] text-[var(--ink-3)]">
                     {s.jobs.length === 0
                       ? "no run joined"
                       : s.jobs.map((j) => (

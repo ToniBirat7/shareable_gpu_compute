@@ -84,11 +84,20 @@ pub struct Local {
 
 /// Names that are virtual whatever the OS says about them. Docker bridges and
 /// veth pairs report as Ethernet, and advertising them sends a peer dialling
-/// into a container network it cannot reach.
-const VIRTUAL_PREFIXES: &[&str] = &[
-    "docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "cni", "flannel", "lxc", "lxd", "podman", "cali", "vnet",
-    "kube", "tap",
-];
+/// into a container network it cannot reach. The join link skips the same
+/// ones, from the same list (S17).
+fn virtual_prefixes() -> &'static [String] {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        #[derive(serde::Deserialize)]
+        struct Shared {
+            r#virtual: Vec<String>,
+        }
+        let shared: Shared =
+            serde_json::from_str(include_str!("../../daemon/interfaces.json")).expect("valid interfaces.json");
+        shared.r#virtual
+    })
+}
 const TUNNEL_PREFIXES: &[&str] = &["tailscale", "wg", "tun", "utun", "zt", "ppp", "ipsec", "nordlynx"];
 
 fn listed(env: &str, name: &str) -> bool {
@@ -124,7 +133,7 @@ pub fn classify(
     if tunnel || TUNNEL_PREFIXES.iter().any(|p| lower.starts_with(p)) {
         return Kind::Tunnel;
     }
-    if VIRTUAL_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+    if virtual_prefixes().iter().any(|p| lower.starts_with(p.as_str())) {
         return Kind::Skip;
     }
     if ethernet && physical {
@@ -354,6 +363,9 @@ mod tests {
         assert_eq!(classify("br-4c8c6593", false, false, true, false, false, false), Kind::Skip);
         assert_eq!(classify("docker0", false, false, true, false, false, false), Kind::Skip);
         assert_eq!(classify("veth96a3bc5", false, false, true, false, false, false), Kind::Skip);
+        // The shared list (S17): the join link skips these too.
+        assert_eq!(classify("vboxnet0", false, false, true, false, false, false), Kind::Skip);
+        assert_eq!(classify("lxdbr0", false, false, true, false, false, false), Kind::Skip);
         assert_eq!(classify("lo", true, false, false, false, false, false), Kind::Skip);
     }
 

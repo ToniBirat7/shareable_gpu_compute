@@ -22,6 +22,15 @@ export const BASE =
   process.env.NEXT_PUBLIC_DAEMON_URL ??
   (process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN === "1" ? "" : "/api/daemon");
 export const V1 = `${BASE}/api/v1`;
+/** The served models, as an OpenAI client lists them. */
+export const MODELS = `${BASE}/v1/models`;
+
+/** The address an OpenAI client points its base URL at: this coordinator's
+ *  /v1, whole, since that is what a person pastes into another program. */
+export function openaiBase(): string {
+  const root = BASE.startsWith("http") || typeof window === "undefined" ? BASE : window.location.origin + BASE;
+  return `${root}/v1`;
+}
 
 // ── the pool owner's token ───────────────────────────────────────────────────
 //
@@ -52,7 +61,21 @@ export function adoptOperatorLink(): boolean {
     return false;
   }
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  window.dispatchEvent(new Event(OPERATOR_EVENT));
   return true;
+}
+
+/** Said on `window` when this browser gains or drops the owner's token. */
+export const OPERATOR_EVENT = "dscp-operator";
+
+/** Sign out: forget the owner's token in this browser. */
+export function forgetOperator(): void {
+  try {
+    window.localStorage.removeItem(OPERATOR_KEY);
+  } catch {
+    // Nothing kept, nothing to forget.
+  }
+  window.dispatchEvent(new Event(OPERATOR_EVENT));
 }
 
 export function authHeaders(): Record<string, string> {
@@ -62,6 +85,7 @@ export function authHeaders(): Record<string, string> {
 
 /** What to say when the orchestrator answers 401 to something only the pool's
  *  owner may do. */
+export const OWNER_SHORT = "Only the pool's owner can do this.";
 export const OWNER_ONLY =
   "Only the pool's owner can do this. On the coordinating machine run `dscp coordinator link` and open the link it prints in this browser.";
 
@@ -96,18 +120,44 @@ export const fetcher = (url: string) =>
     return r.json();
   });
 
-/** Save an operator-only file. A plain link cannot carry the token, so the
- *  bytes are fetched with it and handed to the browser as a download. */
+/** `/health` as it answers: 503 carries the same body as 200, saying which
+ *  check failed, so it is read rather than thrown as the fetcher would. */
+export interface PoolHealth {
+  status: "ok" | "degraded";
+  checks: Record<string, { ok: boolean; detail?: string }>;
+}
+export const healthFetcher = (url: string): Promise<PoolHealth> =>
+  fetch(url).then((r) => {
+    if (r.status !== 200 && r.status !== 503) throw new Error(String(r.status));
+    return r.json();
+  });
+
+/** What a degraded pool says is wrong, in the words of its first failing check. */
+export function healthProblem(h: PoolHealth | undefined): string | null {
+  if (!h || h.status === "ok") return null;
+  const [name, check] = Object.entries(h.checks).find(([, c]) => !c.ok) ?? ["", undefined];
+  return name ? `${name}: ${check?.detail || "not working"}` : "degraded";
+}
+
+/** Save an operator-only file through a plain link, which the browser streams
+ *  to disk. A link cannot carry the token, so the file used to be fetched
+ *  with it and read whole into the tab first, gigabytes for a pre-trained
+ *  model (U39); now the token buys a ticket for this one path, good for a few
+ *  minutes, and the link carries that. */
 export async function download(url: string, name: string): Promise<void> {
-  const r = await fetch(url, { headers: authHeaders() });
+  const link = new URL(url, location.href);
+  const r = await fetch(`${V1}/tickets`, {
+    method: "POST",
+    headers: { ...authHeaders(), "content-type": "application/json" },
+    body: JSON.stringify({ path: link.pathname }),
+  });
   if (r.status === 401) throw new Error(OWNER_ONLY);
   if (!r.ok) throw new Error(`the download answered ${r.status}`);
-  const href = URL.createObjectURL(await r.blob());
+  link.searchParams.set("ticket", (await r.json()).ticket);
   const a = document.createElement("a");
-  a.href = href;
+  a.href = link.href;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(href);
 }
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */
@@ -139,6 +189,9 @@ export interface Worker {
   dispatchable: boolean;
   phi: number;
   seconds_since_heartbeat: number;
+  /** Why it has no work, one of `jobs.IDLE_REASONS`; null while it holds a
+   *  stage (F20). Words for it: `idleWhy` in lib/words.ts. */
+  idle_reason?: string | null;
 }
 
 export interface Fleet {
@@ -270,6 +323,18 @@ export interface Job {
   // stage's own blocks, and `init: random` is what makes it from scratch.
   // Absent on a job planned before these existed, which is `lora`/`pretrained`.
   mode?: "lora" | "pretrain" | "generate";
+  /** A served model (`mode: generate`, kept loaded to answer requests): how
+   *  many conversations it holds at once, each up to `context` tokens. Null
+   *  for every other job; absent from a coordinator older than U38. */
+  /** A served model's shape, and its load now (F11). */
+  serve?: { slots: number; context: number; answering?: number; waiting?: number } | null;
+  /** Rejected with its resume point frozen: the operator can put it back to
+   *  sleep there (D24's way back, `POST /jobs/{id}/revive`). */
+  revivable?: boolean;
+  /** When it was submitted (unix s), and the credit account it bills; null
+   *  for an anonymous job (F10). */
+  submitted_at?: number;
+  submitter?: string | null;
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   // D32. What a training boundary sends; absent on a job planned before it.
@@ -345,13 +410,27 @@ export interface Balance {
   flops: number;
   microbatches: number;
   entries: number;
+  /** Settlements this node was paid nothing for, its spot-check failed (#33).
+   *  Absent from a coordinator older than U32. */
+  refused?: number;
 }
+
+/** What "verified" means on a credit, said one way on every page. It was said
+ *  three: "nothing recomputes anything yet" on two, while spot-checks did, and
+ *  "spot-checked and confirmed" on /me, of a step count (U32). */
+export const VERIFIED_MEANS =
+  "Verified means the stage's step count matched the group that ran beside it in lockstep, " +
+  "and each stage is paid its group's median. Where the pool spot-checks the arithmetic, a " +
+  "sampled step is recomputed on another machine, and a stage whose step does not match is " +
+  "paid nothing for that job.";
 
 export interface CreditEntry {
   entry_id: string;
   job_id: string;
   node_id: string;
-  kind: "earned" | "spent";
+  // `rejected`: a stage whose arithmetic spot-check failed, paid nothing for
+  // the job (#33). Not in this union, it was drawn as an ordinary green 0.
+  kind: "earned" | "spent" | "rejected";
   flops: number;
   microbatches: number;
   credits: number;
@@ -375,6 +454,9 @@ export interface Attendance {
     end_reason: string;
   }[];
   window_h: number;
+  /** How long the pool has been watched inside the window: the span the
+   *  attendance is a share of. */
+  observed_h: number;
   attended: { hours_per_day: number; machines: number; by_node: Record<string, number> } | null;
 }
 
@@ -412,7 +494,11 @@ export const CAT = [
  *  where that is diagnosed, not a summary row). Zero total means not known. */
 export function stepsDone(job: Job): { done: number; total: number } {
   const total = job.steps ?? 0;
-  const ran = Math.max(0, ...job.progress.stages.map((s) => s.step + 1));
+  // The slowest stage, as a run's own page counts (`metrics`): the run is
+  // where its slowest participant is. The fastest, here, put the Jobs page
+  // ahead of the run page for the same job (U22).
+  const stages = job.progress.stages;
+  const ran = stages.length ? Math.max(0, Math.min(...stages.map((s) => s.step + 1))) : 0;
   if (!total) return { done: ran, total };
   return { done: job.state === "done" ? total : Math.min(ran, total), total };
 }
@@ -451,21 +537,6 @@ export function nodeColors(pool: string[]): (nodeId: string) => string {
 
 type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
 
-/** Colour by what a state means for the work, never by whether it sounds bad. */
-export function jobTone(state: Job["state"]): Tone {
-  if (state === "failed" || state === "rejected") return "crit";
-  // Warn, not crit: nothing went wrong, somebody asked it to stop.
-  if (state === "cancelled") return "warn";
-  if (state === "running") return "signal";
-  if (state === "draining") return "warn";
-  // Neutral on purpose (D23). A run with nobody attached is resting, which is
-  // what nineteen hours out of every twenty-four look like, and colouring it as
-  // a fault teaches everyone the wrong thing about the pool.
-  if (state === "hibernating") return "neutral";
-  if (state === "done") return "good";
-  return "neutral";
-}
-
 export function healthTone(h: Health): Tone {
   if (h === "healthy") return "good";
   // Yielding and roaming are not failures (D13), so they must not look like one.
@@ -473,15 +544,6 @@ export function healthTone(h: Health): Tone {
   if (h === "draining" || h === "unknown") return "crit";
   return "hot";
 }
-
-/** A yield reason as a person reads it. `paused` is the owner's own switch
- *  (D31) - the desktop app or `dscp-worker pause` - and is said as such, so it
- *  is not mistaken for a sensor. */
-export const yieldText = (reason: string) =>
-  reason
-    .split(",")
-    .map((r) => (r === "paused" ? "paused by owner" : r))
-    .join(", ");
 
 export const gb = (n: number, d = 1) => `${n.toFixed(d)} GB`;
 
@@ -564,6 +626,8 @@ export interface Device {
   vram_total_mb: number;
   first_seen: number;
   last_seen: number;
+  /** Turned away by the pool's owner: it cannot join until they admit it. */
+  refused?: boolean;
   /** The live session, or null when the machine is not attached. Null is an
    *  answer, which is why the orchestrator sends the key either way. */
   session?: DeviceSession | null;

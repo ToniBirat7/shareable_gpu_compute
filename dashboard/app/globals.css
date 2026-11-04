@@ -59,6 +59,9 @@
   --signal-hover: #7ad3ff;
   --signal-soft: #0e2c3e;
   --signal-ink: #a6dfff;
+  /* Text on a signal fill. Near-black on the dark theme's light blue, white
+     on the light theme's deeper one: near-black there was 3.97:1. */
+  --on-signal: #04121b;
 
   /* --- hot: held, contended, spent. Sodium, because it reads as occupied.
          The pairing matters more than either colour: free is cold and taken is
@@ -70,19 +73,29 @@
   --warn: #d9a218;  --warn-soft: #2b2309;
   --crit: #f2637e;  --crit-soft: #2f1119;
 
-  /* Stage identity. A pipeline of four to six stages needs as many hues that
-     stay distinct at the width of a 3px bar segment. */
-  --cat-1: #4cc2ff;
-  --cat-2: #f0a14a;
-  --cat-3: #a78bfa;
-  --cat-4: #3fbf7f;
-  --cat-5: #f2637e;
-  --cat-6: #d9a218;
-  --cat-7: #2dd4bf;
-  --cat-8: #93a5f7;
+  /* Machine identity, one colour per machine (nodeColors), and a run's groups.
+     Five of these were the status colours' exact hexes, so a laptop was drawn
+     in the error red, and the worst pair was 2.1 apart to a colour-blind eye
+     (U44). The same hue families, re-stepped per theme: every one at least
+     OKLab dE 10 from every status token, inside the chart band, at 3:1 on both
+     card surfaces, and in an order whose neighbours stay apart (worst
+     neighbouring pair dE 14.2 colour-blind, 16.9 normal; the dataviz
+     validator, both themes). Any two can still meet in a pool, and some pairs
+     are close: a machine's name is always beside its colour, which is what
+     makes that legal. Blue, gold, teal, orange, violet, rose, indigo, green. */
+  --cat-1: #0a75a2;
+  --cat-2: #966712;
+  --cat-3: #09a4a3;
+  --cat-4: #d47122;
+  --cat-5: #7172c8;
+  --cat-6: #ac4c6f;
+  --cat-7: #6e4cee;
+  --cat-8: #4a9750;
 
   --grid: rgba(230, 237, 243, 0.028);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.7);
+  /* A card sits on the page, it does not float over it: the border is its
+     edge, and the shadow only keeps that edge from looking cut out. */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.5), 0 16px 40px -16px rgba(0, 0, 0, 0.8);
 
   --radius-card: 7px;
@@ -114,30 +127,41 @@
   --signal-hover: #095c99;
   --signal-soft: #dceefb;
   --signal-ink: #08496f;
+  --on-signal: #ffffff;
 
   --hot: #a35809;  --hot-soft: #fbeadb;
   --good: #12744c;  --good-soft: #dcf1e7;
   --warn: #8a6410;  --warn-soft: #f8eed6;
   --crit: #be1b45;  --crit-soft: #fbe0e7;
 
-  --cat-1: #0b76c4;
-  --cat-2: #b4610a;
-  --cat-3: #6d40d6;
-  --cat-4: #12744c;
-  --cat-5: #be1b45;
-  --cat-6: #8a6410;
-  --cat-7: #0d8f83;
-  --cat-8: #4054c4;
+  --cat-1: #2d518e;
+  --cat-2: #a78905;
+  --cat-3: #0e9b89;
+  --cat-4: #823b15;
+  --cat-5: #6e03b7;
+  --cat-6: #d36d85;
+  --cat-7: #4e13d4;
+  --cat-8: #419551;
 
   --grid: rgba(18, 23, 29, 0.035);
-  --shadow-card: 0 1px 2px rgba(18, 23, 29, 0.05), 0 6px 18px -10px rgba(18, 23, 29, 0.16);
+  --shadow-card: 0 1px 2px rgba(18, 23, 29, 0.06);
   --shadow-lift: 0 2px 5px rgba(18, 23, 29, 0.07), 0 14px 34px -14px rgba(18, 23, 29, 0.22);
 }
 
 /* ============================================================================ base */
 
 * { border-color: var(--line); }
-html { color-scheme: dark light; }
+html {
+  color-scheme: dark light;
+  /* A tap answers in the interface's own colour, faintly, rather than in the
+     browser's grey-blue, which reads as a selection on a dark console. */
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--signal) 18%, transparent);
+}
+/* No double-tap zoom on what is pressed: on a phone it held every button for
+   the browser to decide whether a second tap was coming. Pinch zoom stays. */
+a, button, summary, label, input, select, textarea { touch-action: manipulation; }
+/* A title that wraps leaves one word on its last line at 400 px. */
+h1, h2, h3 { text-wrap: balance; }
 :root[data-theme="light"] { color-scheme: light; }
 
 body {
@@ -151,7 +175,7 @@ body {
   background-size: 22px 22px;
 }
 
-::selection { background: var(--signal); color: #04121b; }
+::selection { background: var(--signal); color: var(--on-signal); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -163,13 +187,16 @@ body {
 
 .display {
   font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
-  font-weight: 500; letter-spacing: -.035em; line-height: 1;
+  font-weight: 500; letter-spacing: -.035em; line-height: 1.08;
 }
 
+/* A label, in the case it is written in. They were capitals at 8.5 to 11 px
+   with wide tracking, which reads as a console and is the hardest form of a
+   word to read: no word shape, and these pages are read by people for whom
+   English is a second language. */
 .overline {
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 10.5px; font-weight: 500;
-  letter-spacing: .13em; text-transform: uppercase;
+  font-size: 12px; font-weight: 500;
   color: var(--ink-3);
 }
 
@@ -238,6 +265,20 @@ body {
 .grid > * {
   min-width: 0;
 }
+/* A table wider than its card scrolls inside it, and says so: a shade on the
+   edge that has more beyond it. The covers scroll with the table and sit over
+   the shades at either end, so a table that fits shows none (F25). Run it to
+   the card's edge (`-mx-4 px-4` in a `p-4` body), or the shade is a bar
+   standing in the padding. */
+.scroll-x {
+  overflow-x: auto;
+  background:
+    linear-gradient(90deg, var(--surface) 40%, transparent) 0 0 / 32px 100% no-repeat local,
+    linear-gradient(270deg, var(--surface) 40%, transparent) 100% 0 / 32px 100% no-repeat local,
+    linear-gradient(90deg, color-mix(in srgb, var(--ink) 12%, transparent), transparent) 0 0 / 14px 100% no-repeat scroll,
+    linear-gradient(270deg, color-mix(in srgb, var(--ink) 12%, transparent), transparent) 100% 0 / 14px 100% no-repeat scroll;
+}
+
 .card-flush {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -259,8 +300,7 @@ body {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 7px; border-radius: 3px;
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 10.5px; font-weight: 500;
-  letter-spacing: .05em; text-transform: uppercase; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; white-space: nowrap;
 }
 
 .field {
@@ -269,7 +309,7 @@ body {
   border: 1px solid var(--line);
   border-radius: var(--radius-tile);
   padding: 7px 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink);
   transition: border-color 160ms;
 }
@@ -283,14 +323,30 @@ body {
 .btn {
   border-radius: var(--radius-tile);
   padding: 7px 12px;
-  font-size: 12.5px; font-weight: 500;
+  font-size: 13px; font-weight: 500;
   transition: background 160ms, border-color 160ms, color 160ms;
 }
-.btn-primary { background: var(--signal); color: #04121b; }
+.btn-primary { background: var(--signal); color: var(--on-signal); }
 .btn-primary:hover:not(:disabled) { background: var(--signal-hover); }
 .btn-ghost { border: 1px solid var(--line); color: var(--ink-2); background: var(--surface-2); }
 .btn-ghost:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* A thumb, not a pointer. On a touch screen a press target is 44 px, as both
+   phone platforms ask: the buttons, fields, section links and presets were 27
+   to 36 px on a phone, the theme button 28 and How this works 24. Only where
+   the pointer is coarse, so the console keeps its density on a desk. `.press`
+   grows a control; `.reach` keeps a small one's look and widens where a press
+   lands on it. */
+@media (pointer: coarse) {
+  .btn, .field, .press, .skip { min-height: 44px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; }
+  .reach { position: relative; }
+  .reach::after {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+  }
+}
 
 /* **Every interactive element, not the ones that remembered a class.**
    `.focusable` was opt-in, so the ring appeared on the job rows and the rail and
@@ -319,9 +375,22 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible,
   transform: translateY(-200%);
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--line-strong); border-radius: var(--radius-tile);
-  padding: 8px 12px; font-size: 12.5px; font-weight: 500;
+  padding: 8px 12px; font-size: 13px; font-weight: 500;
 }
 .skip:focus { transform: none; }
+
+/* Rows in two columns when the card has the room, not when the window does.
+   Switched at `sm`, a job's card at 768 and 1024 px was under 500 px wide, and
+   "Workload" broke from its value beside a "Precision" on one line. The widest
+   pair, "Moved at the last sync" and its figure, needs 370 px a column at 13 px. A Row
+   drops its rule as the last child; in two columns the left half of a full
+   last pair is on the last line too. */
+.pairs { container-type: inline-size; }
+.pairs > div { display: grid; column-gap: 1.5rem; }
+@container (min-width: 48rem) {
+  .pairs > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pairs > div > :nth-child(odd):nth-last-child(2) { border-bottom-width: 0; }
+}
 
 /* ============================================================================ motion */
 
@@ -329,9 +398,6 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible,
    several places stops meaning anything. */
 @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 .live { animation: breathe 2.4s ease-in-out infinite; }
-
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.rise { animation: rise 560ms var(--ease-out-quint) both; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

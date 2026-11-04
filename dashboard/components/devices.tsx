@@ -14,7 +14,8 @@
  */
 
 import type { Device, DeviceSession } from "@/lib/orchestrator";
-import { duration, shortGpu, yieldText } from "@/lib/orchestrator";
+import { duration, shortGpu } from "@/lib/orchestrator";
+import { ASIDE_SAYS, asideReasons, asideWord } from "@/lib/words";
 import { Chip, Span } from "@/components/ui";
 
 const DAY = 86400;
@@ -30,19 +31,34 @@ export function deviceState(d: Device, now: number): {
   label: string;
   says: string;
 } {
+  // Before anything else: a refused machine is not one that went home, and
+  // "Not connected, last seen 3h ago" had its person wait for a machine that
+  // could never join (U37).
+  if (d.refused) {
+    return {
+      tone: "warn",
+      label: "Turned away",
+      says: "The pool's owner has turned this machine away, so it cannot join until they admit it again.",
+    };
+  }
   if (d.session) {
     // Attached is not working: an open session is a machine that is here, and
     // it may be waiting for a run or paused by its owner.
     const since = `Attached for ${duration(Math.max(0, now - d.session.started_at))}.`;
     if (d.live?.health === "yielded") {
+      // Paused only when its person paused it: a guard that fired was
+      // "Paused" here too, which told them to press a button that is not
+      // there to press (F23).
+      const reason = d.live.yield_reason ?? "";
+      const first = reason.split(",").find((r) => r !== "paused") ?? "";
       return {
         tone: "warn",
-        label: "Paused",
-        says: `Stepped aside (${d.live.yield_reason ? yieldText(d.live.yield_reason) : "in use"}). ${since}`,
+        label: asideWord(reason),
+        says: `${asideWord(reason) === "Paused" ? "Paused by its owner." : ASIDE_SAYS[first] ?? `Stepped aside: ${asideReasons(reason) || "in use"}.`} ${since}`,
       };
     }
     if (d.live?.job_id) {
-      return { tone: "good", label: "Working", says: `On run ${d.live.job_id.slice(0, 8)}. ${since}` };
+      return { tone: "good", label: "Working…", says: `On run ${d.live.job_id.slice(0, 8)}. ${since}` };
     }
     return { tone: "signal", label: "Idle", says: `Waiting for a run to join. ${since}` };
   }
@@ -73,7 +89,7 @@ export function Headline({
         </span>
         <span className="text-[13px] font-semibold text-[var(--ink-3)]">{unit}</span>
       </div>
-      <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-2)]">{note}</p>
+      <p className="mt-2 text-[13px] leading-relaxed text-[var(--ink-2)]">{note}</p>
     </div>
   );
 }
@@ -158,7 +174,7 @@ export function Timeline({
       </div>
       <div className="mt-3 flex items-center justify-between border-t border-[var(--line)] pt-2.5">
         <span className="text-[11px] text-[var(--ink-3)]">midnight to midnight</span>
-        <span className="text-[11.5px] text-[var(--ink-2)]">
+        <span className="text-[12px] text-[var(--ink-2)]">
           {duration(total)} attached, all time
         </span>
       </div>
@@ -178,7 +194,7 @@ export function DeviceCard({ device, now }: { device: Device; now: number }) {
           </span>
           <Chip tone={st.tone}>{st.label}</Chip>
         </div>
-        <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
+        <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
         <p className="mt-1 text-[11px] text-[var(--ink-3)]">
           {shortGpu(device.gpu_name) || "GPU unknown"}
           {device.vram_total_mb > 0 && ` - ${(device.vram_total_mb / 1000).toFixed(1)} GB`}
@@ -189,7 +205,7 @@ export function DeviceCard({ device, now }: { device: Device; now: number }) {
           <div className="text-[18px] font-semibold tabular-nums text-[var(--ink)]">
             {device.totals.credits.toFixed(3)}
           </div>
-          <div className="overline mt-0.5">credits</div>
+          <div className="overline mt-0.5">Credits</div>
         </div>
       )}
     </div>

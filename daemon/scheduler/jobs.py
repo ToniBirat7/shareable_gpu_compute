@@ -76,8 +76,10 @@ from daemon.scheduler.topology import (
 )
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.plural import counted, listed
 
 if TYPE_CHECKING:  # a store is optional, and importing it here would not be
+    from daemon.node.workers import WorkerView
     from daemon.store.sqlite import Store
 
 log = get_logger(__name__)
@@ -188,6 +190,19 @@ TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLE
 # looks idle from every angle and is not.
 LIVE = (
     JobState.PLANNED, JobState.RUNNING, JobState.DRAINING, JobState.HIBERNATING,
+)
+
+# Why a machine has no work (F20), one per idle machine, `None` for one
+# holding a stage or evaluating. The first three say why it is not offered
+# work at all; the rest are about a healthy one the planner has not used.
+IDLE_REASONS = (
+    "paused",             # its owner paused it (D18)
+    "stepped-aside",      # a guard fired: battery, heat, full screen, a busy GPU
+    "unwell",             # suspect, draining, migrating or unheard of
+    "no-job",             # nothing is running or waiting in the pool
+    "too-little-memory",  # less free memory than the smallest stage of any job
+    "standing-by",        # a job takes new machines at its next outer sync, or wakes
+    "excluded",           # the plan left it out and will not grow to it
 )
 
 # How long an outer step waits for the slowest group before closing without it.
@@ -379,6 +394,10 @@ class Job:
     # for hours of training after it. Stamped by `_persist`, not by each of the
     # places that write a reason.
     reason_at: float = 0.0
+    # When it was submitted, on the wall clock (F10). The store has written it
+    # as `created_at` from the first; nothing read it back, so no page could say
+    # when a job was asked for.
+    submitted_at: float = 0.0
     # Why it cannot be placed, from the one catalogue (`daemon/problems.py`),
     # with the `reason` it was said beside: it stands only while that is still
     # the job's reason (`problem_now`).
@@ -591,6 +610,9 @@ class JobQueue:
         self._audited: dict[str, JobState] = {}
         # The reason each job was last persisted with, for `reason_at`.
         self._reasoned: dict[str, str] = {}
+        # Each job's changes of state when there is no store to keep them in
+        # (`timeline`); with one, `job_events` is the record.
+        self._events: dict[str, list[dict[str, Any]]] = {}
         # The outer step each job was at in a copy of the pool's state this
         # queue was started on (`started_from_copy`), and nothing otherwise.
         self._copied: dict[str, int] = {}
@@ -709,6 +731,7 @@ class JobQueue:
                 eval_deadline=float(row.get("eval_deadline") or 0.0),
                 eval_candidates=json.loads(row.get("eval_candidates") or "[]"),
                 state=JobState(row["state"]), reason=row["reason"],
+                submitted_at=float(row.get("created_at") or 0.0),
                 problem=json.loads(row.get("problem") or "{}"),
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -768,18 +791,45 @@ class JobQueue:
             self.store.leave_job(job.job_id, time.time())
 
     @guarded
-    def _audit_transition(self, job: Job) -> None:
+    def _audit_transition(self, job: Job, by: str | None = None) -> None:
+        """Record a change of state, once, with who made it (F2).
+
+        `by` is said where it is known: the operator's routes and a stage's
+        report pass it. Otherwise a job's first state is the operator's, who
+        submitted it, and every later one the dispatcher's, whose loop and
+        planner make all the changes nobody asked for.
+        """
         was = self._audited.get(job.job_id)
         if was is job.state:
             return
         self._audited[job.job_id] = job.state
+        actor = by or ("operator" if was is None else "dispatcher")
         audit().info(
             "job state changed",
             job_id=job.job_id, was=was.value if was else "new", now=job.state.value,
-            reason=job.reason, model=job.model_name,
+            reason=job.reason, model=job.model_name, by=actor,
             steps_done=_steps_done(job), restarts=job.restarts,
             nodes=sorted(job.progress.stages),
         )
+        at, left = time.time(), was.value if was else "new"
+        if self.store is None:
+            self._events.setdefault(job.job_id, []).append({
+                "at": at, "was": left, "kind": job.state.value, "by": actor, "why": job.reason,
+            })
+        else:
+            self.store.add_job_event(job.job_id, at, left, job.state.value, actor, job.reason)
+
+    @guarded
+    def timeline(self, job: Job) -> list[dict[str, Any]]:
+        """A job's changes of state, oldest first: `{at, was, kind, by, why}`.
+
+        `kind` is the state entered and `was` the one left ('new' for the
+        first); `by` is 'operator', 'dispatcher' or a node id; `why` the job's
+        reason as it stood. A job older than the record has none.
+        """
+        if self.store is None:
+            return list(self._events.get(job.job_id, []))
+        return self.store.job_events(job.job_id)
 
     @guarded
     def submit(
@@ -819,7 +869,10 @@ class JobQueue:
         warmup_steps: int = 0,
         outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
+        draft: bool = False,
     ) -> Job:
+        """A new job, queued. With `draft`, the Job alone, kept nowhere: what
+        `preview` is asked about (F8)."""
         job = Job(
             job_id=job_id or uuid.uuid4().hex[:12],
             model_name=model_name,
@@ -858,7 +911,10 @@ class JobQueue:
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
             tier1_only=tier1_only or dataset_privacy != "public",
+            submitted_at=time.time(),
         )
+        if draft:
+            return job
         self._jobs[job.job_id] = job
         self._persist(job)
         log.info(
@@ -872,6 +928,148 @@ class JobQueue:
         return job
 
     @guarded
+    def _solve(self, job: Job, peers: list[Peer]) -> Plan:
+        """The planner on `peers`, with everything about the job it sizes by.
+
+        One call for admission, planning, the Tier 1 fallback and the dry run:
+        `batch` once reached three of these and not the fourth, and that
+        branch sized against weights alone - the 42% undercount, on the path
+        taken when the pool has just shrunk and is least able to absorb it.
+        """
+        return solve(
+            peers,
+            self.registry.links(),
+            job.profile,
+            seq_len=job.seq_len,
+            submitter_id=job.submitter_id,
+            pinned_first_k=job.pinned_first_k,
+            batch=job.batch,
+            microbatches=job.microbatches,
+            recompute=job.recompute,
+            loss_chunk=job.loss_chunk,
+            tier1_only=job.tier1_only,
+            # D21. A full-weight stage pays for gradients and optimiser
+            # state; a LoRA stage does not.
+            mode=job.mode,
+            optimizer=job.optimizer,
+        )
+
+    @guarded
+    def preview(self, job: Job, now: float | None = None) -> dict[str, Any]:
+        """What `admit` and then `plan` would decide for `job` now, deciding
+        nothing (F8): no job is kept, no state changes, nothing is audited.
+
+        `{fits, reason, problem, plan, warnings, credits}`: `plan` the Plan it
+        would get, or None; `reason` and `problem` what a refusal would say,
+        word for word; `credits` D22's estimate on the Tier 1 plan admission
+        checks a balance against, or None when there is none.
+
+        The same steps in the same order as `admit` and `plan`, through the
+        same `_solve`, `_disk_shortfall` and credit floor; the tests hold the
+        two to the same answer. A change to either is a change to this.
+        """
+        def no(
+            reason: str, said: dict[str, str] | None, credits: float | None = None,
+        ) -> dict[str, Any]:
+            return {"fits": False, "reason": reason, "problem": said, "plan": None,
+                    "warnings": [], "credits": credits}
+
+        anchors = self.registry.tier1_peers(now)
+        if not anchors:
+            return no("no Tier 1 machine is online to anchor the job",
+                      problems.say("job-needs-lab"))
+        try:
+            anchored = self._solve(job, anchors)
+        except TopologyError as exc:
+            return no(f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
+        owed = estimate_credits(job, anchored)
+        if job.submitter_id:
+            have = self.balance_of(job.submitter_id)
+            floor = -abs(self.max_overdraft)
+            if have - owed < floor:
+                return no((
+                    f"{INSUFFICIENT_CREDIT}: {job.submitter_id} holds "
+                    f"{have:.3f} and this job costs about {owed:.3f}, which is "
+                    f"past the {floor:.3f} overdraft floor"
+                ), problems.say(
+                    "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
+                ), owed)
+
+        avoid = self.evaluators()
+        peers = [
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            if p.node_id not in avoid
+        ]
+        try:
+            plan = self._solve(job, peers)
+            warnings = list(plan.warnings)
+        except TopologyError as exc:
+            try:
+                plan = self._solve(job, [
+                    p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
+                    if p.node_id not in avoid
+                ])
+            except TopologyError as anchor_exc:
+                return no(f"nothing left that can hold this job: {anchor_exc}",
+                          _said(anchor_exc), owed)
+            warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}"]
+        else:
+            short, said = self._disk_shortfall(job, plan)
+            if short:
+                return no(short, said or None, owed)
+        return {"fits": True, "reason": "", "problem": None, "plan": plan,
+                "warnings": warnings, "credits": owed}
+
+    @guarded
+    def idle_reasons(self, views: list[WorkerView]) -> dict[str, str | None]:
+        """Why each machine has no work, by node id (F20; `IDLE_REASONS`).
+
+        Read only: it asks the jobs as they stand and decides nothing, and it
+        reads evaluators off the jobs rather than through `evaluators()`, which
+        checks their health as it goes. "too-little-memory" is the planner's
+        own arithmetic (`Peer.usable_gb` against a stage's `bytes_required`),
+        against the smallest stage of any job running or planned.
+        """
+        working = [j for j in self._jobs.values()
+                   if j.state in (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING)]
+        waiting = [j for j in self._jobs.values()
+                   if j.state in (JobState.QUEUED, JobState.ADMITTED, JobState.HIBERNATING)]
+        held = {s.node_id for j in working if j.plan for g in j.plan.groups for s in g.stages}
+        held |= {
+            j.evaluator for j in self._jobs.values()
+            if j.state is JobState.DONE and j.evaluator
+            and not j.eval_benchmarks and not j.eval_unavailable
+        }
+        smallest = min(
+            (s.bytes_required for j in working if j.plan for g in j.plan.groups for s in g.stages),
+            default=0,
+        )
+        grows = any(j.mode != "generate" and j.sync_every > 0 for j in working)
+        out: dict[str, str | None] = {}
+        for v in views:
+            node = v.report.node_id
+            if node in held:
+                out[node] = None
+            elif not v.dispatchable:
+                aside = v.yield_reason.split(",") if v.yield_reason else []
+                out[node] = (
+                    "paused" if "paused" in aside
+                    else "stepped-aside" if v.health.value == "yielded" else "unwell"
+                )
+            elif not working and not waiting:
+                out[node] = "no-job"
+            elif working and Peer(
+                node_id=node, tier=v.report.tier, vram_free_gb=v.report.vram_free_gb,
+                tflops=v.report.tflops,
+            ).usable_gb * 1e9 < smallest:
+                out[node] = "too-little-memory"
+            elif grows or (waiting and not working):
+                out[node] = "standing-by"
+            else:
+                out[node] = "excluded"
+        return out
+
+    @guarded
     def admit(self, job: Job, now: float | None = None) -> Job:
         """D16: size against Tier 1 alone, ignoring whoever happens to be online."""
         anchors = self.registry.tier1_peers(now)
@@ -881,27 +1079,7 @@ class JobQueue:
                 problems.say("job-needs-lab"),
             )
         try:
-            anchored = solve(
-                anchors,
-                self.registry.links(),
-                job.profile,
-                seq_len=job.seq_len,
-                submitter_id=job.submitter_id,
-                pinned_first_k=job.pinned_first_k,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-            )
+            anchored = self._solve(job, anchors)
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
 
@@ -926,7 +1104,7 @@ class JobQueue:
                     "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
                 ))
         job.state = JobState.ADMITTED
-        job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
+        job.reason = f"anchored on {counted(len(anchors), 'Tier 1 machine')}"
         self._persist(job)
         log.info("job admitted", job_id=job.job_id, anchors=len(anchors))
         return job
@@ -963,27 +1141,7 @@ class JobQueue:
         if avoid:
             peers = [p for p in peers if p.node_id not in avoid]
         try:
-            plan = solve(
-                peers,
-                self.registry.links(),
-                job.profile,
-                seq_len=job.seq_len,
-                submitter_id=job.submitter_id,
-                pinned_first_k=job.pinned_first_k,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-            )
+            plan = self._solve(job, peers)
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
             # here is usually about the wider pool. Usually: a job being
@@ -995,31 +1153,7 @@ class JobQueue:
                 tier1 = credit_own_footprint(job, self.registry.tier1_peers(now))
                 if avoid:
                     tier1 = [p for p in tier1 if p.node_id not in avoid]
-                fallback = solve(
-                    tier1,
-                    self.registry.links(),
-                    job.profile,
-                    seq_len=job.seq_len,
-                    submitter_id=job.submitter_id,
-                    pinned_first_k=job.pinned_first_k,
-                    # Missed when the shape joined the job, so this path alone
-                    # kept sizing against weights and calling it memory - the
-                    # 42% undercount, on the one branch taken when the pool has
-                    # just shrunk and is least able to absorb being wrong.
-                    batch=job.batch,
-                    microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-                )
+                fallback = self._solve(job, tier1)
             except TopologyError as anchor_exc:
                 return self._refuse(
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,
@@ -1208,8 +1342,9 @@ class JobQueue:
             job.state = JobState.RUNNING
             if was is not JobState.RUNNING:
                 log.info("job running", job_id=job.job_id, first_report_from=node_id)
+        # Whatever changed, the report did, and the stage that sent it is named.
+        self._audit_transition(job, by=node_id)
         if job.state in TERMINAL:
-            self._audit_transition(job)
             self.settle(job)
         # What a report changed and nothing else: a keepalive rewrote every
         # stage row, every curve point and every answer, under the lock (D13).
@@ -1261,7 +1396,7 @@ class JobQueue:
             f"{free / 1e9:.1f} GB is free. A full-weight run keeps a shard and a "
             f"sync shard per stage, the global weights, the momentum at float32 "
             f"and a resume point - about {2 * plan.num_groups + 4} models at "
-            f"{plan.num_groups} group(s). Free space, or plan fewer groups."
+            f"{counted(plan.num_groups, 'group')}. Free space, or plan fewer groups."
         )
         return short, problems.say(
             "job-no-disk", need=f"{need / 1e9:.1f} GB", free=f"{free / 1e9:.1f} GB",
@@ -1725,10 +1860,51 @@ class JobQueue:
             "job cancelled", job_id=job.job_id, was=previous.value,
             reason=job.reason, steps=_steps_done(job),
         )
-        self._audit_transition(job)
+        self._audit_transition(job, by="operator")
         self.settle(job, at=at)
         self._persist(job, progress=True)
         return job
+
+    @guarded
+    def revivable(self, job: Job) -> bool:
+        """Whether `revive` would act: rejected, with its resume point frozen on
+        disk. What the dashboard offers a Revive button from (F1)."""
+        if job.state is not JobState.REJECTED or job.resume_step < 0:
+            return False
+        frozen = self.store.resume_step(job.job_id) if self.store is not None else None
+        return frozen == job.resume_step
+
+    @guarded
+    def revive(self, job: Job, why: str) -> str | None:
+        """Put a rejected job back to sleep at its frozen resume point. Returns
+        why it cannot, or None.
+
+        For a rejection that was the pool's absence and not the job's fault,
+        found after the fact: the pilot week's job was rejected at an evening
+        stop by a dispatcher defect (D24), with 4,479 steps and a resume point
+        frozen at 4,460. Asleep, it wakes through the ordinary morning path
+        once the pool can hold it.
+
+        The rejection settled it, so `settled` is cleared for the rest of the
+        run to be paid at its end. Nothing is paid twice: the rejection dropped
+        the plan, and the wake's `_settle_outgoing` meters the old stages under
+        no plan, which pays nobody, before it forgets them.
+        """
+        if job.state is not JobState.REJECTED:
+            return f"job {job.job_id} is {job.state.value}; only a rejected job is revived"
+        if not self.revivable(job):
+            return f"job {job.job_id} has no frozen checkpoint to wake from"
+        job.state = JobState.HIBERNATING
+        job.reason = f"{why}; hibernating at step {job.resume_step} until the pool can hold it"
+        job.problem = {}
+        job.settled = False
+        job.asleep_since = time.time()
+        job.handed_out_at = None
+        job.last_report_at = None
+        self._audit_transition(job, by="operator")
+        self._persist(job, progress=True)
+        log.warning("job revived", job_id=job.job_id, resume_step=job.resume_step, why=why)
+        return None
 
     @guarded
     def settle(self, job: Job, at: float | None = None) -> list[CreditEntry]:
@@ -3608,7 +3784,7 @@ class JobQueue:
             self.drop_group(job, g)
         job.state = JobState.DONE
         job.reason = "every stage reported done" + (
-            f"; group(s) {', '.join(map(str, gone))} left before the end" if gone else "")
+            f"; {listed('group', gone)} left before the end" if gone else "")
         log.info("job done", job_id=job.job_id, steps=_steps_done(job),
                  restarts=job.restarts, left=gone)
         if job.mode == "pretrain":
@@ -4581,11 +4757,10 @@ class JobQueue:
         """
         if not redundant:
             return ""
-        others = ", ".join(str(g) for g in redundant)
         head = (
             f"ran across {len(redundant) + 1} data-parallel groups; group "
-            f"{chosen} was assembled into the adapter and group(s) {others} "
-            f"were not."
+            f"{chosen} was assembled into the adapter and {listed('group', redundant)} "
+            f"{'was' if len(redundant) == 1 else 'were'} not."
         )
         if job.sync_every > 0:
             # Averaged every `sync_every` steps, so every group holds the same
@@ -4699,7 +4874,7 @@ class JobQueue:
         for e in self._credits:
             a = acc.setdefault(e.node_id, {
                 "balance": 0.0, "verified_credits": 0.0,
-                "flops": 0.0, "microbatches": 0.0, "entries": 0.0,
+                "flops": 0.0, "microbatches": 0.0, "entries": 0.0, "refused": 0.0,
             })
             a["balance"] += e.credits
             if e.verified:
@@ -4707,6 +4882,10 @@ class JobQueue:
             a["flops"] += e.flops
             a["microbatches"] += e.microbatches
             a["entries"] += 1
+            # Paid nothing, so invisible in every sum above: counted, or a
+            # refused machine reads as one with nothing to verify (U32).
+            if e.kind == "rejected":
+                a["refused"] += 1
         return sorted(
             (
                 {
@@ -4716,6 +4895,7 @@ class JobQueue:
                     "flops": v["flops"],
                     "microbatches": int(v["microbatches"]),
                     "entries": int(v["entries"]),
+                    "refused": int(v["refused"]),
                 }
                 for n, v in acc.items()
             ),

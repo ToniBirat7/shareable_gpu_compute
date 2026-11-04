@@ -1,0 +1,15 @@
+{
+  "states": {
+    "no-pool": { "word": "No pool yet", "tone": "neutral", "tray": "No pool yet - join one to share" },
+    "not-running": { "word": "Not running", "tone": "neutral", "tray": "Not running - nothing is shared" },
+    "not-responding": { "word": "Not responding", "tone": "crit", "tray": "Not responding - the worker may have crashed" },
+    "setting-up": { "word": "Setting up", "tone": "signal", "tray": "Setting up - {phase}" },
+    "training": { "word": "Sharing", "tone": "good", "tray": "Sharing - {model}" },
+    "idle": { "word": "Ready", "tone": "signal", "tray": "Ready - waiting for work" },
+    "paused": { "word": "Paused", "tone": "warn", "tray": "Paused by you" },
+    "paused-until": { "word": "Paused", "tone": "warn", "tray": "Paused until {until}" },
+    "yielded": { "word": "Stepped aside", "tone": "warn", "tray": "Stepped aside - {reasons}" },
+    "offline": { "word": "Can't reach the pool", "tone": "crit", "tray": "Can't reach the pool" },
+    "starting": { "word": "Starting", "tone": "neutral", "tray": "Starting" }
+  }
+}

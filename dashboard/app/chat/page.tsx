@@ -18,8 +18,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
+import { KeysCard } from "@/components/keys";
+import { useOwner } from "@/components/operator";
 import { Card, Empty, Page } from "@/components/ui";
-import { BASE, operatorToken } from "@/lib/orchestrator";
+import { BASE, MODELS, operatorToken } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 type Turn = { role: "user" | "assistant"; content: string; note?: string; failed?: boolean };
@@ -56,6 +58,7 @@ function refusal(status: number, message: string, hasKey = false): string {
 }
 
 export default function Chat() {
+  const owner = useOwner();
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -67,15 +70,24 @@ export default function Chat() {
   useEffect(() => setKey(storedKey()), []);
 
   const { data: models, error: modelsError } = useSWR<Models, Error>(
-    [`${BASE}/v1/models`, key],
-    ([url, k]: [string, string]) =>
-      fetch(url, { headers: bearer(k) }).then((r) => {
+    // A string, as every key the stream marks stale is: an array matched none,
+    // so a model served while this page was open waited out the slow poll
+    // (U17). The key follows `?as=` only to keep one person's list apart
+    // from another's; it is sent as a header, never in the address.
+    key ? `${MODELS}?as=${encodeURIComponent(key)}` : MODELS,
+    () =>
+      fetch(MODELS, { headers: bearer(key) }).then((r) => {
         if (!r.ok) throw new Error(String(r.status));
         return r.json();
       }),
     { refreshInterval: every(10000) },
   );
   const names = (models?.data ?? []).map((m) => m.id);
+  // Before the pool has answered, nothing is known to be served or not (U36).
+  const reading = !models && !modelsError;
+  const needsKey = modelsError?.message === "401";
+  // Down, or answering with an error: not the same as serving nothing (U17).
+  const unreachable = !models && !!modelsError && !needsKey;
   const chosen = names.includes(model) ? model : (names[0] ?? "");
 
   useEffect(() => {
@@ -166,8 +178,6 @@ export default function Chat() {
     }
   }, [draft, busy, chosen, turns, key]);
 
-  const needsKey = modelsError?.message === "401";
-
   return (
     <Page
       eyebrow="SERVED MODELS"
@@ -188,7 +198,7 @@ export default function Chat() {
         <Card bodyClass="p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
-              <span className="overline text-[9px]">Model</span>
+              <span className="overline">Model</span>
               <select
                 className="field mt-1 w-full"
                 value={chosen}
@@ -197,7 +207,10 @@ export default function Chat() {
                 aria-label="Model"
               >
                 {names.length === 0 && (
-                  <option value="">{needsKey ? "a key is needed to see them" : "nothing is being served"}</option>
+                  <option value="">
+                    {reading ? "asking the pool" : needsKey ? "a key is needed to see them"
+                      : unreachable ? "the pool is not answering" : "nothing is being served"}
+                  </option>
                 )}
                 {names.map((n) => (
                   <option key={n} value={n}>
@@ -207,13 +220,13 @@ export default function Chat() {
               </select>
             </label>
             <label className="block">
-              <span className="overline text-[9px]">Your key</span>
+              <span className="overline">Your key</span>
               <input
                 className="field mt-1 w-full"
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="dscp-... (kept in this browser only)"
+                placeholder="dscp-… (kept in this browser only)"
                 value={key}
                 onChange={(e) => saveKey(e.target.value.trim())}
                 aria-label="Your key"
@@ -221,16 +234,23 @@ export default function Chat() {
             </label>
           </div>
           {needsKey && (
-            <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--warn)]">
+            <p className="mt-2.5 text-[13px] leading-relaxed text-[var(--warn)]">
               {refusal(401, "", !!key)}
             </p>
           )}
         </Card>
 
         <Card bodyClass="p-0">
-          <div className="max-h-[56vh] min-h-[220px] overflow-y-auto p-4" aria-live="polite">
+          <div className="max-h-[56vh] min-h-[220px] overflow-y-auto p-4" aria-live="polite" aria-busy={busy}>
             {turns.length === 0 ? (
-              names.length === 0 && !needsKey ? (
+              reading ? (
+                <Empty title="One moment" body="Asking the pool what it serves." />
+              ) : unreachable ? (
+                <Empty
+                  title="The coordinator is not answering"
+                  body="It may be off, or you may be off the campus network. This page asks again by itself."
+                />
+              ) : names.length === 0 && !needsKey ? (
                 <Empty
                   title="Nothing is being served"
                   body="A model is served by a job that stays loaded. Submit one, and it appears here and at /v1/models."
@@ -261,7 +281,7 @@ export default function Chat() {
                       </div>
                       {t.note && (
                         <div
-                          className={`num mt-1.5 text-[10.5px] ${
+                          className={`num mt-1.5 text-[11px] ${
                             t.failed ? "text-[var(--crit)]" : "text-[var(--ink-muted)]"
                           }`}
                         >
@@ -290,8 +310,13 @@ export default function Chat() {
               disabled={!chosen}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                // Enter sends, Shift+Enter is a new line, as everywhere.
-                if (e.key === "Enter" && !e.shiftKey) {
+                // Enter sends, Shift+Enter is a new line, as everywhere with a
+                // keyboard. Not while an input method is composing (Enter
+                // there picks the word, in Nepali as in Japanese), and not on
+                // a touch keyboard, which has no Shift+Enter: there Enter is a
+                // new line and Send sends.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing
+                    && !window.matchMedia("(pointer: coarse)").matches) {
                   e.preventDefault();
                   void send();
                 }
@@ -309,6 +334,8 @@ export default function Chat() {
             )}
           </form>
         </Card>
+
+        {owner === true && <KeysCard model={chosen} />}
       </div>
     </Page>
   );

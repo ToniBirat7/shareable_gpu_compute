@@ -22,10 +22,11 @@
 //! half a document.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::netif;
 use crate::problems::Problem;
@@ -46,6 +47,12 @@ pub fn pair_request(home: &Path) -> PathBuf {
     home.join("pair.request")
 }
 
+/// Asks the agent to empty its downloads, the folders it fetches again when
+/// next needed (`storage::downloads`): "Free N GB" in the app (F22).
+pub fn clear_request(home: &Path) -> PathBuf {
+    home.join("clear.request")
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -60,6 +67,43 @@ pub struct Job {
     pub total_stages: u32,
     pub layers: [u32; 2],
     pub started_at: u64,
+}
+
+/// The job this machine held last, and how its part in it ended (F19): what
+/// the app says happened while nobody was looking. Carried across a restart of
+/// the agent, read back from the file the one before wrote.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LastJob {
+    pub job_id: String,
+    pub model: String,
+    pub mode: String,
+    /// Steps this machine ran of it.
+    pub steps: u64,
+    /// `finished`, `cancelled`, `failed`, `stepped-aside` or `stopped`; see `how`.
+    pub ended: String,
+    pub started_at: u64,
+    pub ended_at: u64,
+}
+
+/// A download the job in hand waits on (F22): a model's weights, or a dataset
+/// or corpus it trains on. `total` is None while the size is not known: the
+/// model fetcher does not say it before it is done.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Fetching {
+    /// `model`, `dataset` or `corpus`.
+    pub kind: &'static str,
+    /// The model of the job it is for.
+    pub model: String,
+    pub bytes: u64,
+    pub total: Option<u64>,
+}
+
+/// What the app's last "Free N GB" did: the bytes given back, or why none were.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Cleared {
+    pub bytes: u64,
+    pub error: String,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -110,6 +154,8 @@ pub struct Status {
     pub yield_reason: String,
     pub stopped: bool,
     pub job: Option<Job>,
+    /// The job before this one, once one has ended; see `LastJob`.
+    pub last_job: Option<LastJob>,
     pub gpu_name: String,
     pub vram_total_gb: f64,
     pub vram_free_gb: f64,
@@ -129,6 +175,10 @@ pub struct Status {
     pub storage: Option<crate::storage::Report>,
     /// The runtime being built before this agent joins; None otherwise.
     pub runtime_build: Option<RuntimeBuild>,
+    /// What is downloading for the job in hand; None otherwise.
+    pub fetching: Option<Fetching>,
+    /// The answer to the app's last request to free the disk.
+    pub cleared: Option<Cleared>,
 }
 
 impl Status {
@@ -157,6 +207,7 @@ impl Status {
             yield_reason: String::new(),
             stopped: false,
             job: None,
+            last_job: None,
             gpu_name: String::new(),
             vram_total_gb: 0.0,
             vram_free_gb: 0.0,
@@ -167,6 +218,8 @@ impl Status {
             problem: String::new(),
             storage: None,
             runtime_build: None,
+            fetching: None,
+            cleared: None,
         }
     }
 
@@ -195,8 +248,11 @@ static CURRENT: Mutex<Option<(PathBuf, Status)>> = Mutex::new(None);
 /// Start publishing to `home`. Until this is called, `update` does nothing, so
 /// the one-shot subcommands never write a status for an agent that is not
 /// running.
-pub fn start(home: &Path, status: Status) {
+pub fn start(home: &Path, mut status: Status) {
     sweep(home);
+    if status.last_job.is_none() {
+        status.last_job = previous(home);
+    }
     if let Ok(mut slot) = CURRENT.lock() {
         *slot = Some((file(home), status));
     }
@@ -239,6 +295,96 @@ pub fn building(phase: &'static str) {
 /// The build is over, either way.
 pub fn built() {
     update(|s| s.runtime_build = None);
+}
+
+/// Steps the trainer has reported of the job in hand. Counted here and
+/// written when the job ends: written as they came, it would be a write a
+/// second for the whole of a run.
+static STEPS: AtomicU64 = AtomicU64::new(0);
+
+/// What the pool said of the job in hand as it stopped it: `cancelled`,
+/// `failed`, or `rewound` for a loss spike's rewind, else empty.
+static TOLD: Mutex<&'static str> = Mutex::new("");
+
+/// The trainer reported a step.
+pub fn stepped() {
+    STEPS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The pool answered that the job in hand is `state`, or `rewound` when it
+/// asked for a rewind. Only these are kept.
+pub fn told(state: &str) {
+    let word = match state {
+        "cancelled" => "cancelled",
+        "failed" => "failed",
+        "rewound" => "rewound",
+        _ => return,
+    };
+    if let Ok(mut t) = TOLD.lock() {
+        *t = word;
+    }
+}
+
+/// How this machine's part in a job ended. Its own going and its guard come
+/// first: a trainer stopped under a yield or a shutdown exits on a signal,
+/// which is not the job failing. Then what the pool said, which stopped it;
+/// then the trainer's own exit.
+pub fn how(ok: bool, yielded: bool, stopping: bool, told: &str) -> &'static str {
+    if stopping {
+        "stopped"
+    } else if yielded {
+        "stepped-aside"
+    } else if told == "cancelled" {
+        "cancelled"
+    } else if told == "failed" || !ok {
+        "failed"
+    } else {
+        "finished"
+    }
+}
+
+/// The job in hand is over, as `how` says from these: it becomes `last_job`.
+/// Not after a rewind, which stops the trainer only to start it again at an
+/// earlier step: the job comes straight back, and has not ended.
+pub fn ended(ok: bool, yielded: bool, stopping: bool) {
+    let steps = STEPS.swap(0, Ordering::Relaxed);
+    let told = TOLD.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or("");
+    let ended = how(ok, yielded, stopping, told).to_string();
+    let rewound = told == "rewound" && !stopping && !yielded;
+    update(|s| {
+        let job = s.job.take();
+        if let Some(j) = job.filter(|_| !rewound) {
+            s.last_job = Some(LastJob {
+                job_id: j.job_id,
+                model: j.model,
+                mode: j.mode,
+                steps,
+                ended,
+                started_at: j.started_at,
+                ended_at: now(),
+            });
+        }
+    });
+}
+
+/// The last job the agent before this one wrote, if it wrote one.
+fn previous(home: &Path) -> Option<LastJob> {
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(file(home)).ok()?).ok()?;
+    serde_json::from_value(v.get_mut("last_job")?.take()).ok()
+}
+
+/// A download for the job in hand has `bytes` of `total`. Its caller says
+/// how often: every second or two, not every megabyte read.
+pub fn fetching(kind: &'static str, bytes: u64, total: Option<u64>) {
+    update(|s| {
+        let model = s.job.as_ref().map(|j| j.model.clone()).unwrap_or_default();
+        s.fetching = Some(Fetching { kind, model, bytes, total });
+    });
+}
+
+/// The download is over, either way.
+pub fn fetched() {
+    update(|s| s.fetching = None);
 }
 
 /// Write the status again unchanged, so a reader that judges an agent by how
@@ -293,6 +439,9 @@ fn write(path: &Path, status: &Status) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The tests that publish go through the one `CURRENT`, one at a time.
+    static PUBLISHING: Mutex<()> = Mutex::new(());
+
     fn base() -> Status {
         let mut s = Status::new("lab0", "http://o:8000", 2);
         s.connected = true;
@@ -344,6 +493,7 @@ mod tests {
 
     #[test]
     fn a_runtime_build_is_published_by_step_and_keeps_its_start() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("dscp-status-build-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         start(&dir, base());
@@ -359,6 +509,127 @@ mod tests {
         assert_eq!(second["started_at"], first["started_at"], "the build's start is kept across steps");
         built();
         assert!(read()["runtime_build"].is_null());
+        if let Ok(mut slot) = CURRENT.lock() {
+            *slot = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn a_job(id: &str) -> Job {
+        Job {
+            job_id: id.into(),
+            model: "SmolLM2-135M".into(),
+            mode: "lora".into(),
+            group: 0,
+            stage: 1,
+            total_stages: 2,
+            layers: [15, 30],
+            started_at: 100,
+        }
+    }
+
+    #[test]
+    fn a_part_ends_as_the_machine_then_the_pool_then_the_trainer_say() {
+        assert_eq!(how(true, false, false, ""), "finished");
+        assert_eq!(how(false, false, false, ""), "failed");
+        // Stopped by the pool: the trainer's exit on the signal says nothing.
+        assert_eq!(how(false, false, false, "cancelled"), "cancelled");
+        assert_eq!(how(true, false, false, "cancelled"), "cancelled");
+        assert_eq!(how(true, false, false, "failed"), "failed");
+        // A yield or a shutdown stops the trainer too, and is not a failure.
+        assert_eq!(how(false, true, false, ""), "stepped-aside");
+        assert_eq!(how(false, true, false, "cancelled"), "stepped-aside");
+        assert_eq!(how(false, true, true, ""), "stopped");
+        assert_eq!(how(true, false, true, "failed"), "stopped");
+    }
+
+    #[test]
+    fn a_job_that_ends_is_the_last_job_with_its_steps_and_how() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dscp-status-last-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&dir, base());
+        let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap() };
+        assert!(read()["last_job"].is_null());
+
+        update(|s| s.job = Some(a_job("j1")));
+        for _ in 0..412 {
+            stepped();
+        }
+        told("running");
+        told("cancelled");
+        ended(false, false, false);
+        let v = read();
+        assert!(v["job"].is_null());
+        assert_eq!(v["state"], "idle");
+        let last = &v["last_job"];
+        assert_eq!((last["job_id"].as_str(), last["model"].as_str()), (Some("j1"), Some("SmolLM2-135M")));
+        assert_eq!((last["steps"].as_u64(), last["ended"].as_str()), (Some(412), Some("cancelled")));
+        assert_eq!(last["started_at"], 100);
+        assert!(last["ended_at"].as_u64().unwrap() >= 100);
+
+        // The next job counts from nothing, and the pool's word went with the last.
+        update(|s| s.job = Some(a_job("j2")));
+        stepped();
+        ended(true, false, false);
+        let last = read()["last_job"].clone();
+        assert_eq!((last["job_id"].as_str(), last["steps"].as_u64()), (Some("j2"), Some(1)));
+        assert_eq!(last["ended"], "finished");
+
+        // With no job in hand there is nothing to end: the last one stays.
+        ended(true, false, false);
+        assert_eq!(read()["last_job"]["job_id"], "j2");
+
+        // A rewind stops the trainer to start it again: not an ending.
+        update(|s| s.job = Some(a_job("j3")));
+        stepped();
+        told("rewound");
+        ended(false, false, false);
+        let v = read();
+        assert!(v["job"].is_null());
+        assert_eq!(v["last_job"]["job_id"], "j2");
+        // And the word goes with that attempt: the next one ends as it ends.
+        update(|s| s.job = Some(a_job("j3")));
+        ended(true, false, false);
+        assert_eq!(
+            (read()["last_job"]["job_id"].as_str(), read()["last_job"]["steps"].as_u64()),
+            (Some("j3"), Some(0))
+        );
+
+        // The next agent on this home starts with it.
+        start(&dir, base());
+        assert_eq!(read()["last_job"]["job_id"], "j3");
+        if let Ok(mut slot) = CURRENT.lock() {
+            *slot = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_download_is_published_for_the_job_in_hand_and_cleared_when_done() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dscp-status-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&dir, base());
+        let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap() };
+        assert!(read()["fetching"].is_null());
+        update(|s| s.job = Some(a_job("j1")));
+
+        fetching("model", 100, None);
+        let f = read()["fetching"].clone();
+        assert_eq!((f["kind"].as_str(), f["model"].as_str()), (Some("model"), Some("SmolLM2-135M")));
+        assert_eq!((f["bytes"].as_u64(), f["total"].is_null()), (Some(100), true));
+        fetching("model", 1_100_000, None);
+        assert_eq!(read()["fetching"]["bytes"], 1_100_000);
+
+        fetched();
+        assert!(read()["fetching"].is_null());
+        fetching("dataset", 5, Some(10));
+        assert_eq!(
+            (read()["fetching"]["kind"].as_str(), read()["fetching"]["total"].as_u64()),
+            (Some("dataset"), Some(10))
+        );
+        fetched();
         if let Ok(mut slot) = CURRENT.lock() {
             *slot = None;
         }

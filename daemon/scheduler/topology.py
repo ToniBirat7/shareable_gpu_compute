@@ -28,6 +28,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from daemon.utils.plural import counted
+
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
 # behind compute now that the margin is 1-2x rather than 6x.
 #
@@ -759,8 +761,8 @@ def _build_groups(
     if lab and n_groups > len(lab):
         n_groups = len(lab)
         tier1_group_limit_warning = (
-            f"limited to {n_groups} group(s) so each is anchored by a Tier 1 "
-            f"machine (D16); more groups would depend on volunteers alone"
+            f"limited to {counted(n_groups, 'group')} so each is anchored by a Tier 1 "
+            f"machine (D16); more groups would depend on contributors alone"
         )
         notes.append(tier1_group_limit_warning)
 
@@ -935,18 +937,18 @@ def solve(
         if not peers:
             raise TopologyError(
                 "tier1_only was requested and no Tier 1 machine is available; "
-                "a private dataset must not be planned onto volunteer laptops",
+                "a private dataset must not be planned onto contributors' machines",
                 "job-needs-lab",
             )
         if volunteers:
             warnings.append(
-                f"tier1_only: {len(volunteers)} volunteer machine(s) excluded, "
-                f"planned on {len(peers)} lab machine(s) alone"
+                f"tier1_only: {counted(len(volunteers), 'contributor')} excluded, "
+                f"planned on {counted(len(peers), 'anchor')} alone"
             )
     lab = [p for p in peers if p.tier == TIER_LAB]
     if not lab:
         warnings.append(
-            "no Tier 1 machine in the pool: every group depends on volunteers "
+            "no Tier 1 machine in the pool: every group depends on contributors "
             "being simultaneously present, which D16 exists to avoid"
         )
 

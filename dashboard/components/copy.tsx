@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 
 /** Put `text` on the clipboard, and say whether it got there.
  *
@@ -37,27 +37,65 @@ async function copy(text: string): Promise<boolean> {
 
 /** Copy, or, where the browser will not, select the text for the person to
  *  copy themselves and say so. */
-export function CopyButton({ text, target }: { text: string; target: RefObject<HTMLElement | null> }) {
+function CopyButton({ text, target }: { text: string; target: RefObject<HTMLElement | null> }) {
   const [said, setSaid] = useState<"" | "copied" | "selected">("");
   return (
-    <button
-      type="button"
-      className="btn btn-ghost shrink-0"
-      onClick={async () => {
-        const done = await copy(text);
-        const node = target.current;
-        const selection = window.getSelection();
-        if (!done && node && selection) {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-        setSaid(done ? "copied" : "selected");
-        window.setTimeout(() => setSaid(""), done ? 1600 : 4000);
-      }}
-    >
-      {said === "copied" ? "Copied" : said === "selected" ? "Selected: copy it" : "Copy"}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost shrink-0"
+        onClick={async () => {
+          const done = await copy(text);
+          const node = target.current;
+          const selection = window.getSelection();
+          if (!done && node && selection) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          setSaid(done ? "copied" : "selected");
+          window.setTimeout(() => setSaid(""), done ? 1600 : 4000);
+        }}
+      >
+        {said === "copied" ? "Copied" : said === "selected" ? "Selected: copy it" : "Copy"}
+      </button>
+      <span role="status" className="sr-only">
+        {said === "copied" ? "Copied to the clipboard" : said === "selected" ? "Not copied: the text is selected for you to copy" : ""}
+      </span>
+    </>
+  );
+}
+
+/** A line to copy beside its button: a command, an address, a model's name. */
+export function Command({ text, className = "" }: { text: string; className?: string }) {
+  const code = useRef<HTMLElement>(null);
+  return (
+    <div className={`flex items-start gap-2 ${className}`}>
+      {/* Wrapped, not scrolled: a command with its middle off the edge of a
+          box is one somebody copies half of. Not translated: a page put into
+          Nepali turned `dscp join` into words, and the box is what people
+          read before they paste. */}
+      <code
+        ref={code}
+        translate="no"
+        className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
+                   border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
+                   text-[12px] leading-relaxed text-[var(--ink-2)]"
+      >
+        {text}
+      </code>
+      <CopyButton text={text} target={code} />
+    </div>
+  );
+}
+
+/** A Command under a label. */
+export function Copyable({ label, text }: { label: string; text: string }) {
+  return (
+    <div>
+      <div className="overline">{label}</div>
+      <Command text={text} className="mt-1.5" />
+    </div>
   );
 }

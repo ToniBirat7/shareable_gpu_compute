@@ -10,22 +10,14 @@
  *   - Hover is not optional: an SVG chart is interactive, so it has a tooltip.
  */
 
-import type { ReactNode } from "react";
-import {
-  CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
-} from "recharts";
+import dynamic from "next/dynamic";
 import { CAT, type LossCurve } from "@/lib/orchestrator";
+import { lossText } from "@/lib/words";
 
-const AXIS = {
-  stroke: "var(--line-strong)",
-  fontSize: 10,
-  fontFamily: "var(--font-data)",
-  fill: "var(--ink-muted)",
-};
-
-export function TipBox({ children }: { children: ReactNode }) {
-  return <div className="card-flush px-2.5 py-2 shadow-[var(--shadow-lift)]">{children}</div>;
-}
+/* The plot is recharts, 100 kB gzipped and a third of what the Desk loaded,
+   parsed before any of the page answered. It arrives after the page, into a
+   box already its height, so nothing below it moves when it does. */
+const LossPlot = dynamic(() => import("@/components/plot"), { ssr: false });
 
 function Legend({ items }: { items: { label: string; color: string }[] }) {
   return (
@@ -46,21 +38,29 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
  *  computes its own loss, so a single merged series would draw a zigzag between
  *  two curves that are both perfectly fine. */
 export function LossChart({
-  losses, evalLosses, height = 216,
+  losses, evalLosses, height = 216, fill = false,
 }: {
   losses: Record<string, LossCurve>;
   evalLosses?: Record<string, LossCurve>;
   height?: number;
+  /** Grow past `height` to the card's own: beside a taller column the card
+   *  is stretched, and a fixed plot left a blank band under it (108 px on a
+   *  run's page). The parent must be a flex column. */
+  fill?: boolean;
 }) {
-  const groups = Object.keys(losses).sort();
+  // As numbers: as text, group 10 came before group 2 (U25).
+  const byNumber = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+  const groups = Object.keys(losses).sort(byNumber);
   if (groups.length === 0) return null;
 
-  const evals = Object.keys(evalLosses ?? {}).sort();
+  const evals = Object.keys(evalLosses ?? {}).sort(byNumber);
 
+  // Steps counted from 1, as every page counts them: a trainer's index is
+  // from 0, and the chart's "Step 0" was the run's step 1 (U22).
   const rows: Record<number, Record<string, number>> = {};
   for (const g of groups) {
     for (const p of losses[g].points) {
-      (rows[p.step] ??= { step: p.step } as Record<string, number>)[`g${g}`] = p.loss;
+      (rows[p.step + 1] ??= { step: p.step + 1 } as Record<string, number>)[`g${g}`] = p.loss;
     }
   }
   // Drawn against the same x-axis on purpose. The two curves are only useful
@@ -69,73 +69,43 @@ export function LossChart({
   // and one a student should not ship.
   for (const g of evals) {
     for (const p of evalLosses![g].points) {
-      (rows[p.step] ??= { step: p.step } as Record<string, number>)[`e${g}`] = p.loss;
+      (rows[p.step + 1] ??= { step: p.step + 1 } as Record<string, number>)[`e${g}`] = p.loss;
     }
   }
   const data = Object.values(rows).sort((a, b) => a.step - b.step);
   const stride = losses[groups[0]].stride;
 
+  // One name per line, for the legend, the tooltip and the words below: the
+  // tooltip told its lines apart by colour alone (U21).
+  const series = [
+    ...groups.map((g, i) => ({
+      key: `g${g}`, label: groups.length > 1 ? `group ${g} train` : "train",
+      color: CAT[i % CAT.length], points: losses[g].points,
+    })),
+    ...evals.map((g, i) => ({
+      key: `e${g}`, label: evals.length > 1 ? `group ${g} held out` : "held out",
+      color: CAT[(groups.length + i) % CAT.length], points: evalLosses![g].points,
+    })),
+  ];
+  // The curve in words, for whoever cannot see it (U21).
+  const said = series
+    .filter((s) => s.points.length > 0)
+    .map(({ label, points }) => {
+      const [a, b] = [points[0], points[points.length - 1]];
+      return `${label} ${lossText(a.loss)} at step ${a.step + 1}, ${lossText(b.loss)} at step ${b.step + 1}`;
+    })
+    .join("; ");
+
   return (
-    <div>
-      {(groups.length > 1 || evals.length > 0) && (
-        <Legend
-          items={[
-            ...groups.map((g, i) => ({
-              label: groups.length > 1 ? `group ${g} train` : "train",
-              color: CAT[i % CAT.length],
-            })),
-            ...evals.map((g, i) => ({
-              label: evals.length > 1 ? `group ${g} held out` : "held out",
-              color: CAT[(groups.length + i) % CAT.length],
-            })),
-          ]}
+    <div className={fill ? "flex flex-1 flex-col" : undefined}>
+      {(groups.length > 1 || evals.length > 0) && <Legend items={series} />}
+      <p className="sr-only">Loss by step: {said}.</p>
+      <div className={fill ? "flex-1" : undefined} style={fill ? { minHeight: height } : { height }}>
+        <LossPlot
+          data={data} groups={groups} evals={evals} height={fill ? "100%" : height}
+          names={Object.fromEntries(series.map((s) => [s.key, s.label]))}
         />
-      )}
-      <ResponsiveContainer width="100%" height={height}>
-        <LineChart data={data} margin={{ top: 8, right: 10, bottom: 0, left: -14 }}>
-          <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="2 3" />
-          {/* A long run has far more steps than the axis has room for labels. */}
-          <XAxis
-            dataKey="step" tick={AXIS} tickLine={false}
-            axisLine={{ stroke: "var(--line-strong)" }} minTickGap={30}
-          />
-          <YAxis tick={AXIS} tickLine={false} axisLine={false} width={48} domain={["auto", "auto"]} />
-          <Tooltip
-            cursor={{ stroke: "var(--line-strong)", strokeDasharray: "3 3" }}
-            content={({ active, payload, label }) =>
-              active && payload?.length ? (
-                <TipBox>
-                  <div className="overline text-[9px]">step {label}</div>
-                  {payload.map((p) => (
-                    <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[11.5px]">
-                      <span className="h-2 w-2 rounded-[2px]" style={{ background: p.color }} />
-                      <span className="num text-[var(--ink)]">{Number(p.value).toFixed(6)}</span>
-                    </div>
-                  ))}
-                </TipBox>
-              ) : null
-            }
-          />
-          {groups.map((g, i) => (
-            <Line
-              key={g} type="monotone" dataKey={`g${g}`}
-              stroke={CAT[i % CAT.length]} strokeWidth={1.6} dot={false}
-              isAnimationActive={false} connectNulls
-            />
-          ))}
-          {evals.map((g, i) => (
-            // Dashed and dotted: held-out points are measured every N steps, so
-            // a solid line between them would suggest a resolution they do not
-            // have.
-            <Line
-              key={`e${g}`} type="monotone" dataKey={`e${g}`}
-              stroke={CAT[(groups.length + i) % CAT.length]} strokeWidth={1.6}
-              strokeDasharray="4 3" dot={{ r: 2 }}
-              isAnimationActive={false} connectNulls
-            />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
+      </div>
       {stride > 1 && (
         // Said out loud rather than hidden. The curve is the whole run at
         // reduced resolution, not the most recent N steps.

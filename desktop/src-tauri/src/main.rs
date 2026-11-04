@@ -18,7 +18,7 @@ mod pin;
 use std::time::Duration;
 
 use serde_json::Value;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -83,14 +83,21 @@ fn local_status(agent: State<Agent>) -> Option<Value> {
     Some(v)
 }
 
+/// Pause for `span` (`hour`, `tomorrow`, or none for until resumed), or resume.
 #[tauri::command]
-fn set_paused(paused: bool) -> Result<(), String> {
-    agent::set_paused(paused)
+fn set_paused(paused: bool, span: Option<String>) -> Result<(), String> {
+    let until = span.filter(|_| paused).and_then(|s| agent::pause_end(&s, chrono::Local::now()));
+    agent::set_paused(paused, until)
 }
 
 #[tauri::command]
 fn request_pairing() -> Result<(), String> {
     agent::request_pairing()
+}
+
+#[tauri::command]
+fn free_space() -> Result<(), String> {
+    agent::request_clear()
 }
 
 #[tauri::command]
@@ -107,7 +114,8 @@ fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> 
         || before.node_name != settings.node_name
         || before.vram_limit_gb != settings.vram_limit_gb
         || before.enrolment_secret != settings.enrolment_secret;
-    match (settings.manage_agent, agent.managed()) {
+    // Run only for a pool (S10): clearing the coordinator by hand stops it.
+    match (settings.manage_agent && agent::has_pool(&settings), agent.managed()) {
         (true, true) if restart_worthy => agent.restart(&settings),
         (true, false) => agent.start(&settings),
         (false, true) => {
@@ -122,6 +130,12 @@ fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> 
 #[tauri::command]
 fn get_pool() -> Option<Value> {
     agent::pool()
+}
+
+/// Whether there is a pool to work for, joined or set by hand (S10).
+#[tauri::command]
+fn has_pool() -> bool {
+    agent::has_pool(&agent::load_settings())
 }
 
 /// Join from what was pasted: a link, or a code and the coordinator's address.
@@ -150,11 +164,30 @@ fn start_agent(agent: State<Agent>) -> Result<(), String> {
     agent.start(&agent::load_settings())
 }
 
+/// Restart the agent this app runs (F21). Off the main thread: stopping it
+/// can take 20 s. One this app does not run is not this app's to restart.
+#[tauri::command(async)]
+fn restart_agent(agent: State<Agent>) -> Result<(), String> {
+    if !agent.managed() {
+        return Err("This app does not run the worker here, so it cannot restart it.".into());
+    }
+    agent.restart(&agent::load_settings())
+}
+
+/// The end of the agent's own output, for when something goes wrong (F21).
+#[tauri::command]
+fn agent_log() -> String {
+    agent::agent_log()
+}
+
 /// A GET under the orchestrator's `/api/v1`, made here rather than in the page.
 #[tauri::command]
 async fn api_get(path: String, http: State<'_, Http>) -> Result<Value, String> {
     let path = agent::api_path(&path)?;
     let at = agent::endpoint(&agent::load_settings());
+    if at.url.is_empty() {
+        return Err(agent::NO_POOL.into());
+    }
     let url = format!("{}/api/v1/{path}", at.url);
     let r = http.for_pin(&at.pin)?.get(&url).send().await.map_err(|e| format!("cannot reach the coordinator: {e}"))?;
     let status = r.status();
@@ -181,19 +214,66 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-/// The tray's first line, in the words the window uses.
-fn tray_line(v: Option<&Value>) -> String {
-    let Some(v) = v.filter(|v| v["fresh"].as_bool() == Some(true)) else {
-        return "Not sharing - worker not running".into();
+/// The one table of what this machine is doing (F18), `src/states.json`: the
+/// window's word and tone for each state, and the tray's line. The window
+/// reads the same file (`describe` in `src/parts.tsx`), so the two cannot say
+/// different things; the tray used to print a guard's raw codes.
+fn states() -> &'static Value {
+    static TABLE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| serde_json::from_str(include_str!("../../src/states.json")).unwrap_or(Value::Null))
+}
+
+/// A guard's reasons in words, the file the web and the window say them from
+/// (`dashboard/lib/aside.json`).
+fn reasons() -> &'static Value {
+    static WORDS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| serde_json::from_str(include_str!("../../../dashboard/lib/aside.json")).unwrap_or(Value::Null))
+}
+
+/// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
+fn state_key(v: Option<&Value>, has_pool: bool) -> &'static str {
+    let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else {
+        return if has_pool { "not-running" } else { "no-pool" };
     };
-    match v["state"].as_str().unwrap_or("") {
-        "training" => format!("Sharing - {}", v["job"]["model"].as_str().unwrap_or("a job"),),
-        "idle" => "Ready - waiting for work".into(),
-        "paused" => "Paused by you".into(),
-        "yielded" => format!("Stepped aside - {}", v["yield_reason"].as_str().unwrap_or("")),
-        "offline" => "Can't reach the pool".into(),
-        _ => "Starting".into(),
+    if v["fresh"].as_bool() != Some(true) {
+        return "not-responding";
     }
+    if !v["runtime_build"].is_null() {
+        return "setting-up";
+    }
+    match v["state"].as_str().unwrap_or("") {
+        "training" => "training",
+        "idle" => "idle",
+        "paused" if v["paused_until"].is_u64() => "paused-until",
+        "paused" => "paused",
+        "yielded" => "yielded",
+        "offline" => "offline",
+        _ => "starting",
+    }
+}
+
+/// The tray's first line: the table's, with what it names filled in.
+fn tray_line(v: Option<&Value>, has_pool: bool) -> String {
+    let line = states()["states"][state_key(v, has_pool)]["tray"].as_str().unwrap_or("Starting");
+    let Some(v) = v else { return line.into() };
+    let reasons = v["yield_reason"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .filter(|r| !r.is_empty() && *r != "paused")
+        .map(|r| reasons()[r].as_str().unwrap_or(r))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let until = v["paused_until"]
+        .as_u64()
+        .map(|u| agent::until_words(agent::local(u), chrono::Local::now()))
+        .unwrap_or_default();
+    line.replace("{model}", v["job"]["model"].as_str().unwrap_or("a job"))
+        .replace("{phase}", v["runtime_build"]["phase"].as_str().unwrap_or(""))
+        .replace("{until}", &until)
+        .replace("{reasons}", &reasons)
+        .trim_end_matches(" - ")
+        .to_string()
 }
 
 /// What to tell the person when the agent replaced itself with the pool's
@@ -208,9 +288,48 @@ fn aligned_note(v: &Value) -> Option<(u64, String)> {
     Some((v["pid"].as_u64()?, format!("Updated itself from {from} to {to}, the version your pool runs.")))
 }
 
+/// What to tell the person when a run's part on this machine has ended
+/// (F19), once per run: which run and when it ended, and the words. Not for a
+/// part the agent's own stop ended, which the person did or saw.
+fn ended_note(v: &Value) -> Option<(String, String)> {
+    let last = &v["last_job"];
+    let key = format!("{}@{}", last["job_id"].as_str()?, last["ended_at"].as_u64()?);
+    let model = last["model"].as_str().unwrap_or("A run");
+    let steps = match last["steps"].as_u64().unwrap_or(0) {
+        1 => "1 step".to_string(),
+        n => format!("{n} steps"),
+    };
+    let said = match last["ended"].as_str()? {
+        "finished" => format!("{model} finished. This machine ran {steps} of it."),
+        "cancelled" => format!("{model} was cancelled. This machine ran {steps} of it."),
+        "failed" => format!("{model} failed on this machine after {steps}."),
+        "stepped-aside" => format!("This machine stepped aside from {model} after {steps}."),
+        _ => return None,
+    };
+    Some((key, said))
+}
+
+/// What the tray could not do, said: it has no window to say it in (U16).
+fn tell(app: &AppHandle, said: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title("DSCP").body(said).show();
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", "Pause sharing", true, None::<&str>)?;
+    // A pause that ends by itself, or one until resumed (F17). Only one of
+    // the two is in the menu at a time, as the window offers only one.
+    let pause = Submenu::with_items(
+        app,
+        "Pause sharing",
+        true,
+        &[
+            &MenuItem::with_id(app, "pause-hour", "For an hour", true, None::<&str>)?,
+            &MenuItem::with_id(app, "pause-tomorrow", "Until tomorrow morning", true, None::<&str>)?,
+            &MenuItem::with_id(app, "pause-on", "Until I resume", true, None::<&str>)?,
+        ],
+    )?;
+    let resume = MenuItem::with_id(app, "resume", "Resume sharing", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open DSCP", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit DSCP", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -223,8 +342,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("DSCP")
         .menu(&menu)
         .on_menu_event(|app, e| match e.id.as_ref() {
-            "pause" => {
-                let _ = agent::set_paused(!agent::paused());
+            id @ ("pause-hour" | "pause-tomorrow" | "pause-on") => {
+                let span = id.trim_start_matches("pause-");
+                if let Err(e) = agent::set_paused(true, agent::pause_end(span, chrono::Local::now())) {
+                    tell(app, &format!("Could not pause sharing: {e}"));
+                }
+            }
+            "resume" => {
+                if let Err(e) = agent::set_paused(false, None) {
+                    tell(app, &format!("Could not resume sharing: {e}"));
+                }
             }
             "open" => show_main(app),
             "quit" => app.exit(0),
@@ -238,6 +365,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     std::thread::spawn(move || {
         let mut last = String::new();
         let mut told = 0u64;
+        let mut shows_resume = false;
+        let mut quit_stops = false;
+        // The run that had ended when the tray started is not news.
+        let mut ended = agent::read_status().as_ref().and_then(ended_note).map(|(key, _)| key);
         loop {
             let v = agent::read_status();
             if let Some((pid, said)) = v.as_ref().and_then(aligned_note).filter(|(pid, _)| *pid != told) {
@@ -245,13 +376,32 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = notes.notification().builder().title("DSCP").body(said).show();
                 told = pid;
             }
-            let text = tray_line(v.as_ref());
+            if let Some((key, said)) = v.as_ref().and_then(ended_note).filter(|(key, _)| ended.as_ref() != Some(key)) {
+                use tauri_plugin_notification::NotificationExt;
+                let _ = notes.notification().builder().title("DSCP").body(said).show();
+                ended = Some(key);
+            }
+            // Quit stops the agent this app runs, and only that one, so it
+            // says so when there is one; it read "Quit DSCP" either way (F21).
+            let stops = notes.state::<Agent>().managed();
+            if stops != quit_stops {
+                let _ = quit.set_text(if stops { "Quit DSCP and stop sharing" } else { "Quit DSCP" });
+                quit_stops = stops;
+            }
+            let text = tray_line(v.as_ref(), agent::has_pool(&agent::load_settings()));
             if text != last {
                 let _ = line.set_text(&text);
                 let _ = tray.set_tooltip(Some(format!("DSCP - {text}")));
                 last = text;
             }
-            let _ = pause.set_text(if agent::paused() { "Resume sharing" } else { "Pause sharing" });
+            let paused = agent::paused();
+            if paused != shows_resume {
+                let (out, into): (&dyn tauri::menu::IsMenuItem<_>, &dyn tauri::menu::IsMenuItem<_>) =
+                    if paused { (&pause, &resume) } else { (&resume, &pause) };
+                let _ = menu.remove(out);
+                let _ = menu.insert(into, 2);
+                shows_resume = paused;
+            }
             std::thread::sleep(TRAY_EVERY);
         }
     });
@@ -279,11 +429,15 @@ fn main() {
             local_status,
             set_paused,
             request_pairing,
+            free_space,
             get_settings,
             save_settings,
             start_agent,
+            restart_agent,
+            agent_log,
             api_get,
             get_pool,
+            has_pool,
             join_pool,
             leave_pool,
             take_offered,
@@ -320,7 +474,8 @@ fn main() {
                 });
             }
             let settings = agent::load_settings();
-            if settings.manage_agent {
+            // Nothing is started, or built, for no pool (S10).
+            if settings.manage_agent && agent::has_pool(&settings) {
                 if let Err(e) = app.state::<Agent>().start(&settings) {
                     eprintln!("worker not started: {e}");
                 }
@@ -336,7 +491,20 @@ fn main() {
     app.run(|app, event| match event {
         // The last window closing asks to exit with no code; the tray is still
         // there, so stay. `app.exit(0)` from the tray's Quit carries a code.
-        RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+            api.prevent_exit();
+            // The first time only: a closed window that kept sharing, said
+            // nowhere, reads as a program that would not stop (F21).
+            if !agent::told_closing() {
+                use tauri_plugin_notification::NotificationExt;
+                let said = if app.state::<Agent>().managed() {
+                    "Still sharing: DSCP is in the tray. Quit it there to stop."
+                } else {
+                    "DSCP is still in the tray."
+                };
+                let _ = app.notification().builder().title("DSCP").body(said).show();
+            }
+        }
         RunEvent::Exit => app.state::<Agent>().stop(),
         _ => {}
     });
@@ -374,12 +542,74 @@ mod tests {
 
     #[test]
     fn the_tray_says_what_the_window_says() {
-        assert_eq!(tray_line(None), "Not sharing - worker not running");
+        assert_eq!(tray_line(None, true), "Not running - nothing is shared");
+        // A machine in no pool has nothing to run, and the tray says what to do.
+        assert_eq!(tray_line(None, false), "No pool yet - join one to share");
         let v = serde_json::json!({"fresh": true, "state": "training", "job": {"model": "SmolLM2-360M"}});
-        assert_eq!(tray_line(Some(&v)), "Sharing - SmolLM2-360M");
-        let v = serde_json::json!({"fresh": false, "state": "training"});
-        assert_eq!(tray_line(Some(&v)), "Not sharing - worker not running");
+        assert_eq!(tray_line(Some(&v), true), "Sharing - SmolLM2-360M");
+        let v = serde_json::json!({"fresh": false, "stopped": true, "state": "training"});
+        assert_eq!(tray_line(Some(&v), true), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
-        assert_eq!(tray_line(Some(&v)), "Paused by you");
+        assert_eq!(tray_line(Some(&v), true), "Paused by you");
+    }
+
+    #[test]
+    fn the_tray_says_a_guards_reasons_in_words_and_never_its_codes() {
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "gpu-busy,thermal"});
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - another program is using the GPU, running hot");
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery"});
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - on battery");
+        // A code this app has not heard of is said as it came, not dropped.
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery,lid-closed"});
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - on battery, lid-closed");
+    }
+
+    #[test]
+    fn the_tray_tells_every_state_the_window_tells() {
+        let build = serde_json::json!({"fresh": true, "state": "starting",
+                                       "runtime_build": {"phase": "installing PyTorch", "step": 2, "steps": 4}});
+        assert_eq!(tray_line(Some(&build), true), "Setting up - installing PyTorch");
+        // A status no live agent wrote: stopped, or gone quiet.
+        let stopped = serde_json::json!({"fresh": false, "stopped": true, "state": "stopped"});
+        assert_eq!(tray_line(Some(&stopped), true), "Not running - nothing is shared");
+        let quiet = serde_json::json!({"fresh": false, "stopped": false, "state": "training"});
+        assert_eq!(tray_line(Some(&quiet), true), "Not responding - the worker may have crashed");
+        let offline = serde_json::json!({"fresh": true, "state": "offline"});
+        assert_eq!(tray_line(Some(&offline), true), "Can't reach the pool");
+        // One table: every line the tray prints begins with the window's word.
+        for (key, s) in states()["states"].as_object().unwrap() {
+            let word = s["word"].as_str().unwrap();
+            assert!(s["tray"].as_str().unwrap().starts_with(word), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_is_told_once_and_one_the_agent_stopped_is_not() {
+        let last = |ended: &str, steps: u64| {
+            serde_json::json!({"fresh": true, "last_job": {"job_id": "j1", "model": "SmolLM2-135M", "mode": "lora",
+                               "steps": steps, "ended": ended, "started_at": 100, "ended_at": 900}})
+        };
+        let (key, said) = ended_note(&last("finished", 412)).unwrap();
+        assert_eq!(key, "j1@900");
+        assert_eq!(said, "SmolLM2-135M finished. This machine ran 412 steps of it.");
+        assert_eq!(
+            ended_note(&last("stepped-aside", 1)).unwrap().1,
+            "This machine stepped aside from SmolLM2-135M after 1 step."
+        );
+        assert_eq!(ended_note(&last("failed", 37)).unwrap().1, "SmolLM2-135M failed on this machine after 37 steps.");
+        assert!(ended_note(&last("stopped", 5)).is_none());
+        assert!(ended_note(&serde_json::json!({"fresh": true, "last_job": null})).is_none());
+        // The same run, ended again after a rewind, is another ending.
+        let mut again = last("finished", 500);
+        again["last_job"]["ended_at"] = serde_json::json!(1900);
+        assert_ne!(ended_note(&again).unwrap().0, key);
+    }
+
+    #[test]
+    fn a_timed_pause_says_in_the_tray_when_it_ends() {
+        let until = chrono::Local::now().timestamp() as u64 + 3600;
+        let v = serde_json::json!({"fresh": true, "state": "paused", "paused_until": until});
+        let words = agent::until_words(agent::local(until), chrono::Local::now());
+        assert_eq!(tray_line(Some(&v), true), format!("Paused until {words}"));
     }
 }

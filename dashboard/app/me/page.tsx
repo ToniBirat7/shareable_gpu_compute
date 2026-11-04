@@ -33,7 +33,14 @@ export default function Me() {
   );
   const now = Date.now() / 1000;
 
-  if (id === undefined) return null;      // still asking the browser
+  // Never a blank page (U18): still asking the browser, then the pool.
+  if (id === undefined) {
+    return (
+      <Page eyebrow="Your machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching your machine." /></Card>
+      </Page>
+    );
+  }
 
   if (!id) {
     return (
@@ -81,7 +88,13 @@ export default function Me() {
       </Page>
     );
   }
-  if (!device) return null;
+  if (!device) {
+    return (
+      <Page eyebrow="Your machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching your machine." /></Card>
+      </Page>
+    );
+  }
 
   const st = deviceState(device, now);
   const totals = device.totals;
@@ -95,14 +108,14 @@ export default function Me() {
     >
       <Stale error={error} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-        <Card title="What it has done" delay={40}>
+        <Card title="What it has done">
           <Headline
             value={(totals?.credits ?? 0).toFixed(3)}
             unit="credits"
             note={
               totals && totals.verified_credits < totals.credits
-                ? `${totals.verified_credits.toFixed(3)} of that has been spot-checked and confirmed.`
-                : "Every credit here was checked against what your machine's peers reported."
+                ? `${totals.verified_credits.toFixed(3)} of that matched the steps of the machines it ran beside.`
+                : "Every credit here matched the steps of the machines it ran beside."
             }
           />
           <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--line)] pt-4">
@@ -134,7 +147,6 @@ export default function Me() {
         <Card
           title="When it was working"
           note="Each bar is one day, midnight to midnight."
-          delay={90}
         >
           {history && history.sessions.length > 0 ? (
             <Timeline sessions={history.sessions} now={now} />
@@ -150,7 +162,6 @@ export default function Me() {
       <div className="mt-5">
         <Card
           title="This machine"
-          delay={140}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>

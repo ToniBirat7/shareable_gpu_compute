@@ -1,13 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
-import { Card, Chip, Empty, Row, Span } from "@/components/ui";
+import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
-import { ProblemList } from "@/components/problems";
+import { Evaluation } from "@/components/runs";
+import { ProblemList, type Problem } from "@/components/problems";
+import { Copyable } from "@/components/copy";
 import { useNodeColor } from "@/components/fleet";
+import { useOwner } from "@/components/operator";
+import { at, byWhom, eventWord, runState, served, submitted } from "@/lib/words";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, isGone, jobTone, stepsDone,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, gb, isGone, openaiBase,
+  stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -44,7 +50,7 @@ export function PlanBar({ groups, layers }: { groups: { group: number; stages: P
     <div className="space-y-3">
       {groups.map((g) => (
         <div key={g.group}>
-          {groups.length > 1 && <div className="overline mb-1 text-[8.5px]">group {g.group}</div>}
+          {groups.length > 1 && <div className="overline mb-1">Group {g.group}</div>}
           <GroupBar stages={g.stages} layers={layers} />
         </div>
       ))}
@@ -77,8 +83,8 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
             {/* The ends of a pipeline are not interchangeable: one embeds the
                 tokens and the other scores them, and both carry a big tied
                 matrix the middle stages do not. */}
-            {s.holds_embedding && <span className="overline text-[8.5px]">embed</span>}
-            {s.holds_head && <span className="overline text-[8.5px]">head</span>}
+            {s.holds_embedding && <span className="overline">Embed</span>}
+            {s.holds_head && <span className="overline">Head</span>}
           </span>
         ))}
       </div>
@@ -86,7 +92,84 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
   );
 }
 
+/** What `POST /jobs/plan` answers: what submitting would do now, none of it done (F8). */
+type Preview = {
+  fits: boolean;
+  reason: string;
+  problem: Problem | null;
+  credits: number | null;
+  warnings: string[];
+  plan: NonNullable<Job["plan"]> | null;
+};
+
+function count(n: number, noun: string): string {
+  return `${n} ${n === 1 ? noun : `${noun}s`}`;
+}
+
+/** The preview in one sentence, for the status line a screen reader hears. */
+function previewSays(told: Preview): string {
+  if (!told.fits || !told.plan) return "It would not be planned now";
+  const cost = told.credits === null ? "" : `, for about ${Number(told.credits.toPrecision(2))} credits`;
+  return `It fits now: ${count(told.plan.groups, "group")} of ${count(told.plan.stages_per_group, "machine")}${cost}`;
+}
+
+/** The split a job would get, what each machine would hold, and what the
+ *  planner warned of; or why it would be refused. A refusal used to be learnt
+ *  by submitting, and left a rejected job on the list for everyone to read. */
+function PlanPreview({ told }: { told: Preview }) {
+  if (!told.fits || !told.plan) {
+    return told.problem ? (
+      <ProblemList problems={[told.problem]} />
+    ) : (
+      <p className="text-[13px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{told.reason}</p>
+    );
+  }
+  const plan = told.plan;
+  const stages = plan.assignments.flatMap((g) => g.stages);
+  const layers = Math.max(...stages.map((s) => s.layers[1]));
+  return (
+    <div className="space-y-3">
+      <PlanBar groups={plan.assignments} layers={layers} />
+      <div>
+        <div className="overline">Memory each machine needs</div>
+        {stages.map((s) => (
+          <Row key={s.node_id} label={s.node_id} value={gb(s.bytes_required / 1e9)} />
+        ))}
+      </div>
+      {told.warnings.length > 0 && (
+        <ul className="space-y-1">
+          {told.warnings.map((w) => (
+            <li key={w} className="text-[12px] leading-relaxed text-[var(--warn)] [overflow-wrap:anywhere]">{w}</li>
+          ))}
+        </ul>
+      )}
+      <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
+        Nothing was made. The pool can change before you submit, and the submission&apos;s answer is the one that counts.
+      </p>
+    </div>
+  );
+}
+
+/** What the form said, and what about: the model, the config, or the job. */
+type Said = { bad: boolean; text: string; at: "model" | "config" | "job" };
+
+/** The form's answer under the thing it is about, in a region present before
+ *  its words, so a screen reader is listening when they arrive. Every answer
+ *  was under the submit button: "Enter a Hub id" sat a screen below the Hub
+ *  id field on a phone. */
+function SaidUnder({ id, said, at }: { id: string; said: Said | null; at: Said["at"] }) {
+  const mine = said?.at === at ? said : null;
+  return (
+    <p id={id} role="status"
+       className={`text-[12px] leading-relaxed empty:!mt-0 ${mine?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
+      {mine?.text}
+    </p>
+  );
+}
+
 export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void }) {
+  const owner = useOwner();
+  const f = useId();
   const [model, setModel] = useState("");
   const [cfg, setCfg] = useState("");
   const [dtype, setDtype] = useState("nf4");
@@ -100,7 +183,10 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   const [slots, setSlots] = useState(8);
   const [context, setContext] = useState(2048);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
+  const [msg, setMsg] = useState<Said | null>(null);
+  const [preview, setPreview] = useState<{ sent: string; told: Preview } | null>(null);
+  const modelField = useRef<HTMLInputElement>(null);
+  const configField = useRef<HTMLTextAreaElement>(null);
 
   // Hugging Face serves config.json over plain HTTPS, so the browser can fetch
   // it directly. Pasting still works when it cannot: a private repo, no network,
@@ -108,7 +194,8 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   async function load(override?: string) {
     const repo = (override ?? model).trim();
     if (!repo.includes("/")) {
-      setMsg({ bad: true, text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
+      setMsg({ bad: true, at: "model", text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
+      modelField.current?.focus();
       return;
     }
     setBusy(true);
@@ -122,9 +209,68 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       }
       if (!r.ok) throw new Error(`Hugging Face returned ${r.status}`);
       setCfg(JSON.stringify(await r.json(), null, 2));
-      setMsg({ bad: false, text: "Loaded. Paste over it for a different config." });
+      setMsg({ bad: false, at: "config", text: "Loaded. Paste over it for a different config." });
     } catch (e) {
-      setMsg({ bad: true, text: `${e instanceof Error ? e.message : e}. Paste the config instead.` });
+      setMsg({ bad: true, at: "model", text: `${e instanceof Error ? e.message : e}. Paste the config instead.` });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** The body the preview and the submission both send, or the parser's
+   *  complaint. */
+  function payload(): { sent: string } | { bad: string } {
+    if (!cfg.trim()) return { bad: "Load the config from the Hub, or paste it here." };
+    let config: unknown;
+    try {
+      config = JSON.parse(cfg);
+    } catch (err) {
+      // The parser's own words ("Unexpected token } in JSON at position
+      // 812") were the whole message, under the button.
+      return {
+        bad: `This is not JSON (${err instanceof Error ? err.message : err}). Load it from the Hub, or paste the file as it is.`,
+      };
+    }
+    return {
+      sent: JSON.stringify({
+        model_name: model.trim() || "unnamed",
+        config,
+        dtype,
+        pinned_first_k: pinK,
+        submitter_id: submitter.trim() || null,
+        ...(task === "serve"
+          ? { mode: "generate", serve: true, batch: slots, seq_len: context }
+          : {}),
+      }),
+    };
+  }
+
+  /** Read before anything is sent, and say so under the config. */
+  function ready(): string | null {
+    const built = payload();
+    if ("sent" in built) return built.sent;
+    setMsg({ bad: true, at: "config", text: built.bad });
+    configField.current?.focus();
+    return null;
+  }
+
+  async function look() {
+    const sent = ready();
+    if (sent === null) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch(`${V1}/jobs/plan`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: sent,
+      });
+      const told = await r.json();
+      if (r.status === 401) throw new Error(OWNER_ONLY);
+      if (!r.ok) throw new Error(typeof told?.detail === "string" ? told.detail : `refused with ${r.status}`);
+      setPreview({ sent, told });
+    } catch (e) {
+      setMsg({ bad: true, at: "job", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -132,22 +278,15 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const sent = ready();
+    if (sent === null) return;
     setBusy(true);
     setMsg(null);
     try {
       const r = await fetch(`${V1}/jobs`, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify({
-          model_name: model.trim() || "unnamed",
-          config: JSON.parse(cfg),
-          dtype,
-          pinned_first_k: pinK,
-          submitter_id: submitter.trim() || null,
-          ...(task === "serve"
-            ? { mode: "generate", serve: true, batch: slots, seq_len: context }
-            : {}),
-        }),
+        body: sent,
       });
       const body = await r.json();
       if (r.status === 401) throw new Error(OWNER_ONLY);
@@ -157,22 +296,28 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         throw new Error(body?.detail?.job?.reason ?? body?.detail ?? `rejected with ${r.status}`);
       }
       onSubmitted?.(body.job_id);
+      setPreview(null);
       // At once, not at the next poll: the detail beside this form shows the
       // job just picked, and until the list holds it there is nothing to show
       // (U7).
       void mutate(`${V1}/jobs`);
       setMsg({
-        bad: false,
+        bad: false, at: "job",
         text: task === "serve"
           ? `Planned as ${body.job_id}. Once its machines have loaded it, it answers on the Chat page.`
           : `Planned as ${body.job_id}`,
       });
     } catch (e) {
-      setMsg({ bad: true, text: e instanceof Error ? e.message : String(e) });
+      setMsg({ bad: true, at: "job", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
   }
+
+  // A preview of other settings is not a preview of these: it is shown only
+  // while the form still says what was previewed.
+  const current = preview ? payload() : null;
+  const fresh = preview && current && "sent" in current && current.sent === preview.sent ? preview.told : null;
 
   return (
     <Card
@@ -180,20 +325,24 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       note="Planned from config.json alone. No weights are fetched to decide whether it can run."
     >
       <form onSubmit={submit} className="space-y-3">
+        {/* Every label names its control: they sat beside their fields, tied
+            to nothing, so a screen reader read the select and the number
+            fields with no name at all. */}
         <div className="space-y-1.5">
-          <label className="overline text-[9px]">Start from</label>
-          <div className="flex flex-wrap gap-1.5">
+          <div id={`${f}-from`} className="overline">Start from</div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby={`${f}-from`}>
             {PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
+                aria-pressed={model === preset.id}
                 title={`${preset.id} · ${preset.note}`}
                 onClick={() => {
                   setModel(preset.id);
                   setDtype(preset.dtype);
                   void load(preset.id);
                 }}
-                className={`focusable rounded-[3px] border px-2 py-1 text-[11px] transition-colors ${
+                className={`focusable press rounded-[3px] border px-2 py-1 text-[11px] transition-colors ${
                   model === preset.id
                     ? "border-[var(--signal)] text-[var(--signal)]"
                     : "border-[var(--line)] text-[var(--ink-3)] hover:border-[var(--line-strong)] hover:text-[var(--ink-2)]"
@@ -206,31 +355,37 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         </div>
 
         <div className="space-y-1">
-          <label className="overline text-[9px]">Model</label>
+          <label htmlFor={`${f}-model`} className="overline">Model</label>
           <div className="flex gap-2">
             <input
-              className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              id={`${f}-model`} ref={modelField} className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
+              aria-describedby={`${f}-model-said`} aria-invalid={msg?.at === "model" && msg.bad}
               placeholder="HuggingFaceTB/SmolLM2-1.7B"
             />
             <button type="button" onClick={() => void load()} disabled={busy} className="btn btn-ghost shrink-0">
               Load config
             </button>
           </div>
+          <SaidUnder id={`${f}-model-said`} said={msg} at="model" />
         </div>
 
         <div className="space-y-1">
-          <label className="overline text-[9px]">config.json</label>
+          <label htmlFor={`${f}-config`} className="overline">config.json</label>
           <textarea
-            className="field num h-24 text-[11px]" value={cfg} required
+            id={`${f}-config`} ref={configField} className="field num h-24 text-[11px]" value={cfg} required
+            autoComplete="off" spellCheck={false} autoCapitalize="none"
+            aria-describedby={`${f}-config-said`} aria-invalid={msg?.at === "config" && msg.bad}
             onChange={(e) => setCfg(e.target.value)}
-            placeholder='{"model_type": "llama", "num_hidden_layers": 30, ...}'
+            placeholder='{"model_type": "llama", "num_hidden_layers": 30, …}'
           />
+          <SaidUnder id={`${f}-config-said`} said={msg} at="config" />
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
           <div className="space-y-1">
-            <label className="overline text-[9px]">Precision</label>
-            <select className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
+            <label htmlFor={`${f}-dtype`} className="overline">Precision</label>
+            <select id={`${f}-dtype`} className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
               {DTYPES.map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
@@ -239,26 +394,27 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           <div className="space-y-1">
             {/* D12: the submitter's own node holds layers 0..k, so activations
                 close to the raw data never leave the machine that owns it. */}
-            <label className="overline text-[9px]" title="D12: layers kept on the submitter">
+            <label htmlFor={`${f}-pin`} className="overline" title="D12: layers kept on the submitter">
               Keep local
             </label>
             <input
-              className="field num" type="number" min={0} value={pinK}
+              id={`${f}-pin`} className="field num" type="number" min={0} value={pinK}
               onChange={(e) => setPinK(Number(e.target.value))}
             />
           </div>
           <div className="space-y-1">
-            <label className="overline text-[9px]">Submitter</label>
+            <label htmlFor={`${f}-submitter`} className="overline">Submitter</label>
             <input
-              className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
+              id={`${f}-submitter`} className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
               placeholder="node id"
             />
           </div>
         </div>
 
         <div className="space-y-1">
-          <span className="overline text-[9px]">What for</span>
-          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="What for">
+          <div id={`${f}-task`} className="overline">What for</div>
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby={`${f}-task`}>
             {([["tune", "Fine-tune it"], ["serve", "Serve it"]] as const).map(([value, label]) => (
               <button
                 key={value} type="button" role="radio" aria-checked={task === value}
@@ -274,35 +430,45 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         {task === "serve" && (
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <label className="overline text-[9px]" title="Conversations answered in one pass; a request past this waits for a row">
+              <label htmlFor={`${f}-slots`} className="overline" title="Conversations answered in one pass; a request past this waits for a row">
                 At once
               </label>
               <input
-                className="field num" type="number" min={1} max={64} value={slots}
+                id={`${f}-slots`} className="field num" type="number" min={1} max={64} value={slots}
                 onChange={(e) => setSlots(Number(e.target.value))}
               />
             </div>
             <div className="space-y-1">
-              <label className="overline text-[9px]" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
+              <label htmlFor={`${f}-context`} className="overline" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
                 Context
               </label>
               <input
-                className="field num" type="number" min={128} step={128} value={context}
+                id={`${f}-context`} className="field num" type="number" min={128} step={128} value={context}
                 onChange={(e) => setContext(Number(e.target.value))}
               />
             </div>
           </div>
         )}
 
-        <button type="submit" disabled={busy} className="btn btn-primary w-full">
-          {busy ? "Working" : task === "serve" ? "Serve this model" : "Plan this job"}
-        </button>
-
-        {msg && (
-          <p className={`text-[11.5px] ${msg.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
-            {msg.text}
-          </p>
+        <div className="grid grid-cols-[auto_1fr] gap-2">
+          <button type="button" onClick={() => void look()} disabled={busy || owner === false} className="btn btn-ghost">
+            Preview
+          </button>
+          <button type="submit" disabled={busy || owner === false} className="btn btn-primary">
+            {busy ? "Working…" : task === "serve" ? "Serve this model" : "Submit this job"}
+          </button>
+        </div>
+        {owner === false && (
+          <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
         )}
+
+        <p role="status" className={`text-[13px] leading-relaxed empty:!mt-0 ${
+          fresh && !fresh.fits ? "text-[var(--crit)]" : "text-[var(--ink)]"}`}>
+          {fresh ? previewSays(fresh) : ""}
+        </p>
+        {fresh && <PlanPreview told={fresh} />}
+
+        <SaidUnder id={`${f}-job-said`} said={msg} at="job" />
       </form>
     </Card>
   );
@@ -328,27 +494,30 @@ function OuterSync({ job }: { job: Job }) {
   return (
     <div className="mt-3">
       <div className="mb-1.5 flex items-baseline justify-between gap-3">
-        <span className="text-[12px] text-[var(--ink-2)]">Outer sync</span>
-        <span className="num text-[12px] text-[var(--ink-3)]">
+        <span className="text-[13px] text-[var(--ink-2)]">Outer sync</span>
+        <span className="num text-[13px] text-[var(--ink-3)]">
           every {sync.every} steps
         </span>
       </div>
-      <div className="grid gap-x-6 sm:grid-cols-2">
+      <RowPairs>
         <Row label="Outer steps applied" value={sync.outer_step ?? 0} />
         <Row
-          label="Drift"
+          // The outer step's size: the root mean square, per weight, of how far
+          // the groups' average moved the shared weights (diloco.py). "Drift"
+          // and six decimals said nothing to a reader (U25).
+          label="Moved at the last sync"
           // Null until a step closes. A number there would imply the groups
           // have been compared, and before the first sync they have not.
           value={
             sync.drift === null || sync.drift === undefined
               ? "not yet measured"
-              : sync.drift.toFixed(6)
+              : `${sync.drift.toPrecision(2)} per weight (RMS)`
           }
           tone={sync.drift === null || sync.drift === undefined ? "warn" : "ink"}
         />
-      </div>
+      </RowPairs>
       {settled.length > 0 && (
-        <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Last step averaged group{settled.length > 1 ? "s" : ""}{" "}
           {settled.join(", ")}. Every group holds the same weights at each
           boundary, so any one of them is the artefact.
@@ -358,7 +527,7 @@ function OuterSync({ job }: { job: Job }) {
           started has nobody there, and said "waiting for group 0 (lab0)"
           about machines that had left the pool. */}
       {waiting.length > 0 && (job.state === "running" || job.state === "draining") && (
-        <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Waiting at the barrier for{" "}
           {waiting.map(([g, nodes]) => `group ${g} (${nodes.join(", ")})`).join("; ")}.
           A stage at a barrier reports nothing while it waits, which is not the
@@ -392,6 +561,8 @@ export function JobRow({
   return (
     <button
       onClick={onSelect}
+      // The one the panel beside it shows, said as well as outlined (U21).
+      aria-current={selected ? "true" : undefined}
       className={`focusable w-full rounded-[5px] border p-2.5 text-left transition-colors ${
         selected
           ? "border-[var(--signal)] bg-[var(--surface-2)]"
@@ -399,10 +570,10 @@ export function JobRow({
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
-        <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+        <span className="truncate text-[13px] text-[var(--ink)]">{job.model_name}</span>
+        <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
       </div>
-      <div className="num mt-0.5 text-[10.5px] text-[var(--ink-muted)]">{job.job_id}</div>
+      <div className="num mt-0.5 text-[11px] text-[var(--ink-muted)]">{job.job_id}</div>
       {job.mode !== "generate" && total > 0 && (
         <div className="mt-2">
           <Span total={total} parts={[{
@@ -436,15 +607,17 @@ export function StageTable({ job }: { job: Job }) {
   const planned = new Map(
     (job.plan?.assignments ?? []).flatMap((g) => g.stages).map((s) => [s.node_id, s]),
   );
+  // Focusable, so a keyboard can scroll what does not fit; named, so a screen
+  // reader says what it has landed in.
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
+    <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Stages">
+      <table className="w-full whitespace-nowrap text-[12px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
             {["Node", "Layers", "State", "Link", "Step", "Rate", "ms", "Waited", "Peak VRAM", "Moved"].map((h, i) => (
               <th
                 key={h}
-                className={`overline pb-1.5 text-[9px] font-medium ${i > 3 ? "text-right" : ""}`}
+                className={`overline pb-1.5 font-medium ${i > 3 ? "text-right" : ""}`}
               >
                 {h}
               </th>
@@ -528,6 +701,41 @@ export function StageTable({ job }: { job: Job }) {
   );
 }
 
+/** A served model: what it holds and where to ask it. It keeps no answers, so
+ *  the batch job's "No answers yet" stood here for as long as it served (U38). */
+function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> }) {
+  return (
+    <Card title="Serving" note="kept loaded to answer requests">
+      <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
+        {served(serve)}. Answers go to whoever asked, through Chat or{" "}
+        <span className="num">/v1/chat/completions</span>, and none are kept on the job.
+      </p>
+      {/* What another program needs: the address and the name. The card named
+          the endpoint and neither of these (F11). Through /v1 it takes a key,
+          which the owner makes with `dscp coordinator key add`. */}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Copyable label="Base URL" text={openaiBase()} />
+        <Copyable label="Ask for it as" text={job.model_name} />
+      </div>
+      {job.state === "running" ? (
+        <>
+          {serve.answering !== undefined && (
+            // Without it a full model and an idle one read the same (F11).
+            <p className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
+              <span className="num">{serve.answering}</span> of <span className="num">{serve.slots}</span>{" "}
+              {serve.slots === 1 ? "conversation" : "conversations"} being answered
+              {serve.waiting ? <>, <span className="num">{serve.waiting}</span> waiting for a row</> : ", nobody waiting"}.
+            </p>
+          )}
+          <Link href="/chat" className="btn mt-3">Open Chat</Link>
+        </>
+      ) : (
+        <p className="mt-3 text-[13px] text-[var(--ink-muted)]">It answers once every stage has loaded.</p>
+      )}
+    </Card>
+  );
+}
+
 /** What an inference job produced: its answers, with how fast each came. */
 function Answers({ job }: { job: Job }) {
   const outputs = job.progress.outputs ?? [];
@@ -542,11 +750,11 @@ function Answers({ job }: { job: Job }) {
         <ol className="space-y-3">
           {outputs.map((o) => (
             <li key={o.index} className="border-b border-[var(--line)] pb-3 last:border-0 last:pb-0">
-              <p className="text-[11.5px] text-[var(--ink-3)]">{o.prompt}</p>
-              <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-[var(--ink)]">
+              <p className="text-[12px] text-[var(--ink-3)]">{o.prompt}</p>
+              <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ink)]">
                 {o.text.trimStart()}
               </p>
-              <p className="num mt-1.5 text-[10.5px] text-[var(--ink-muted)]">
+              <p className="num mt-1.5 text-[11px] text-[var(--ink-muted)]">
                 {o.tokens} tokens · {o.tok_s.toFixed(1)} tok/s · first token {o.ttft_ms.toFixed(0)} ms
               </p>
             </li>
@@ -569,6 +777,7 @@ function AdapterCard({ job }: { job: Job }) {
   if (!a || a.expected.length === 0) return null;
 
   const redundant = a.redundant_groups ?? [];
+  const averaged = job.sync?.enabled === true;
   const groups = a.groups ?? {};
   // Named rather than counted: an operator wants to know which machines spent
   // their evening on work nothing kept.
@@ -603,11 +812,22 @@ function AdapterCard({ job }: { job: Job }) {
             : "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
       }
     >
-      {redundant.length > 0 && (
+      {redundant.length > 0 && averaged && (
+        // Groups that average hold the same weights at each outer step, so one
+        // copy is the artefact and nothing was wasted: that is what the other
+        // groups were for. Warned about here, a healthy run read as waste (U29).
+        <p className="mb-3 text-[12px] leading-relaxed text-[var(--ink-2)]">
+          Ran across {redundant.length + 1} data-parallel groups, averaged every{" "}
+          <span className="num">{job.sync?.every}</span> steps, so each holds what all of them
+          learned. Group <span className="num">{a.assembled_from}</span>&rsquo;s copy is the
+          artefact.
+        </p>
+      )}
+      {redundant.length > 0 && !averaged && (
         // Stated on the job, not only in the audit log. A pool that burned two
         // groups to produce one adapter should say so where the adapter is.
         <div className="mb-3 rounded-[3px] border border-[var(--warn)] bg-[var(--warn-soft)] px-3 py-2">
-          <p className="text-[11.5px] text-[var(--ink)]">
+          <p className="text-[12px] text-[var(--ink)]">
             Ran across {redundant.length + 1} data-parallel groups. Group{" "}
             <span className="num">{a.assembled_from}</span> was assembled into the
             adapter; group{redundant.length > 1 ? "s" : ""}{" "}
@@ -615,8 +835,8 @@ function AdapterCard({ job }: { job: Job }) {
             redundantly.
           </p>
           <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
-            Nothing all-reduces between groups yet, so their adapters diverge and only
-            one can be the artefact.
+            This job has no outer sync, so the groups never averaged: their weights
+            diverged and only one can be the artefact.
             {wasted.length > 0 && <> Redundant: <span className="num">{wasted.join(", ")}</span>.</>}
           </p>
         </div>
@@ -628,6 +848,17 @@ function AdapterCard({ job }: { job: Job }) {
             <SaveButton url={`${V1}/jobs/${job.job_id}/adapter/config`} name={config} />
           </div>
           <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
+          {/* A trained adapter is served on top of its base, by name, wherever
+              a model called that is loaded; nothing on the card said so (F28). */}
+          {!full && (
+            <div>
+              <Copyable label="Ask for it as" text={`${job.model_name}:${job.job_id}`} />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                In Chat or through /v1, whenever a model named{" "}
+                <span className="num">{job.model_name}</span> is being served.
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -638,7 +869,7 @@ function AdapterCard({ job }: { job: Job }) {
               color: a.uploaded.includes(n) ? nodeColor(n) : "var(--surface-3)",
             }))}
           />
-          <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--ink-muted)]">
             {a.uploaded.length === 0
               ? "Each stage writes the weights for the layers it held when its run ends."
               : `Waiting on ${a.missing.join(", ")}. A partial adapter is not offered: it loads as the untouched base for the missing layers, which is a different model.`}
@@ -651,6 +882,7 @@ function AdapterCard({ job }: { job: Job }) {
 
 /** Stop a job that is still going. Everything terminal is left alone. */
 function CancelJob({ job }: { job: Job }) {
+  const owner = useOwner();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Every state that is not over: `JobQueue.cancel` takes them all, and an
@@ -664,11 +896,18 @@ function CancelJob({ job }: { job: Job }) {
     // A running job holds several GB of VRAM on somebody else's machine, and
     // before this existed the only way to stop one was killing processes by
     // hand on each node - which is how a card ended up needing a reset.
-    if (!window.confirm(`Stop ${job.model_name}? Credits already earned are kept.`)) return;
+    // Why, kept in the job's record: the pilot's interventions were written
+    // into a log by hand because the reason here was fixed in code (F1).
+    const why = window.prompt(
+      `Stop ${job.model_name}? Credits already earned are kept.\n\nWhy? It is kept in the job's record.`,
+      "cancelled from the dashboard",
+    );
+    if (why === null) return;
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch(`${V1}/jobs/${job.job_id}?reason=cancelled+from+the+dashboard`, {
+      const reason = encodeURIComponent(why.trim() || "cancelled from the dashboard");
+      const r = await fetch(`${V1}/jobs/${job.job_id}?reason=${reason}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
@@ -685,9 +924,58 @@ function CancelJob({ job }: { job: Job }) {
 
   return (
     <div className="flex items-center gap-2">
-      {err && <span className="text-[10.5px] text-[var(--crit)]">cancel failed: {err}</span>}
-      <button type="button" onClick={() => void cancel()} disabled={busy} className="btn btn-ghost">
-        {busy ? "stopping..." : "Cancel job"}
+      {err && <span role="alert" className="text-[11px] text-[var(--crit)]">cancel failed: {err}</span>}
+      <button type="button" onClick={() => void cancel()} disabled={busy || owner === false}
+              title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
+        {busy ? "Stopping…" : "Cancel job"}
+      </button>
+    </div>
+  );
+}
+
+/** Put a job rejected for an empty pool back to sleep at its frozen resume
+ *  point, to wake when the pool can hold it (D24's way back). Offered only when
+ *  the coordinator says it would act; the pilot week did it with `op.py` (F1). */
+function ReviveJob({ job }: { job: Job }) {
+  const owner = useOwner();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!job.revivable) return null;
+
+  async function revive() {
+    const why = window.prompt(
+      `Revive ${job.model_name}? It sleeps at step ${job.resume_step} and wakes when the pool can hold it.\n\nWhy? It is kept in the job's record.`,
+      "revived from the dashboard",
+    );
+    if (why === null) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const reason = encodeURIComponent(why.trim() || "revived from the dashboard");
+      const r = await fetch(`${V1}/jobs/${job.job_id}/revive?reason=${reason}`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (r.status === 401) throw new Error(OWNER_ONLY);
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : String(r.status));
+      }
+      await mutate(`${V1}/jobs`);
+      await mutate(`${V1}/jobs/${job.job_id}`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {err && <span role="alert" className="text-[11px] text-[var(--crit)]">revive failed: {err}</span>}
+      <button type="button" onClick={() => void revive()} disabled={busy || owner === false}
+              title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
+        {busy ? "Reviving…" : `Revive at step ${job.resume_step}`}
       </button>
     </div>
   );
@@ -696,13 +984,15 @@ function CancelJob({ job }: { job: Job }) {
 /** One file of a job's artefact. A button rather than a link: the artefact is
  *  the owner's, and a link cannot carry their token. */
 function SaveButton({ url, name, primary }: { url: string; name: string; primary?: boolean }) {
+  const owner = useOwner();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
     <span className="flex flex-col gap-1">
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || owner === false}
+        title={owner === false ? OWNER_SHORT : undefined}
         className={`btn ${primary ? "btn-primary" : "btn-ghost"} focusable`}
         onClick={() => {
           setBusy(true);
@@ -712,9 +1002,9 @@ function SaveButton({ url, name, primary }: { url: string; name: string; primary
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "saving..." : name}
+        {busy ? "Saving…" : name}
       </button>
-      {err && <span className="max-w-[40ch] text-[10.5px] text-[var(--crit)]">{err}</span>}
+      {err && <span role="alert" className="max-w-[40ch] text-[11px] text-[var(--crit)]">{err}</span>}
     </span>
   );
 }
@@ -742,10 +1032,19 @@ export function JobDetail({ job }: { job: Job | undefined }) {
     <div className="space-y-4">
       <Card
         title={job.model_name}
-        note={job.job_id}
+        note={
+          <>
+            {job.job_id} ·{" "}
+            {submitted(job) && <>{submitted(job)} ·{" "}</>}
+            <Link href={`/runs/view/?job=${job.job_id}`} className="focusable underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
+              its public page
+            </Link>
+          </>
+        }
         right={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <CancelJob job={job} />
+            <ReviveJob job={job} />
             <Chip>{job.layers} layers</Chip>
             {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
             {/* Which of D21's two workloads this is. Absent on a job planned
@@ -764,7 +1063,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                 recovered {job.restarts}x
               </Chip>
             )}
-            <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+            <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
           </div>
         }
       >
@@ -774,7 +1073,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           // The latest thing said about the job, with its age: a rollback's
           // note stayed on a running job for hours and read as current.
           job.reason && (
-            <p className="mb-3 text-[12px] text-[var(--ink-2)]">
+            <p className="mb-3 text-[13px] text-[var(--ink-2)]">
               {job.reason}
               {!!job.reason_at && (
                 <span className="num ml-1.5 text-[var(--ink-muted)]">{ago(Date.now() / 1000 - job.reason_at)}</span>
@@ -785,13 +1084,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         {job.warnings.map((w) => (
           <p
             key={w}
-            className="mb-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]"
+            className="mb-2 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]"
           >
             {w}
           </p>
         ))}
         {job.restarts > 0 && job.resume_step >= 0 && (
-          <p className="mb-3 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="mb-3 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
             A machine went away and the job was re-planned onto what was left,
             resuming from step {job.resume_step}. Everything before that point was
             trained by a different set of stages, and the curve spans both.
@@ -802,7 +1101,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             the bug this exists to make visible: `mode` once reached the Job and
             the trainer and nothing in between, so no submitted job could
             pre-train while every report about it looked ordinary. */}
-        <div className="mt-1 mb-3 grid gap-x-6 sm:grid-cols-2">
+        <RowPairs className="mt-1 mb-3">
           {job.mode && (
             <Row
               label="Workload"
@@ -830,7 +1129,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             // activation and gradient between stages was rounded to 8 bits.
             <Row label="Between stages" value="int8, a scale per token" />
           )}
-        </div>
+        </RowPairs>
         {stages.length > 0 && job.plan && <PlanBar groups={job.plan.assignments} layers={job.layers} />}
         {job.mode !== "generate" && job.plan && (
           <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-[var(--ink-3)]">
@@ -849,7 +1148,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         <OuterSync job={job} />
         {/* One stage a group has no boundary to describe. */}
         {job.plan && job.plan.stages_per_group > 1 && (
-          <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
+          <RowPairs className="mt-3">
             <Row label="Activation per boundary" value={`${compact(job.plan.activation_bytes)}B`} />
             <Row
               label="Slowest boundary"
@@ -862,11 +1161,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
               }
               tone={job.plan.slowest_boundary_seconds === null ? "warn" : "ink"}
             />
-          </div>
+          </RowPairs>
         )}
       </Card>
 
-      {job.mode === "generate" ? (
+      {job.serve ? (
+        <Serving job={job} serve={job.serve} />
+      ) : job.mode === "generate" ? (
         <Answers job={job} />
       ) : (
         <>
@@ -899,13 +1200,15 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           title="Settlement"
           note="D14: credit meters finished work, never time attached"
           right={
-            credits.entries.every((e) => e.verified) ? (
+            credits.entries.some((e) => e.kind === "rejected") ? (
+              <Chip tone="crit">spot-check failed</Chip>
+            ) : credits.entries.every((e) => e.verified) ? (
               <Chip tone="good">corroborated</Chip>
             ) : (
               <Chip tone="warn">partly uncorroborated</Chip>
             )
           }
-          footer="Verified here means the stage's step count matched the group that ran beside it in lockstep. It is not a check of the arithmetic, which needs the same microbatch computed twice, and nothing recomputes anything yet."
+          footer={VERIFIED_MEANS}
         >
           {/* One row per machine and kind. A machine is paid at every
               settlement (each re-plan, wake and rollback), and the pilot's job
@@ -917,20 +1220,147 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(e.node_id) }} />
                   {e.node_id}
-                  <span className="overline text-[8.5px]">{e.kind}</span>
-                  {e.count > 1 && <span className="num text-[10px] text-[var(--ink-muted)]">{e.count} settlements</span>}
-                  {!e.verified && <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>}
+                  {e.kind === "rejected" ? (
+                    <span className="overline text-[var(--crit)]">spot-check failed</span>
+                  ) : (
+                    <span className="overline">{e.kind}</span>
+                  )}
+                  {e.count > 1 && <span className="num text-[11px] text-[var(--ink-muted)]">{e.count} settlements</span>}
+                  {!e.verified && e.kind !== "rejected" && (
+                    <span className="overline text-[var(--warn)]">unverified</span>
+                  )}
                 </span>
               }
-              value={e.credits.toFixed(6)}
-              tone={e.credits < 0 ? "hot" : "good"}
+              value={e.kind === "rejected" ? "not paid" : e.credits.toFixed(6)}
+              tone={e.kind === "rejected" ? "crit" : e.credits < 0 ? "hot" : "good"}
             />
           ))}
         </Card>
       ) : null}
+
+      <Evaluation job={job} />
+      <OnIt job={job} />
+      <JobTimeline jobId={job.job_id} />
     </div>
   );
 }
+
+/** A machine's time on a job, as `GET /jobs/{id}/participants` keeps it. */
+type Participant = {
+  device_id: string | null;
+  display_name: string;
+  node_id: string;
+  group_id: number;
+  joined_at: number;
+  left_at: number | null;
+  here: boolean;
+};
+
+/** Which machines are on a job now and which were, and how fast the ones
+ *  still on it go (F5). A job here is mostly made of machines that have left,
+ *  and the coordinator kept who and when without any page reading it. A
+ *  pipeline group steps together, so a machine's rate is its group's. */
+function OnIt({ job }: { job: Job }) {
+  const nodeColor = useNodeColor();
+  const { data } = useSWR<{ participants: Participant[] }>(
+    `${V1}/jobs/${job.job_id}/participants`, fetcher, { refreshInterval: every(15000) },
+  );
+  const all = data?.participants ?? [];
+  if (all.length === 0) return null;
+  // Here first, then the most recent to leave.
+  const shown = [...all.filter((p) => p.here), ...all.filter((p) => !p.here).reverse()].slice(0, 20);
+  return (
+    <Card title="Machines on it" note="now and before, from each machine's sessions">
+      <ul>
+        {shown.map((p) => {
+          const rate = p.here && job.mode !== "generate" ? job.progress.groups?.[String(p.group_id)]?.throughput : null;
+          return (
+            <li key={`${p.node_id}-${p.joined_at}`}
+                className="grid grid-cols-[1fr_auto] items-baseline gap-x-3 border-b border-[var(--line)] py-2 last:border-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2">
+                  {/* A machine gone from the pool has no colour of its own:
+                      it would borrow one a machine still here is drawn in. */}
+                  <span className={`h-2 w-2 shrink-0 rounded-[2px] ${p.here ? "" : "border border-[var(--line-strong)]"}`}
+                        style={p.here ? { background: nodeColor(p.node_id) } : undefined} />
+                  <span className="text-[13px] text-[var(--ink)]">{p.display_name}</span>
+                  {p.display_name !== p.node_id && <span className="text-[12px] text-[var(--ink-muted)]">{p.node_id}</span>}
+                </div>
+                <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
+                  Group {p.group_id} · {p.here ? (
+                    <>here since <span className="whitespace-nowrap">{at(p.joined_at)}</span></>
+                  ) : (
+                    <>
+                      <span className="whitespace-nowrap">{at(p.joined_at)}</span> to{" "}
+                      <span className="whitespace-nowrap">{p.left_at ? at(p.left_at) : "the end of its session"}</span>
+                    </>
+                  )}
+                </p>
+              </div>
+              <span className={`num text-[12px] ${p.here ? "text-[var(--ink-2)]" : "text-[var(--ink-muted)]"}`}>
+                {rate ? `${Math.round(rate.steps_s * 3600).toLocaleString("en")} steps/h` : p.here ? "" : "Left"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {all.length > shown.length && (
+        <p className="mt-2 text-[12px] text-[var(--ink-muted)]">and {all.length - shown.length} earlier</p>
+      )}
+    </Card>
+  );
+}
+
+type JobEvent = { at: number; was: string; kind: string; by: string; why: string };
+
+/** What happened to a job and who did it, newest first (F2). The pilot week
+ *  answered "why is it asleep" and "who revived it" from the audit log on the
+ *  coordinator's disk. A run that rests every night has two events a day, so
+ *  the card keeps the latest twenty and says how many came before. Jobs from
+ *  before the timeline existed have none, and show no card. */
+function JobTimeline({ jobId }: { jobId: string }) {
+  const { data } = useSWR<{ job_id: string; events: JobEvent[] }>(
+    `${V1}/jobs/${jobId}/timeline`, fetcher, { refreshInterval: every(15000) },
+  );
+  const events = data?.events ?? [];
+  if (events.length === 0) return null;
+  const shown = events.slice(-20).reverse();
+  return (
+    <Card title="What happened" note="from the coordinator's record, newest first">
+      <ol className="space-y-2.5">
+        {shown.map((e, i) => (
+          <li key={`${e.at}-${i}`} className="grid grid-cols-[auto_1fr] gap-x-3 text-[13px]">
+            <span className="num pt-px text-[12px] text-[var(--ink-muted)]">{at(e.at)}</span>
+            <span className="min-w-0">
+              <span className="text-[var(--ink)]">{eventWord(e)}</span>
+              <span className="text-[var(--ink-3)]">, by {byWhom(e.by)}</span>
+              {/* A job keeps its reason until something changes it, so the
+                  same sentence came under three events in a row: it is said
+                  where it was first given. */}
+              {e.why && e.why !== (shown[i + 1] ?? events[events.length - shown.length - 1])?.why && (
+                <span className="block text-[12px] leading-relaxed text-[var(--ink-3)] [overflow-wrap:anywhere]">{e.why}</span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {events.length > shown.length && (
+        <p className="mt-3 text-[12px] text-[var(--ink-muted)]">and {events.length - shown.length} earlier</p>
+      )}
+    </Card>
+  );
+}
+
+const ENDED_EARLY = new Set(["failed", "rejected", "cancelled"]);
+
+/** Which jobs the queue shows (F10). A pool's list is mostly runs that ended,
+ *  and the one being watched was somewhere among them. */
+const SHOWS = [
+  { key: "all", label: "All", has: () => true, none: "" },
+  { key: "live", label: "Live", has: (j: Job) => j.state !== "done" && !ENDED_EARLY.has(j.state), none: "Nothing is live." },
+  { key: "done", label: "Finished", has: (j: Job) => j.state === "done", none: "Nothing has finished yet." },
+  { key: "early", label: "Not finished", has: (j: Job) => ENDED_EARLY.has(j.state), none: "No job has failed, been refused or been cancelled." },
+] as const;
 
 export function JobQueue({
   selected, onSelect, max,
@@ -938,13 +1368,36 @@ export function JobQueue({
   const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
     refreshInterval: every(2000),
   });
-  const jobs = [...(data?.jobs ?? [])].reverse().slice(0, max);
+  const [show, setShow] = useState<(typeof SHOWS)[number]["key"]>("all");
+  const all = [...(data?.jobs ?? [])].reverse();
+  // The Desk's short queue is the newest few, whatever their state.
+  const shows = max === undefined ? SHOWS.find((x) => x.key === show)! : SHOWS[0];
+  const jobs = all.filter(shows.has).slice(0, max);
 
   return (
     <Card title="Queue" right={data ? <Chip>{data.count}</Chip> : null} bodyClass="space-y-2 p-3">
-      {error && <p className="text-[12px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
+      {error && <p className="text-[13px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
       {data?.jobs.length === 0 && (
         <Empty title="Nothing submitted" body="A job is planned from a few kilobytes of config.json." />
+      )}
+      {max === undefined && all.length > 0 && (
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-1 pb-1">
+          {SHOWS.map((x) => (
+            <button
+              key={x.key} type="button" aria-pressed={show === x.key} onClick={() => setShow(x.key)}
+              className={`focusable press rounded-[3px] border px-1.5 py-1 text-[11px] transition-colors ${
+                show === x.key
+                  ? "border-[var(--signal)] text-[var(--signal)]"
+                  : "border-[var(--line)] text-[var(--ink-3)] hover:border-[var(--line-strong)] hover:text-[var(--ink-2)]"
+              }`}
+            >
+              {x.label} <span className="num">{all.filter(x.has).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {all.length > 0 && jobs.length === 0 && (
+        <p className="px-1 text-[13px] text-[var(--ink-muted)]">{shows.none}</p>
       )}
       {jobs.map((j) => (
         <JobRow key={j.job_id} job={j} selected={selected === j.job_id} onSelect={() => onSelect(j.job_id)} />
@@ -962,15 +1415,31 @@ export function JobQueue({
  *  The list carries a sketch of each curve and none of the answers (D12), so
  *  the job shown is its own record, which progress refreshes at once; the
  *  listed one stands in until that arrives. */
-export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
+export function useSelectedJob(address = false): [Job | undefined, string | null, (id: string) => void] {
   const [picked, setPicked] = useState<string | null>(null);
+  // With `address`, the job is in the page's address: it can be linked to and
+  // survives a reload. Jobs always opened on the job it chose itself (F10).
+  useEffect(() => {
+    if (!address) return;
+    const asked = new URLSearchParams(window.location.search).get("job");
+    if (asked) setPicked(asked);
+  }, [address]);
+  const select = useCallback((id: string) => {
+    setPicked(id);
+    if (address) window.history.replaceState(null, "", `?job=${encodeURIComponent(id)}`);
+  }, [address]);
   const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
-  const id = picked ?? jobs[0]?.job_id ?? null;
+  // The newest job that is training, then the newest run in any state, then
+  // the newest job: a model queued or served after a run hid that run's curve
+  // under "Nothing training right now", training or resting for the night (U26).
+  const id = picked ?? (
+    jobs.find((j) => j.state === "running") ?? jobs.find((j) => j.mode !== "generate") ?? jobs[0]
+  )?.job_id ?? null;
   const { data: whole, error } = useSWR<Job>(id ? `${V1}/jobs/${id}` : null, fetcher, {
     refreshInterval: every(2000),
   });
   const job = isGone(error) ? undefined
     : whole?.job_id === id ? whole : jobs.find((j) => j.job_id === id);
-  return [job, id, setPicked];
+  return [job, id, select];
 }

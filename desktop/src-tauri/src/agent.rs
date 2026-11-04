@@ -3,7 +3,7 @@
 //! The agent is the same `dscp-worker agent` a lab machine runs as a service,
 //! and it stays the only thing that talks to the pool as this machine. The app
 //! reads what it publishes (`status.json`), leaves it the files it watches
-//! (`paused`, `pair.request`, `agent-stop-<pid>`), and - when nothing else is running it - starts
+//! (`paused`, `pair.request`, `clear.request`, `agent-stop-<pid>`), and - when nothing else is running it - starts
 //! it and stops it. `worker/src/status.rs` is the other half of this.
 
 use std::fs::File;
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Said where something needs a pool and this machine is in none.
+pub const NO_POOL: &str = "This machine is in no pool yet. Join one in Settings.";
 
 /// A status older than this was written by an agent that is no longer running.
 /// The agent rewrites it at least every heartbeat (30 s).
@@ -46,7 +49,9 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let orchestrator = std::env::var("DSCP_ORCHESTRATOR").unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
+        // No coordinator until one is joined or set (S10): a guessed address
+        // started an agent that built gigabytes of runtime for no pool.
+        let orchestrator = std::env::var("DSCP_ORCHESTRATOR").unwrap_or_default();
         Self {
             web_url: default_web(&orchestrator),
             orchestrator,
@@ -58,10 +63,20 @@ impl Default for Settings {
     }
 }
 
-/// The dashboard, guessed from the orchestrator: the repository's compose file
-/// serves them on 3000 and 8000 of one host. Anything else is set by hand.
+/// The dashboard: the coordinator serves its own pages (D36). Anything else,
+/// the compose file's port 3000 among them, is set by hand.
 fn default_web(orchestrator: &str) -> String {
-    orchestrator.trim_end_matches('/').replace(":8000", ":3000")
+    orchestrator.trim_end_matches('/').to_string()
+}
+
+/// Whether this machine has a pool to work for: one joined by link, or a
+/// coordinator set by hand. No agent is started without one (S10).
+pub fn has_pool(s: &Settings) -> bool {
+    has_pool_from(pool(), s)
+}
+
+fn has_pool_from(pool: Option<Value>, s: &Settings) -> bool {
+    pool.is_some() || !s.orchestrator.trim().is_empty()
 }
 
 fn settings_file() -> PathBuf {
@@ -118,8 +133,14 @@ pub fn fresh(v: &Value) -> bool {
     !v["stopped"].as_bool().unwrap_or(false) && now().saturating_sub(updated) < FRESH_S && alive(pid)
 }
 
+/// The agent's status, with when the owner's pause ends, which is the app's
+/// own file and not the agent's to publish.
 pub fn read_status() -> Option<Value> {
-    status_from(&std::fs::read(home().join("status.json")).ok()?)
+    let mut v = status_from(&std::fs::read(home().join("status.json")).ok()?)?;
+    if let Some(until) = paused_until().filter(|_| paused()) {
+        v["paused_until"] = Value::from(until);
+    }
+    Some(v)
 }
 
 /// A published status, marked with whether it is a live agent's. Nothing for
@@ -132,24 +153,141 @@ fn status_from(raw: &[u8]) -> Option<Value> {
     Some(v)
 }
 
-pub fn paused() -> bool {
-    home().join("paused").exists()
+/// The owner's pause: empty for one that lasts until resumed, or
+/// `{"until": <unix seconds>}` for one that ends by itself, which the agent's
+/// guard lifts when its time comes (F17, `guard::pause_until` in the worker).
+fn pause_file() -> PathBuf {
+    home().join("paused")
 }
 
-pub fn set_paused(on: bool) -> Result<(), String> {
-    let f = home().join("paused");
+/// When a pause ends by itself; None for one until resumed, or none at all.
+pub fn until_in(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?.get("until")?.as_u64()
+}
+
+pub fn paused_until() -> Option<u64> {
+    until_in(&std::fs::read(pause_file()).ok()?)
+}
+
+/// Paused at `now`. A pause past its time is over even before an agent has
+/// lifted it: none may be running to.
+fn paused_at(file: &Path, now: u64) -> bool {
+    std::fs::read(file).is_ok_and(|body| until_in(&body).is_none_or(|until| until > now))
+}
+
+pub fn paused() -> bool {
+    paused_at(&pause_file(), now())
+}
+
+fn write_pause(file: &Path, on: bool, until: Option<u64>) -> Result<(), String> {
     if on {
-        std::fs::write(&f, b"").map_err(|e| e.to_string())
+        let body = until.map(|u| serde_json::json!({ "until": u }).to_string()).unwrap_or_default();
+        write_file(file, body.as_bytes())
     } else {
-        match std::fs::remove_file(&f) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unwritable(file, e)),
             _ => Ok(()),
         }
     }
 }
 
+/// A file this app leaves the agent, written; failing, a sentence that says
+/// which file. The bare error read "Permission denied (os error 13)", with
+/// nothing to say it was this machine's DSCP folder (U16).
+fn write_file(file: &Path, body: &[u8]) -> Result<(), String> {
+    std::fs::write(file, body).map_err(|e| unwritable(file, e))
+}
+
+fn unwritable(file: &Path, e: std::io::Error) -> String {
+    format!("{} could not be written: {e}", file.display())
+}
+
+/// Pause sharing, until `until` or until resumed; or resume.
+pub fn set_paused(on: bool, until: Option<u64>) -> Result<(), String> {
+    write_pause(&pause_file(), on, until)
+}
+
+/// When a pause chosen as `span` ends, from `now` on this machine's clock:
+/// `hour` an hour on, `tomorrow` at the next eight in the morning here.
+/// Anything else lasts until it is lifted.
+pub fn pause_end<Tz: chrono::TimeZone>(span: &str, now: chrono::DateTime<Tz>) -> Option<u64> {
+    let at = match span {
+        "hour" => now + chrono::Duration::hours(1),
+        "tomorrow" => {
+            let eight = |day: chrono::NaiveDate| {
+                day.and_hms_opt(8, 0, 0).and_then(|t| t.and_local_timezone(now.timezone()).earliest())
+            };
+            let today = eight(now.date_naive())?;
+            if today > now {
+                today
+            } else {
+                eight(now.date_naive().succ_opt()?)?
+            }
+        }
+        _ => return None,
+    };
+    u64::try_from(at.timestamp()).ok()
+}
+
+/// A time on this machine's clock.
+pub fn local(unix: u64) -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(unix as i64, 0).single().unwrap_or_else(chrono::Local::now)
+}
+
+/// When a pause ends, as the tray says it: the time today, else the day.
+pub fn until_words<Tz: chrono::TimeZone>(until: chrono::DateTime<Tz>, now: chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let (day, today) = (until.date_naive(), now.date_naive());
+    if day == today {
+        until.format("%H:%M").to_string()
+    } else if today.succ_opt() == Some(day) {
+        until.format("tomorrow %H:%M").to_string()
+    } else {
+        until.format("%a %H:%M").to_string()
+    }
+}
+
 pub fn request_pairing() -> Result<(), String> {
-    std::fs::write(home().join("pair.request"), b"").map_err(|e| e.to_string())
+    write_file(&home().join("pair.request"), b"")
+}
+
+/// Ask the agent to empty its downloads (`storage::answer_clear` in the worker).
+pub fn request_clear() -> Result<(), String> {
+    write_file(&home().join("clear.request"), b"")
+}
+
+/// The lines of its own output this app shows of the agent it runs (F21).
+pub const LOG_LINES: usize = 200;
+
+/// The last `lines` lines of `text`, read from its last 64 KiB only: a log
+/// is the agent's output since it last started, and can be long.
+pub fn tail(text: &[u8], lines: usize) -> String {
+    let from = text.len().saturating_sub(64 * 1024);
+    let text = String::from_utf8_lossy(&text[from..]);
+    let all: Vec<&str> = text.lines().collect();
+    // Cut mid-line at 64 KiB: the first line is a piece, not a line.
+    let skip = usize::from(from > 0 && all.len() > 1);
+    let kept = &all[skip..];
+    kept[kept.len().saturating_sub(lines)..].join("\n")
+}
+
+/// The end of `agent.log`, which `Agent::start` writes; empty when there is none.
+pub fn agent_log() -> String {
+    std::fs::read(home().join("agent.log")).map(|t| tail(&t, LOG_LINES)).unwrap_or_default()
+}
+
+/// Whether this machine was told, once, that closing the window does not
+/// stop the app (F21). A file, as the rest of what this app keeps.
+pub fn told_closing() -> bool {
+    let file = home().join("told-closing");
+    if file.exists() {
+        return true;
+    }
+    let _ = std::fs::write(file, b"");
+    false
 }
 
 /// The pool this machine joined (`dscp join`, D36), as the worker recorded it:
@@ -264,6 +402,9 @@ impl Agent {
             // Somebody else's agent - a service - is already sharing this GPU.
             // Two would take turns yielding to each other's load.
             return Ok(());
+        }
+        if !has_pool(s) {
+            return Err(NO_POOL.into());
         }
         let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
         let home = home();
@@ -418,6 +559,74 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_log_shown_is_its_last_lines_and_never_a_piece_of_one() {
+        assert_eq!(tail(b"", 3), "");
+        assert_eq!(tail(b"a\nb\nc\nd\n", 2), "c\nd");
+        assert_eq!(tail(b"a\nb", 5), "a\nb");
+        // Longer than what is read: the line cut at the start is dropped.
+        let mut big = vec![b'x'; 70 * 1024];
+        big.extend_from_slice(b"\nlast one\n");
+        assert_eq!(tail(&big, 5), "last one");
+    }
+
+    #[test]
+    fn a_pause_for_an_hour_or_until_tomorrow_ends_on_this_machines_clock() {
+        use chrono::{FixedOffset, TimeZone};
+        let here = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        let evening = here.with_ymd_and_hms(2026, 11, 4, 20, 15, 0).unwrap();
+        let ts = |d: chrono::DateTime<FixedOffset>| d.timestamp() as u64;
+        assert_eq!(pause_end("hour", evening), Some(ts(evening) + 3600));
+        // The next morning at eight, here: not a day on, and not UTC's eight.
+        assert_eq!(pause_end("tomorrow", evening), Some(ts(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap())));
+        // After midnight, "tomorrow" is this morning.
+        let night = here.with_ymd_and_hms(2026, 11, 5, 1, 30, 0).unwrap();
+        assert_eq!(pause_end("tomorrow", night), Some(ts(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap())));
+        let eight = here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap();
+        assert_eq!(pause_end("tomorrow", eight), Some(ts(eight) + 86400));
+        // Anything else lasts until it is lifted.
+        assert_eq!(pause_end("", evening), None);
+        assert_eq!(pause_end("forever", evening), None);
+    }
+
+    #[test]
+    fn a_timed_pause_is_written_for_the_guard_and_read_as_over_once_its_time_comes() {
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("paused");
+        assert!(!paused_at(&file, 100));
+
+        write_pause(&file, true, Some(5000)).unwrap();
+        // What the worker's guard reads (`guard::pause_until`).
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({"until": 5000}));
+        assert_eq!(until_in(&std::fs::read(&file).unwrap()), Some(5000));
+        assert!(paused_at(&file, 4999));
+        // Past it with no agent running to lift it: the tray offers Pause again.
+        assert!(!paused_at(&file, 5000));
+
+        // Until resumed: the empty file every writer before this left.
+        write_pause(&file, true, None).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"");
+        assert!(paused_at(&file, u64::MAX));
+        assert_eq!(until_in(b""), None);
+
+        write_pause(&file, false, None).unwrap();
+        assert!(!file.exists());
+        write_pause(&file, false, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_pause_says_when_it_ends_as_this_machines_clock_says_it() {
+        use chrono::{FixedOffset, TimeZone};
+        let here = FixedOffset::east_opt(3600).unwrap();
+        let now = here.with_ymd_and_hms(2026, 11, 4, 17, 5, 0).unwrap();
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 4, 18, 5, 0).unwrap(), now), "18:05");
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap(), now), "tomorrow 08:00");
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 9, 8, 0, 0).unwrap(), now), "Mon 08:00");
+    }
 
     #[cfg(unix)]
     #[test]
@@ -603,8 +812,16 @@ mod tests {
 
     #[test]
     fn a_failed_join_says_what_the_worker_said() {
-        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: no answer\n\nFAIL: none of the link's addresses answered as its pool.\n";
-        assert_eq!(join_failure(out), "none of the link's addresses answered as its pool.");
+        // The whole of what follows `FAIL:`, every address and its reason with
+        // it: the lines above it are what a person never sees (U40).
+        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: unreachable\n<3>\nFAIL: none of the \
+                   link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\nIs this \
+                   machine on the same network as the coordinator?\n";
+        assert_eq!(
+            join_failure(out),
+            "none of the link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\n\
+             Is this machine on the same network as the coordinator?"
+        );
         assert_eq!(join_failure("usage: dscp join <link>"), "usage: dscp join <link>");
         assert!(join_failure("").contains("said nothing"));
     }
@@ -625,6 +842,34 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"orchestrator": "http://pool:8000"}"#).unwrap();
         assert_eq!(s.orchestrator, "http://pool:8000");
         assert!(s.manage_agent);
-        assert_eq!(default_web("http://pool:8000/"), "http://pool:3000");
+        assert_eq!(default_web("http://pool:47615/"), "http://pool:47615");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pause_that_cannot_be_written_says_which_file() {
+        // A read-only or vanished DSCP folder read "Permission denied (os
+        // error 13)", or nothing at all (U16).
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let file = dir.join("paused");
+        let said = write_pause(&file, true, None).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(said.starts_with(&format!("{} could not be written: ", file.display())), "{said}");
+    }
+
+    #[test]
+    fn a_machine_in_no_pool_has_nothing_to_start_an_agent_for() {
+        // The first launch started one against 127.0.0.1:8000, which built
+        // gigabytes of runtime before any pool existed (S10).
+        let none = Settings { orchestrator: " ".into(), ..Default::default() };
+        assert!(!has_pool_from(None, &none));
+        assert!(has_pool_from(Some(json!({"pool_id": "p"})), &none));
+        let by_hand = Settings { orchestrator: "http://10.0.0.5:47615".into(), ..Default::default() };
+        assert!(has_pool_from(None, &by_hand));
     }
 }
