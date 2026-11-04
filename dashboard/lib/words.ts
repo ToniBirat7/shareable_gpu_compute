@@ -163,6 +163,41 @@ export function served(serve: { slots: number; context: number }): string {
   return `${n} conversation${n === 1 ? "" : "s"} at once, each up to ${serve.context.toLocaleString("en")} tokens`;
 }
 
+/** A moment, said: the time if it is today, else the day and the time. */
+export function at(ts: number, now = new Date()): string {
+  const d = new Date(ts * 1000);
+  return d.toDateString() === now.toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/** When a job was submitted, and whose credits it spends (F10). Every
+ *  submission is the operator's, so the account billed is the name to give. */
+export function submitted(job: Pick<Job, "submitted_at" | "submitter">, now = new Date()): string {
+  if (!job.submitted_at) return "";
+  return `submitted ${at(job.submitted_at, now)}${job.submitter ? `, billed to ${job.submitter}` : ""}`;
+}
+
+/** One change in a job's life, from its timeline (F2): `kind` is the state it
+ *  entered, `was` the one it left. Worded as the run's state is (runState),
+ *  so a page does not call the same thing two names. */
+export function eventWord(e: { kind: string; was: string }): string {
+  if (e.was === "hibernating" && (e.kind === "planned" || e.kind === "running")) return "Woke";
+  if (e.was === "rejected" && e.kind === "hibernating") return "Revived, resting";
+  if (e.kind === "running" && e.was === "planned") return "Started";
+  const words: Record<string, string> = {
+    queued: "Submitted", admitted: "Admitted", planned: "Placed on machines", running: "Running",
+    draining: "Winding down", hibernating: "Went to rest", done: "Finished", failed: "Failed",
+    rejected: "Not placed", cancelled: "Cancelled",
+  };
+  return words[e.kind] ?? e.kind;
+}
+
+/** Who made a change: the operator, the dispatcher, or a machine by name. */
+export function byWhom(by: string): string {
+  return by === "operator" ? "the operator" : by === "dispatcher" ? "the dispatcher" : by;
+}
+
 /** A resting run, said as the facts the coordinator holds (4.8): since when,
  *  and the step it resumes from, rather than left to be read from a gap. */
 export function asleep(job: Pick<Job, "asleep_since" | "resume_step">, now = new Date()): string {
@@ -171,11 +206,7 @@ export function asleep(job: Pick<Job, "asleep_since" | "resume_step">, now = new
   // as since Monday (U8).
   const days = since ? Math.floor((now.getTime() - since.getTime()) / 86_400_000) : 0;
   const when = !since ? ""
-    : since.toDateString() === now.toDateString()
-      ? ` since ${since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-      : ` since ${since.toLocaleString([], {
-        weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-      })}${days >= 1 ? `, ${days} day${days === 1 ? "" : "s"} ago` : ""}`;
+    : ` since ${at(job.asleep_since!, now)}${days >= 1 ? `, ${days} day${days === 1 ? "" : "s"} ago` : ""}`;
   const from = job.resume_step >= 0 ? `from step ${job.resume_step.toLocaleString()}` : "from the start";
   return `Asleep${when}: nobody is attached. It resumes ${from} when a machine joins.`;
 }

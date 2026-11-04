@@ -9,7 +9,7 @@ import { ProblemList } from "@/components/problems";
 import { Copyable } from "@/components/copy";
 import { useNodeColor } from "@/components/fleet";
 import { useOwner } from "@/components/operator";
-import { runState, served } from "@/lib/words";
+import { at, byWhom, eventWord, runState, served, submitted } from "@/lib/words";
 import {
   OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, openaiBase,
   stepsDone,
@@ -907,6 +907,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         note={
           <>
             {job.job_id} ·{" "}
+            {submitted(job) && <>{submitted(job)} ·{" "}</>}
             <Link href={`/runs/view/?job=${job.job_id}`} className="focusable underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
               its public page
             </Link>
@@ -1108,7 +1109,49 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           ))}
         </Card>
       ) : null}
+
+      <JobTimeline jobId={job.job_id} />
     </div>
+  );
+}
+
+type JobEvent = { at: number; was: string; kind: string; by: string; why: string };
+
+/** What happened to a job and who did it, newest first (F2). The pilot week
+ *  answered "why is it asleep" and "who revived it" from the audit log on the
+ *  coordinator's disk. A run that rests every night has two events a day, so
+ *  the card keeps the latest twenty and says how many came before. Jobs from
+ *  before the timeline existed have none, and show no card. */
+function JobTimeline({ jobId }: { jobId: string }) {
+  const { data } = useSWR<{ job_id: string; events: JobEvent[] }>(
+    `${V1}/jobs/${jobId}/timeline`, fetcher, { refreshInterval: every(15000) },
+  );
+  const events = data?.events ?? [];
+  if (events.length === 0) return null;
+  const shown = events.slice(-20).reverse();
+  return (
+    <Card title="What happened" note="from the coordinator's record, newest first">
+      <ol className="space-y-2.5">
+        {shown.map((e, i) => (
+          <li key={`${e.at}-${i}`} className="grid grid-cols-[auto_1fr] gap-x-3 text-[13px]">
+            <span className="num pt-px text-[12px] text-[var(--ink-muted)]">{at(e.at)}</span>
+            <span className="min-w-0">
+              <span className="text-[var(--ink)]">{eventWord(e)}</span>
+              <span className="text-[var(--ink-3)]">, by {byWhom(e.by)}</span>
+              {/* A job keeps its reason until something changes it, so the
+                  same sentence came under three events in a row: it is said
+                  where it was first given. */}
+              {e.why && e.why !== (shown[i + 1] ?? events[events.length - shown.length - 1])?.why && (
+                <span className="block text-[12px] leading-relaxed text-[var(--ink-3)] [overflow-wrap:anywhere]">{e.why}</span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {events.length > shown.length && (
+        <p className="mt-3 text-[12px] text-[var(--ink-muted)]">and {events.length - shown.length} earlier</p>
+      )}
+    </Card>
   );
 }
 

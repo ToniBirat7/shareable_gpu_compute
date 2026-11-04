@@ -594,7 +594,26 @@ def test_a_served_model_and_an_adapter_say_how_to_ask_for_them(pool: DemoPool) -
     assert f">{TRAINING}:{trained}<" in adapter
 
 
-PAIRED = ["Workload", "Precision", "Outer steps applied", "Moved at the last sync"]
+def test_a_job_says_what_happened_to_it_and_when(pool: DemoPool) -> None:
+    """A job's page said where it stood but not when it was submitted, by whom,
+    nor what had happened to it since: the coordinator kept that record and no
+    page read it (F2, F10)."""
+    trained = pool.jobs["train"]["job_id"]
+    shown = pool.measure(f"/jobs/?job={trained}", "document.body.innerText", "What happened")
+    assert "Submitted, by the operator" in shown
+    assert "Placed on machines, by the dispatcher" in shown
+    assert re.search(r"· submitted [0-9]{2}:[0-9]{2}", shown)
+
+
+def test_an_idle_machine_says_why_it_has_no_work(pool: DemoPool) -> None:
+    """A free machine read Idle on Fleet, beside a job that wanted more, and
+    nothing said whether it was waiting for a sync, too small, or not wanted
+    (F20)."""
+    fleet = pool.dom("/fleet/", "lab-a", "Standing by")
+    assert "a run takes new machines at its next sync" in fleet
+
+
+PAIRED =["Workload", "Precision", "Outer steps applied", "Moved at the last sync"]
 
 
 @pytest.mark.parametrize("width", [768, 1024, 1280])

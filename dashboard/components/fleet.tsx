@@ -10,7 +10,7 @@ import {
   type DeviceList, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
-import { aTier, tierWord, workerWhy, workerWord } from "@/lib/words";
+import { aTier, idleWhy, tierWord, workerWhy, workerWord } from "@/lib/words";
 
 /** `nodeColors` for the fleet the rail keeps asking for on every page, so every
  *  view of a page colours a machine alike from one query. */
@@ -111,6 +111,10 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
               {w.compute_capability ? ` · ${w.compute_capability}` : ""}
             </p>
             {workerWhy(w) && <p className="text-[11px] leading-snug text-[var(--warn)]">{workerWhy(w)}</p>}
+            {/* Why a healthy machine sits idle, which a card of green chips
+                never said: no job, too little memory, or a run that takes it
+                at its next sync (F20). */}
+            {idleWhy(w.idle_reason) && <p className="text-[11px] leading-snug text-[var(--ink-3)]">{idleWhy(w.idle_reason)}</p>}
           </div>
         </div>
         {/* A machine that stepped aside and one that died are both "not
