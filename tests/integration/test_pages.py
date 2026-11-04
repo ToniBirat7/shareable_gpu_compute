@@ -272,9 +272,12 @@ class DemoPool:
                         c.post("/workers/heartbeat", json={"node_id": node})
                 self._stop.wait(4)
 
-    def dom(self, path: str, *texts: str, ms: int = 8000, width: int = 0, expr: str = "") -> str:
+    def dom(self, path: str, *texts: str, ms: int = 20000, width: int = 0, expr: str = "") -> str:
         """The page's DOM as soon as it holds every one of `texts`, else after
         `ms`. All of them, not the first: a page fills from several requests.
+        Twenty seconds, not eight: this machine is shared, and at a load of 12
+        to 36 a page that was right took longer than eight to say so. A page
+        that is right returns at once, so only a failure pays for the wait.
         With `width` the window is that wide; with `expr` the result is that
         expression's value, as JSON, instead of the DOM."""
         assert BROWSER is not None
@@ -492,7 +495,7 @@ def test_a_pool_watched_for_minutes_does_not_forecast_from_them(pool: DemoPool) 
     run = pool.dom(f"/runs/view/?job={pool.jobs['train']['job_id']}", "h/day")
     assert "h/day assumed" in run
     assert "h/day measured" not in run
-    board = pool.dom("/runs/", "of attendance a day", ms=4000)
+    board = pool.dom("/runs/", "of attendance a day")
     assert "an assumed" in board
 
 

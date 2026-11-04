@@ -3,19 +3,20 @@
 //
 //   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>] [<width>] [<expr>]
 //
-// Prints the DOM as soon as <text> is in it, else after <ms> (8000) with
-// whatever it holds. With <width>, the page is laid out in a window that wide
-// (a phone, say); with <expr>, what is printed is that expression's value, as
-// JSON, instead of the DOM, which is how a layout is measured. <text> may be several lines, each of which must be there:
+// Prints the DOM as soon as <text> is in it, else after <ms> (20000) with
+// whatever it holds. <text> may be several lines, each of which must be there:
 // a page fills from several requests, and waiting for one of them and then
-// asserting on another is a race. `chromium --dump-dom --virtual-time-budget` cannot do
-// this for a page that keeps an event stream open: virtual time does not
-// advance while a request is pending, and that one never ends.
+// asserting on another is a race. With <width>, the page is laid out in a
+// window that wide (a phone, say); with <expr>, what is printed is that
+// expression's value, as JSON, instead of the DOM, which is how a layout is
+// measured. `chromium --dump-dom --virtual-time-budget` cannot do this for a
+// page that keeps an event stream open: virtual time does not advance while a
+// request is pending, and that one never ends.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-const [browser, profile, url, text = "", ms = "8000", width = "", expr = ""] = process.argv.slice(2);
+const [browser, profile, url, text = "", ms = "20000", width = "", expr = ""] = process.argv.slice(2);
 const sleep = (t) => new Promise((r) => setTimeout(r, t));
 const deadline = Date.now() + Number(ms);
 const wanted = text.split("\n").filter(Boolean);
