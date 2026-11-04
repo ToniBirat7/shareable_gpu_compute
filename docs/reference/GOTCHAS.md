@@ -733,3 +733,10 @@ for a real adapter the heuristic gets wrong.
 using the smoke corpus handed `--sync-every` to a trainer that believed it was alone. Two groups
 trained side by side and nothing said so. Found by `netns_pair.py --scenario sync`; both are now
 always passed.
+
+## A worktree's dashboard cannot be built through a borrowed `node_modules` (2026-11-05)
+
+`next build` in a second worktree whose `dashboard/node_modules` is a symlink into another checkout fails with a Turbopack panic: "Symlink node_modules could not be resolved: the symlink target leaves the filesystem root".
+Turbopack treats the repository as its root and refuses a link out of it.
+Build the export in a checkout that has its own `node_modules` and copy `dashboard/out` over; the dashboard's sources must be the same in both (`git diff --stat <a> <b> -- dashboard/` empty).
+A `desktop/node_modules` symlink in the same tree breaks the dashboard's build the same way, since Turbopack walks the whole root; add it after building.
