@@ -124,7 +124,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | S3 | `worker/src/pool.rs:741` | The cable rung finds the coordinator, but joining over a bare cable can never complete | Open, traced |
 | S4 | `desktop/src-tauri/src/agent.rs:158` | The desktop app cannot discover a pool; it needs a link or a typed address | Open, traced |
 | S5 | `worker/src/main.rs:241` | An NVIDIA driver older than 525.60 gets CPU torch silently, still advertises its card, and fails every job | Fixed: below 525.60 the card is offered as no memory and `driver-too-old` says so, with the version; and the driver is compared as `(major, minor)`, because read as a float 525.105 was below 525.60 and a newer driver got CPU torch |
-| S6 | `worker/src/main.rs:640` | AMD, Intel and Apple GPUs are not detected; such machines register, idle and are never told why | Open, traced |
+| S6 | `worker/src/main.rs:640` | AMD, Intel and Apple GPUs are not detected; such machines register, idle and are never told why | Fixed: a machine with no card nvidia-smi can read is told why, from the PCI vendor of each display device: `gpu-unsupported` names AMD, Intel or Apple, and `driver-missing` an NVIDIA card with no driver; an NVIDIA card beside an integrated GPU is not told anything. Detecting and using those GPUs is v2 (Apple Silicon first) |
 | S7 | `worker/src/main.rs:1309` | Windows and macOS blockers: Linux CPython, `bin/python3`, no `HOME`, `df`, Linux-only battery | Open, Sprint R |
 | S8 | `worker/src/release.rs:379` | An installed desktop package cannot follow its pool's version (its binary is root-owned) | Open, traced |
 

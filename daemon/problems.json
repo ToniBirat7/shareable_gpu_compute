@@ -117,6 +117,16 @@
     "sentence": "This machine's NVIDIA driver is {version}, older than 525.60, the first that runs CUDA 12, so its GPU cannot train and is not offered to the pool.",
     "remedy": "Update the NVIDIA driver, then restart this program."
   },
+  "gpu-unsupported": {
+    "kind": "cannot-run",
+    "sentence": "This machine's GPU is {vendor}, and only NVIDIA cards train here yet, so it is not given work.",
+    "remedy": "Lend a machine with an NVIDIA card instead."
+  },
+  "driver-missing": {
+    "kind": "one-action",
+    "sentence": "This machine has an NVIDIA GPU and no NVIDIA driver, so its GPU cannot train and it is not given work.",
+    "remedy": "Install the NVIDIA driver, 525.60 or newer, then restart this program."
+  },
   "fullscreen-blind": {
     "kind": "one-action",
     "sentence": "This desktop does not say which window is full screen, so sharing does not stop by itself for a game or a video.",

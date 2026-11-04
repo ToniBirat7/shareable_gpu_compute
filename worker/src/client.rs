@@ -790,7 +790,49 @@ pub fn probe_host() -> HostFacts {
         }
     }
     offer_only_what_trains(&mut facts);
+    say_why_no_card(&facts, std::path::Path::new("/sys/class/drm"));
     facts
+}
+
+/// Why a machine with no NVIDIA card nvidia-smi can read is not given work (S6).
+///
+/// It registered, idled and was never told: an AMD or Intel GPU, or an NVIDIA
+/// one with no driver, reads here as no GPU at all. From the PCI vendor of
+/// each display device, so a machine with an NVIDIA card beside an integrated
+/// one (node-a) is not told its card is unsupported.
+fn say_why_no_card(facts: &HostFacts, drm: &std::path::Path) {
+    let why = if facts.gpu_name.is_empty() { no_card_reason(drm) } else { None };
+    for code in ["gpu-unsupported", "driver-missing"] {
+        if why.as_ref().is_none_or(|p| p.code != code) {
+            status::clear(code);
+        }
+    }
+    if let Some(p) = why {
+        status::raise(p);
+    }
+}
+
+fn no_card_reason(drm: &std::path::Path) -> Option<problems::Problem> {
+    let vendors: Vec<String> = std::fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("device").join("vendor")).ok())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .collect();
+    if vendors.iter().any(|v| v == "0x10de") {
+        return Some(problems::say("driver-missing", &[]));
+    }
+    let other = if vendors.iter().any(|v| v == "0x1002") {
+        "AMD"
+    } else if vendors.iter().any(|v| v == "0x8086") {
+        "Intel"
+    } else if cfg!(target_os = "macos") {
+        "Apple"
+    } else {
+        return None;
+    };
+    Some(problems::say("gpu-unsupported", &[("vendor", other)]))
 }
 
 /// A card this machine's torch cannot use is offered as no memory at all (S5).
@@ -3651,6 +3693,32 @@ mod corpus_tests {
         // is what tells the person at start.
         assert_eq!(index_of(Some("GPU-nope"), |_| None), 0);
         assert_eq!(index_of(Some("GPU-nope"), |_| Some("not a number".into())), 0);
+    }
+
+    #[test]
+    fn a_machine_with_no_usable_nvidia_card_is_told_why() {
+        let drm = std::env::temp_dir().join(format!("dscp-drm-{}", std::process::id()));
+        let card = |name: &str, vendor: &str| {
+            std::fs::create_dir_all(drm.join(name).join("device")).unwrap();
+            std::fs::write(drm.join(name).join("device").join("vendor"), format!("{vendor}\n")).unwrap();
+        };
+        let _ = std::fs::remove_dir_all(&drm);
+        std::fs::create_dir_all(&drm).unwrap();
+        // Connectors are entries too, with no device under them.
+        std::fs::create_dir_all(drm.join("card0-eDP-1")).unwrap();
+        if !cfg!(target_os = "macos") {
+            assert!(no_card_reason(&drm).is_none(), "a headless machine has nothing to be told");
+        }
+        card("card0", "0x8086");
+        let p = no_card_reason(&drm).unwrap();
+        assert_eq!(p.code, "gpu-unsupported");
+        assert!(p.sentence.contains("Intel"), "{}", p.sentence);
+        card("card1", "0x1002");
+        assert!(no_card_reason(&drm).unwrap().sentence.contains("AMD"));
+        // An NVIDIA card beside them that nvidia-smi cannot read has no driver.
+        card("card2", "0x10de");
+        assert_eq!(no_card_reason(&drm).unwrap().code, "driver-missing");
+        std::fs::remove_dir_all(&drm).unwrap();
     }
 
     #[test]
