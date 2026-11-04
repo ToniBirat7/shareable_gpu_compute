@@ -111,7 +111,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", "/v1/models"): PERSON,
     # ── the campus model mirror, which every worker fetches its model from ──
     ("GET", "/mirror/api/models/{org}/{model}"): DEVICE,
-    ("GET", "/mirror/{org}/{model}/resolve/main/{filename}"): DEVICE,
+    ("GET", "/mirror/{org}/{model}/resolve/{revision}/{filename}"): DEVICE,
     ("GET", "/mirror/status"): DEVICE,
     # ── read by a page before anybody has signed in ──
     ("GET", "/health"): ANYONE,
