@@ -112,6 +112,16 @@
     "sentence": "{who} holds {have} credits and this job costs about {cost}.",
     "remedy": "Lend a machine to the pool to earn credit, or ask the pool's owner for some."
   },
+  "driver-too-old": {
+    "kind": "one-action",
+    "sentence": "This machine's NVIDIA driver is {version}, older than 525.60, the first that runs CUDA 12, so its GPU cannot train and is not offered to the pool.",
+    "remedy": "Update the NVIDIA driver, then restart this program."
+  },
+  "fullscreen-blind": {
+    "kind": "one-action",
+    "sentence": "This desktop does not say which window is full screen, so sharing does not stop by itself for a game or a video.",
+    "remedy": "Pause sharing before you play or watch full screen."
+  },
   "job-waits-for-machines": {
     "kind": "fixing-itself",
     "sentence": "This job waits for {machines}, which another job holds. It is placed by itself when they are free.",
