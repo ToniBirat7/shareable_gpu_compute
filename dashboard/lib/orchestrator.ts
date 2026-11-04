@@ -187,6 +187,9 @@ export interface Worker {
   dispatchable: boolean;
   phi: number;
   seconds_since_heartbeat: number;
+  /** Why it has no work, one of `jobs.IDLE_REASONS`; null while it holds a
+   *  stage (F20). Words for it: `idleWhy` in lib/words.ts. */
+  idle_reason?: string | null;
 }
 
 export interface Fleet {
@@ -325,6 +328,10 @@ export interface Job {
   /** Rejected with its resume point frozen: the operator can put it back to
    *  sleep there (D24's way back, `POST /jobs/{id}/revive`). */
   revivable?: boolean;
+  /** When it was submitted (unix s), and the credit account it bills; null
+   *  for an anonymous job (F10). */
+  submitted_at?: number;
+  submitter?: string | null;
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   // D32. What a training boundary sends; absent on a job planned before it.

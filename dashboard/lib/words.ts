@@ -84,6 +84,23 @@ export function workerSentence(w: Yielding): string {
     : `stepped aside: ${why || "in use"}`;
 }
 
+/** Why a machine has no work, from the coordinator's `idle_reason` (F20,
+ *  `jobs.IDLE_REASONS`), as a line under its name. Null while it works. Paused
+ *  and stepped aside are already the chip's word, so they add nothing here. A
+ *  code this page does not know is shown as it came. */
+export const IDLE_SAYS: Record<string, string> = {
+  "no-job": "No work: nothing is running or waiting",
+  "too-little-memory": "No work: too little free memory for any job's smallest piece",
+  "standing-by": "Standing by: a run takes new machines at its next sync",
+  excluded: "No work: the running jobs do not grow to it",
+  unwell: "No work while it is unwell",
+};
+
+export function idleWhy(reason: string | null | undefined): string {
+  if (!reason || reason === "paused" || reason === "stepped-aside") return "";
+  return IDLE_SAYS[reason] ?? reason;
+}
+
 // ───────────────────────── what a run is doing, in English ─────────────────────────
 
 export type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
