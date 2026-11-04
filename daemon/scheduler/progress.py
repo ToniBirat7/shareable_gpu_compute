@@ -581,6 +581,8 @@ class JobProgress:
             },
             "spikes": [s.as_json() for s in self.spikes],
             "outputs": list(self.outputs),
+            # Said apart from them, for a page that leaves them out (D12b).
+            "output_count": len(self.outputs),
             "boundaries": self.boundaries(),
             "groups": {
                 group: {"throughput": throughput}

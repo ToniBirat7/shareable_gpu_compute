@@ -12,7 +12,7 @@ import {
   standingAside,
 } from "@/components/runs";
 import { runState, served } from "@/lib/words";
-import { V1, fetcher, isGone, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
+import { V1, fetcher, isGone, jobUrl, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 /** One run, for somebody who is contributing to it or thinking about it.
@@ -22,7 +22,7 @@ import { every } from "@/lib/live";
  *  has got, and who is carrying it right now. */
 function Run() {
   const jobId = useSearchParams().get("job") ?? "";
-  const { data: job, error } = useSWR<Job>(`${V1}/jobs/${jobId}`, fetcher, {
+  const { data: job, error } = useSWR<Job>(jobId ? jobUrl(jobId) : null, fetcher, {
     refreshInterval: every(3000),
   });
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(5000) });

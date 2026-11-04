@@ -12,9 +12,9 @@ import { useNodeColor } from "@/components/fleet";
 import { useOwner } from "@/components/operator";
 import { at, byWhom, eventWord, runState, served, submitted } from "@/lib/words";
 import {
-  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, gb, isGone, openaiBase,
-  stepsDone,
-  type Job, type PlanStage,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, gb, isGone, jobUrl,
+  openaiBase, stepsDone,
+  type GeneratedOutput, type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
@@ -740,9 +740,19 @@ function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> })
   );
 }
 
-/** What an inference job produced: its answers, with how fast each came. */
+/** What an inference job produced: its answers, with how fast each came.
+ *
+ *  Asked for apart from the job, and only when their count changes: in the
+ *  job's own record they came again at every event (D12b). The key is not a
+ *  string, so no event makes it stale (`staleBy`). */
 function Answers({ job }: { job: Job }) {
-  const outputs = job.progress.outputs ?? [];
+  const count = job.progress.output_count ?? job.progress.outputs?.length ?? 0;
+  const { data } = useSWR<{ outputs: GeneratedOutput[] }>(
+    count > 0 && !job.progress.outputs ? ["answers", job.job_id, count] : null,
+    ([, id]: [string, string, number]) => fetcher(`${V1}/jobs/${encodeURIComponent(id)}/outputs`),
+    { keepPreviousData: true, revalidateOnFocus: false },
+  );
+  const outputs = job.progress.outputs ?? data?.outputs ?? [];
   return (
     <Card title="Answers" note="one per prompt, generated across the stages">
       {outputs.length === 0 ? (
@@ -918,7 +928,7 @@ function CancelJob({ job }: { job: Job }) {
       if (r.status === 401) throw new Error(OWNER_ONLY);
       if (!r.ok) throw new Error(String(r.status));
       await mutate(`${V1}/jobs`);
-      await mutate(`${V1}/jobs/${job.job_id}`);
+      await mutate(jobUrl(job.job_id));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "failed");
     } finally {
@@ -966,7 +976,7 @@ function ReviveJob({ job }: { job: Job }) {
         throw new Error(typeof body?.detail === "string" ? body.detail : String(r.status));
       }
       await mutate(`${V1}/jobs`);
-      await mutate(`${V1}/jobs/${job.job_id}`);
+      await mutate(jobUrl(job.job_id));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "failed");
     } finally {
@@ -1440,7 +1450,7 @@ export function useSelectedJob(address = false): [Job | undefined, string | null
   const id = picked ?? (
     jobs.find((j) => j.state === "running") ?? jobs.find((j) => j.mode !== "generate") ?? jobs[0]
   )?.job_id ?? null;
-  const { data: whole, error } = useSWR<Job>(id ? `${V1}/jobs/${id}` : null, fetcher, {
+  const { data: whole, error } = useSWR<Job>(id ? jobUrl(id) : null, fetcher, {
     refreshInterval: every(2000),
   });
   const job = isGone(error) ? undefined

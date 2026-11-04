@@ -1862,11 +1862,30 @@ def list_jobs() -> dict[str, Any]:
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str) -> dict[str, Any]:
+def get_job(job_id: str, outputs: bool = True) -> dict[str, Any]:
+    """The job, whole. `outputs=false` leaves out its answers, which a page
+    watching it asked for again at every event: up to 256 of 32,000
+    characters, 1.2 MB a second for 40 (D12b). `progress.output_count` says
+    how many there are either way, and `/jobs/{id}/outputs` has them."""
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    return _job_json(job)
+    out = _job_json(job)
+    if not outputs:
+        out["progress"].pop("outputs", None)
+    return out
+
+
+@router.get("/jobs/{job_id}/outputs")
+def job_outputs(job_id: str) -> dict[str, Any]:
+    """A generation job's answers, oldest prompt first: what `GET /jobs/{id}`
+    carries in `progress.outputs`, for a page that asks for them only when
+    `progress.output_count` changes (D12b). Open, as the job is."""
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    with _registry.lock:
+        return {"job_id": job_id, "outputs": list(job.progress.outputs)}
 
 
 @router.get("/jobs/{job_id}/timeline")

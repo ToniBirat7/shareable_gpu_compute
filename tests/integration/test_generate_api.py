@@ -111,6 +111,12 @@ async def test_the_answers_come_back_in_prompt_order_and_survive_a_restart(tmp_p
         assert r.status_code == 200, r.text
         out = (await c.get(f"/api/v1/jobs/{job['job_id']}")).json()["progress"]["outputs"]
         assert [(o["index"], o["text"]) for o in out] == [(0, " Paris."), (1, " and a switch")]
+        # A page watching the job leaves the answers out, and asks for them
+        # apart only when their count changes (D12b).
+        bare = (await c.get(f"/api/v1/jobs/{job['job_id']}?outputs=false")).json()["progress"]
+        assert "outputs" not in bare and bare["output_count"] == 2
+        apart = (await c.get(f"/api/v1/jobs/{job['job_id']}/outputs")).json()["outputs"]
+        assert apart == out
 
     reset_state(db)
     restored = get_queue().get(job["job_id"])

@@ -114,6 +114,11 @@ export function runRank(job: Pick<Job, "state">): number {
  *  blip read as "no run with that id" and offered to forget a pairing (U9). */
 export const isGone = (e: unknown): boolean => e instanceof Error && e.message === "404";
 
+/** A job's own record without its answers, which a page watching it asked
+ *  for again at every event: up to 256 of 32,000 characters (D12b). The
+ *  answers are at `${jobUrl}/outputs`, asked for when their count changes. */
+export const jobUrl = (id: string) => `${V1}/jobs/${encodeURIComponent(id)}?outputs=false`;
+
 export const fetcher = (url: string) =>
   fetch(url, { headers: authHeaders() }).then((r) => {
     if (!r.ok) throw new Error(String(r.status));
@@ -389,8 +394,11 @@ export interface Job {
     // is to compare them.
     eval_losses?: Record<string, LossCurve>;
     boundaries?: Boundary[];
-    /** A `generate` job's answers, one per prompt, in prompt order. */
+    /** A `generate` job's answers, one per prompt, in prompt order; absent
+     *  from `jobUrl`'s answer, which leaves them out (D12b). */
     outputs?: GeneratedOutput[];
+    /** How many answers there are, with or without them. */
+    output_count?: number;
   };
   adapter: AdapterStatus;
   sync?: SyncStatus;

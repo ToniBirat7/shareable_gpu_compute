@@ -1022,3 +1022,28 @@ def test_a_run_page_breaks_no_rule_an_engine_can_check(pool: DemoPool) -> None:
         f"axe.run(document, {{runOnly: {{type: 'tag', values: {WCAG}}}}}))"
         ".then(r => r.violations.map(v => v.id))"), "Who is carrying it", script=AXE)
     assert found == []
+
+
+def test_answers_are_asked_for_apart_from_the_job_that_made_them(tmp_path: Path) -> None:
+    """A page watching a generation job asked for its whole record at every
+    event, every answer in it: 1.2 MB a second for 40 (D12b). The record
+    comes without them, and the answers once each time their count changes."""
+    with DemoPool(tmp_path) as p:
+        config = json.loads(CONFIG.read_text())
+        job = p.post("/jobs", {"model_name": "Batch-Model", "config": config, "dtype": "bfloat16",
+                               "seq_len": 512, "mode": "generate",
+                               "prompts": ["The capital of France is", "A lamp needs"],
+                               "max_new_tokens": 16})
+        node = next(s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"])
+        p.progress(job, node, [
+            {"event": "generated", "index": 0, "text": " Paris.", "tokens": 3,
+             "ttft_ms": 38.0, "tok_s": 60.0, "prompt": "The capital of France is"},
+            {"event": "generated", "index": 1, "text": " a bulb and a switch", "tokens": 6,
+             "ttft_ms": 40.0, "tok_s": 55.0, "prompt": "A lamp needs"},
+        ])
+        asked = p.measure(f"/jobs/?job={job['job_id']}", (
+            "performance.getEntriesByType('resource').map((e) => e.name)"
+            ".filter((n) => n.includes('/jobs/'))"), "a bulb and a switch", width=1280)
+    whole = [u for u in asked if u.split("?")[0].endswith(f"/jobs/{job['job_id']}")]
+    assert whole and all("outputs=false" in u for u in whole), asked
+    assert any(u.endswith(f"/jobs/{job['job_id']}/outputs") for u in asked), asked
