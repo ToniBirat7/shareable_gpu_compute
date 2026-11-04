@@ -20,6 +20,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -275,6 +276,32 @@ def test_a_machine_shows_what_is_wrong_with_it_and_what_it_runs(pool: DemoPool) 
     dom = pool.dom("/fleet/", LOW_DISK["sentence"], "dscp storage clear", VERSION, "3.1 GB free")
     assert LOW_DISK["sentence"] in dom and "dscp storage clear" in dom
     assert VERSION in dom and "3.1 GB free" in dom
+
+
+def _before_any_answer(page: str) -> str:
+    """A page's text as the export serves it: what it shows before its first
+    request has answered, and for as long as the coordinator does not."""
+    html = (WEB / page.strip("/") / "index.html").read_text()
+    text = re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>", "", html, flags=re.S))
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize(("page", "claims"), [
+    ("/ledger/", ["Nothing has settled yet", "Nothing earned yet", "0 FLOP"]),
+    ("/chat/", ["Nothing is being served", "nothing is being served"]),
+])
+def test_a_page_claims_nothing_before_it_has_asked(page: str, claims: list[str]) -> None:
+    """The ledger said "Nothing has settled yet" and 0 FLOP, and Chat that
+    nothing was being served, while they waited for their first answer: U12's
+    class, on the pages U12 missed (U36)."""
+    text = _before_any_answer(page)
+    assert [c for c in claims if c in text] == []
+
+
+def test_the_ledger_says_it_is_empty_once_it_has_asked(pool: DemoPool) -> None:
+    """And once the answer is in, a ledger with nothing settled says so (U36)."""
+    dom = pool.dom("/ledger/", "Nothing has settled yet", "Nothing earned yet")
+    assert "Nothing has settled yet" in dom and "Reading the ledger" not in dom
 
 
 @pytest.fixture

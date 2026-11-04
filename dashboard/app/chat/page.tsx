@@ -76,6 +76,8 @@ export default function Chat() {
     { refreshInterval: every(10000) },
   );
   const names = (models?.data ?? []).map((m) => m.id);
+  // Before the pool has answered, nothing is known to be served or not (U36).
+  const reading = !models && !modelsError;
   const chosen = names.includes(model) ? model : (names[0] ?? "");
 
   useEffect(() => {
@@ -197,7 +199,9 @@ export default function Chat() {
                 aria-label="Model"
               >
                 {names.length === 0 && (
-                  <option value="">{needsKey ? "a key is needed to see them" : "nothing is being served"}</option>
+                  <option value="">
+                    {reading ? "asking the pool" : needsKey ? "a key is needed to see them" : "nothing is being served"}
+                  </option>
                 )}
                 {names.map((n) => (
                   <option key={n} value={n}>
@@ -230,7 +234,9 @@ export default function Chat() {
         <Card bodyClass="p-0">
           <div className="max-h-[56vh] min-h-[220px] overflow-y-auto p-4" aria-live="polite">
             {turns.length === 0 ? (
-              names.length === 0 && !needsKey ? (
+              reading ? (
+                <Empty title="One moment" body="Asking the pool what it serves." />
+              ) : names.length === 0 && !needsKey ? (
                 <Empty
                   title="Nothing is being served"
                   body="A model is served by a job that stays loaded. Submit one, and it appears here and at /v1/models."

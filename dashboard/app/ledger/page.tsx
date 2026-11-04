@@ -22,6 +22,9 @@ export default function LedgerPage() {
   const totalFlops = rows.reduce((a, r) => a + Math.max(r.flops, 0), 0);
   const microbatches = rows.reduce((a, r) => a + r.microbatches, 0);
   const uncorroborated = rows.filter((r) => r.balance !== r.verified_credits).length;
+  // Until the ledger answers there is nothing to count: it read "Nothing has
+  // settled yet" and 0 FLOP while it loaded, U12's class on this page (U36).
+  const unknown = error ? "the coordinator is not answering" : "reading the ledger";
 
   return (
     <Page
@@ -37,20 +40,24 @@ export default function LedgerPage() {
       }
     >
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Nodes with a balance" value={data?.nodes ?? "-"} sub={`${earners.length} in credit`} />
-        <Stat label="Work metered" value={compact(totalFlops)} unit="FLOP" tone="signal" delay={60}
+        <Stat label="Nodes with a balance" value={data?.nodes ?? "-"}
+              sub={data ? `${earners.length} in credit` : unknown} />
+        <Stat label="Work metered" value={data ? compact(totalFlops) : "-"} unit={data ? "FLOP" : undefined}
+              tone={data ? "signal" : "ink"} delay={60}
               sub="6ND over the parameters each stage held" />
-        <Stat label="Micro-batches" value={microbatches.toLocaleString()} delay={120}
+        <Stat label="Micro-batches" value={data ? microbatches.toLocaleString() : "-"} delay={120}
               sub="the unit D14 actually pays for" />
         <Stat
           label="Ledger balances"
           value={data ? (data.net === 0 ? "yes" : "no") : "-"}
-          tone={data && data.net !== 0 ? "crit" : "good"}
+          tone={!data ? "ink" : data.net !== 0 ? "crit" : "good"}
           delay={180}
           // Every job debits its submitter exactly what it credited the pool.
           // One nobody submitted bills no one, and is said apart.
           sub={
-            data && data.net !== 0
+            !data
+              ? unknown
+              : data.net !== 0
               ? `net ${data.net}, an entry lost its counterpart`
               : data?.unbilled
                 ? `every debit has its credit; ${data.unbilled.toFixed(2)} earned on jobs nobody submitted bills no one`
@@ -74,7 +81,8 @@ export default function LedgerPage() {
           footer="Verified means a stage's step count matched the group that ran beside it in lockstep, and a stage is paid the median of its group. That is a real check on a real lie. It is not a check of the arithmetic, which needs the same microbatch computed twice; D14 requires that comparison to use a tolerance rather than a hash, because Spike 2b measured honest peers on different CPUs producing float32 gradients differing by up to 1.49e-08."
         >
           {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} />}
-          {rows.length === 0 && !error && (
+          {!data && !error && <p className="text-[12.5px] text-[var(--ink-muted)]">Reading the ledger</p>}
+          {data && rows.length === 0 && (
             <Empty
               title="Nothing has settled yet"
               body="A job settles when it finishes, one way or the other. A failed run is still paid for the steps it completed: twenty of twenty-four is twenty steps of real work."
@@ -121,7 +129,7 @@ export default function LedgerPage() {
         <div className="space-y-4">
           <Card title="Share of the work" note="who actually did it">
             {earners.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-muted)]">Nothing earned yet.</p>
+              <p className="text-[12px] text-[var(--ink-muted)]">{data ? "Nothing earned yet." : "Reading the ledger."}</p>
             ) : (
               <>
                 <Span
