@@ -94,6 +94,11 @@ fn request_pairing() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn free_space() -> Result<(), String> {
+    agent::request_clear()
+}
+
+#[tauri::command]
 fn get_settings() -> Settings {
     agent::load_settings()
 }
@@ -279,6 +284,7 @@ fn main() {
             local_status,
             set_paused,
             request_pairing,
+            free_space,
             get_settings,
             save_settings,
             start_agent,

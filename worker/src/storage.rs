@@ -109,7 +109,7 @@ pub fn ensure(home: &Path) -> Result<(), String> {
 
 /// Bytes under a path, not following links: a link out of the tree is somebody
 /// else's disk, and counting it would promise space that clearing cannot give.
-fn size(path: &Path) -> u64 {
+pub(crate) fn size(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
     if !meta.is_dir() {
         return meta.len();
@@ -304,6 +304,24 @@ pub fn clear(home: &Path, names: &[String]) -> Result<u64, String> {
     Ok(freed)
 }
 
+/// What "Free N GB" in the app empties: the folders fetched again when next
+/// needed. Not the runtime, which is rebuilt only when an agent starts, so
+/// emptied under a running one it would fail the next job.
+pub fn downloads() -> Vec<String> {
+    TREE.iter().filter(|f| f.kind == Kind::Cache).map(|f| f.name.to_string()).collect()
+}
+
+/// Answer the app's request to free the disk, if it made one: the request is
+/// taken either way, so one refused is not tried again at every turn.
+pub fn answer_clear(home: &Path) -> Option<Result<u64, String>> {
+    let request = crate::status::clear_request(home);
+    if !request.exists() {
+        return None;
+    }
+    let _ = std::fs::remove_file(&request);
+    Some(clear(home, &downloads()))
+}
+
 pub(crate) fn digest(path: &Path) -> std::io::Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -490,6 +508,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_downloads_are_the_folders_fetched_again_and_nothing_else() {
+        assert_eq!(downloads(), ["models", "datasets", "hf-cache", "pip-cache"]);
+        for name in downloads() {
+            assert_eq!(TREE.iter().find(|f| f.name == name).map(|f| f.kind), Some(Kind::Cache));
+        }
+    }
+
+    #[test]
+    fn a_request_to_free_the_disk_empties_the_downloads_once() {
+        let home = scratch("answer");
+        ensure(&home).unwrap();
+        std::fs::create_dir_all(home.join("models/SmolLM2-135M")).unwrap();
+        std::fs::write(home.join("models/SmolLM2-135M/model.safetensors"), vec![0u8; 3000]).unwrap();
+        std::fs::write(home.join("datasets/ab12.jsonl"), vec![0u8; 500]).unwrap();
+        std::fs::write(home.join("adapters/j1.safetensors"), b"work").unwrap();
+        std::fs::write(home.join("runtime/python"), b"py").unwrap();
+
+        assert_eq!(answer_clear(&home), None, "nothing was asked");
+        std::fs::write(crate::status::clear_request(&home), b"").unwrap();
+        assert_eq!(answer_clear(&home), Some(Ok(3500)));
+        assert!(!crate::status::clear_request(&home).exists());
+        assert_eq!(std::fs::read_dir(home.join("models")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(home.join("datasets")).unwrap().count(), 0);
+        // What cannot be had again, and what the running agent needs, stay.
+        assert!(home.join("adapters/j1.safetensors").exists());
+        assert!(home.join("runtime/python").exists());
+        assert_eq!(answer_clear(&home), None, "answered once");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_request_to_free_the_disk_while_a_job_runs_is_refused_and_taken() {
+        let home = scratch("answer-busy");
+        ensure(&home).unwrap();
+        std::fs::write(home.join("models/w"), vec![0u8; 10]).unwrap();
+        let now = crate::status::now();
+        let busy = serde_json::json!({"pid": 1, "state": "training", "updated_at": now, "job": {"job_id": "j1"}});
+        std::fs::write(crate::status::file(&home), busy.to_string()).unwrap();
+        std::fs::write(crate::status::clear_request(&home), b"").unwrap();
+        let said = answer_clear(&home).expect("answered");
+        assert!(said.unwrap_err().contains("a job is running here"));
+        assert!(home.join("models/w").exists());
+        assert!(!crate::status::clear_request(&home).exists(), "not asked again at every turn");
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

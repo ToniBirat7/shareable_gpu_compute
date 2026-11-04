@@ -47,6 +47,12 @@ pub fn pair_request(home: &Path) -> PathBuf {
     home.join("pair.request")
 }
 
+/// Asks the agent to empty its downloads, the folders it fetches again when
+/// next needed (`storage::downloads`): "Free N GB" in the app (F22).
+pub fn clear_request(home: &Path) -> PathBuf {
+    home.join("clear.request")
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -77,6 +83,27 @@ pub struct LastJob {
     pub ended: String,
     pub started_at: u64,
     pub ended_at: u64,
+}
+
+/// A download the job in hand waits on (F22): a model's weights, or a dataset
+/// or corpus it trains on. `total` is None while the size is not known: the
+/// model fetcher does not say it before it is done.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Fetching {
+    /// `model`, `dataset` or `corpus`.
+    pub kind: &'static str,
+    /// The model of the job it is for.
+    pub model: String,
+    pub bytes: u64,
+    pub total: Option<u64>,
+}
+
+/// What the app's last "Free N GB" did: the bytes given back, or why none were.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Cleared {
+    pub bytes: u64,
+    pub error: String,
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -148,6 +175,10 @@ pub struct Status {
     pub storage: Option<crate::storage::Report>,
     /// The runtime being built before this agent joins; None otherwise.
     pub runtime_build: Option<RuntimeBuild>,
+    /// What is downloading for the job in hand; None otherwise.
+    pub fetching: Option<Fetching>,
+    /// The answer to the app's last request to free the disk.
+    pub cleared: Option<Cleared>,
 }
 
 impl Status {
@@ -187,6 +218,8 @@ impl Status {
             problem: String::new(),
             storage: None,
             runtime_build: None,
+            fetching: None,
+            cleared: None,
         }
     }
 
@@ -332,6 +365,20 @@ pub fn ended(ok: bool, yielded: bool, stopping: bool) {
 fn previous(home: &Path) -> Option<LastJob> {
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(file(home)).ok()?).ok()?;
     serde_json::from_value(v.get_mut("last_job")?.take()).ok()
+}
+
+/// A download for the job in hand has `bytes` of `total`. Its caller says
+/// how often: every second or two, not every megabyte read.
+pub fn fetching(kind: &'static str, bytes: u64, total: Option<u64>) {
+    update(|s| {
+        let model = s.job.as_ref().map(|j| j.model.clone()).unwrap_or_default();
+        s.fetching = Some(Fetching { kind, model, bytes, total });
+    });
+}
+
+/// The download is over, either way.
+pub fn fetched() {
+    update(|s| s.fetching = None);
 }
 
 /// Write the status again unchanged, so a reader that judges an agent by how
@@ -530,6 +577,37 @@ mod tests {
         // The next agent on this home starts with it.
         start(&dir, base());
         assert_eq!(read()["last_job"]["job_id"], "j2");
+        if let Ok(mut slot) = CURRENT.lock() {
+            *slot = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_download_is_published_for_the_job_in_hand_and_cleared_when_done() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dscp-status-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&dir, base());
+        let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap() };
+        assert!(read()["fetching"].is_null());
+        update(|s| s.job = Some(a_job("j1")));
+
+        fetching("model", 100, None);
+        let f = read()["fetching"].clone();
+        assert_eq!((f["kind"].as_str(), f["model"].as_str()), (Some("model"), Some("SmolLM2-135M")));
+        assert_eq!((f["bytes"].as_u64(), f["total"].is_null()), (Some(100), true));
+        fetching("model", 1_100_000, None);
+        assert_eq!(read()["fetching"]["bytes"], 1_100_000);
+
+        fetched();
+        assert!(read()["fetching"].is_null());
+        fetching("dataset", 5, Some(10));
+        assert_eq!(
+            (read()["fetching"]["kind"].as_str(), read()["fetching"]["total"].as_u64()),
+            (Some("dataset"), Some(10))
+        );
+        fetched();
         if let Ok(mut slot) = CURRENT.lock() {
             *slot = None;
         }

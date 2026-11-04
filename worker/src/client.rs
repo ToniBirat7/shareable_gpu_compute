@@ -26,7 +26,7 @@ use std::net::{IpAddr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::guard;
 use crate::{netif, probe, problems, status};
@@ -1039,6 +1039,18 @@ pub struct Client {
     /// D24. Set once the key has been enrolled, and sent with every
     /// registration so a session belongs to this laptop rather than to a label.
     device_id: String,
+    /// A dataset this fetches is one the job in hand waits on, and its
+    /// progress goes in the status file for the app (F22).
+    shows: bool,
+}
+
+/// How often a download the app shows writes its progress.
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// What a fetch is, as the app shows it: the data a run trains on, whether a
+/// dataset as uploaded, a corpus built from one or the windows leased of it.
+fn shown_as(what: &str) -> Option<&'static str> {
+    matches!(what, "dataset" | "corpus" | "span").then_some("dataset")
 }
 
 /// How long to wait for the orchestrator to acknowledge a goodbye.
@@ -1089,7 +1101,14 @@ impl Client {
             tier,
             data_port,
             device_id: String::new(),
+            shows: false,
         })
+    }
+
+    /// Show the progress of the datasets this fetches in the status file.
+    pub fn showing_progress(mut self) -> Self {
+        self.shows = true;
+        self
     }
 
     /// Where this client goes, and with what, after any move of the pool
@@ -2387,6 +2406,19 @@ impl Client {
         into: &std::path::Path,
         placed: &dyn Fn(&reqwest::header::HeaderMap),
     ) -> Result<Fetched, String> {
+        let got = self.fetch_kept(ask, into, placed);
+        if self.shows && shown_as(ask.what).is_some() {
+            crate::status::fetched();
+        }
+        got
+    }
+
+    fn fetch_kept(
+        &self,
+        ask: &Ask,
+        into: &std::path::Path,
+        placed: &dyn Fn(&reqwest::header::HeaderMap),
+    ) -> Result<Fetched, String> {
         let temp = into.with_extension("part");
         let held = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let mut stalled = 0;
@@ -2473,6 +2505,9 @@ impl Client {
         let mut total = 0u64;
         // 206 continues the part; a 200 is the whole file, whatever was asked.
         let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let shown = shown_as(what).filter(|_| self.shows);
+        let size = resp.content_length().map(|n| if resumed { have + n } else { n });
+        let mut said: Option<Instant> = None;
         let mut file = if resumed {
             let mut kept = std::fs::File::open(temp).map_err(disk)?;
             loop {
@@ -2501,6 +2536,12 @@ impl Client {
             hash.update(&buf[..n]);
             file.write_all(&buf[..n]).map_err(disk)?;
             total += n as u64;
+            if let Some(kind) = shown {
+                if said.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                    said = Some(Instant::now());
+                    crate::status::fetching(kind, total, size);
+                }
+            }
         }
         file.sync_all().map_err(disk)?;
         if hex::encode(hash.finalize()) != want {

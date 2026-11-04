@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -46,14 +47,23 @@ pytestmark = pytest.mark.skipif(not ready, reason="needs Node, Chromium and desk
 # Opens a page from the side bar, then waits for every one of `want`. On the
 # page asked for: the one it opened on stays in the DOM until React draws the
 # next, and it may hold the same words.
-GO = """(async (label, want) => {
+# Then presses each of `press`, the buttons whose words begin so, in turn.
+GO = """(async (label, want, press) => {
+  const sleep = (t) => new Promise((r) => setTimeout(r, t));
   const b = [...document.querySelectorAll('nav button')].find((e) => e.textContent.startsWith(label));
   b.click();
   const there = () => b.getAttribute('aria-current') === 'page'
     && want.every((w) => document.documentElement.outerHTML.includes(w));
-  for (let i = 0; i < 80 && !there(); i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; i < 80 && !there(); i++) await sleep(250);
+  for (const words of press) {
+    let button;
+    for (let i = 0; i < 40 && !button; i++, await sleep(250))
+      button = [...document.querySelectorAll('main button')].find((e) => e.textContent.trim().startsWith(words));
+    button?.click();
+    await sleep(500);
+  }
   return document.documentElement.outerHTML;
-})(%s, %s)"""
+})(%s, %s, %s)"""
 
 
 class Desk:
@@ -118,11 +128,12 @@ class Desk:
                  at, DEVICE),
             )
 
-    def page(self, label: str, *want: str, ms: int = 30000) -> str:
+    def page(self, label: str, *want: str, press: tuple[str, ...] = (), ms: int = 30000) -> str:
         """The window's DOM on the page named `label` in the side bar, as soon
-        as it holds every one of `want`, else after twenty seconds."""
+        as it holds every one of `want`, else after twenty seconds; then
+        after pressing each of `press`."""
         assert BROWSER is not None
-        expr = GO % (json.dumps(label), json.dumps(list(want)))
+        expr = GO % (json.dumps(label), json.dumps(list(want)), json.dumps(list(press)))
         with tempfile.TemporaryDirectory(dir=self.pool.work) as profile:
             out = subprocess.run(
                 ["node", str(DOM), BROWSER, profile, self.url, "Shared compute", str(ms), "1100", expr],
@@ -146,6 +157,11 @@ def desk(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Desk]:
             time.sleep(0.5)
         d = Desk(pool, home)
         try:
+            # Once before the tests: Vite optimises the page's dependencies on
+            # the first load, and reloads the page when it has, which a test
+            # half way through pressing buttons would lose.
+            d.agent()
+            d.page("This machine", "Ready")
             yield d
         finally:
             d.close()
@@ -201,3 +217,65 @@ def test_a_last_run_shows_before_the_machine_has_enrolled(desk: Desk) -> None:
         "started_at": now - 900, "ended_at": now - 60})
     dom = desk.page("This machine", "Recent runs", "Qwen2.5-0.5B")
     assert "Failed" in dom and "37 steps" in dom
+
+
+def _training(desk: Desk) -> dict[str, Any]:
+    """The stage of the demo pool's run this machine holds, as its agent says it."""
+    return {"job_id": desk.pool.jobs["train"]["job_id"], "model": TRAINING, "mode": "lora", "group": 0,
+            "stage": 0, "total_stages": 1, "layers": [0, 30], "started_at": int(time.time()) - 30}
+
+
+def test_a_download_says_how_far_it_has_got(desk: Desk) -> None:
+    """A machine fetching a model for minutes said Sharing and nothing more, so
+    a slow start read as a stuck one (F22)."""
+    desk.agent(state="training", job=_training(desk), fetching={
+        "kind": "model", "model": "SmolLM2-360M", "bytes": 412_000_000, "total": None})
+    dom = desk.page("This machine", "Downloading SmolLM2-360M")
+    # The model fetcher says no size until it is done: how much has come.
+    assert "412 MB so far" in dom
+    desk.agent(state="training", job=_training(desk), fetching={
+        "kind": "dataset", "model": TRAINING, "bytes": 300_000_000, "total": 1_200_000_000})
+    dom = desk.page("This machine", f"Downloading the data {TRAINING} trains on")
+    assert "300 MB of 1.2 GB" in dom
+
+
+STORAGE = {
+    "free_bytes": 3_100_000_000, "removable": False, "total_bytes": 5_000_000_000,
+    "folders": [
+        {"name": "models", "what": "base model weights", "kind": "cache", "bytes": 2_900_000_000},
+        {"name": "datasets", "what": "the parts of a dataset leased to this machine", "kind": "cache",
+         "bytes": 500_000_000},
+        {"name": "runtime", "what": "Python and PyTorch", "kind": "rebuilt", "bytes": 1_600_000_000},
+    ],
+}
+
+
+def test_free_space_asks_the_agent_to_empty_its_downloads(desk: Desk) -> None:
+    """Freeing the disk was `dscp storage clear` in a terminal, which a
+    student with the app does not have open (F22). The app asks the agent,
+    which clears as the command does, and refuses as it does."""
+    request = desk.home / "clear.request"
+    request.unlink(missing_ok=True)
+    desk.agent(storage=STORAGE)
+    # The models and the datasets: what is fetched again. Not the runtime.
+    asked = desk.page("This machine", "Free 3.4 GB", press=("Free 3.4 GB",))
+    assert "Delete the downloaded models and datasets?" in asked
+    assert not request.exists(), "one press asks first"
+    desk.page("This machine", "Free 3.4 GB", press=("Free 3.4 GB", "Yes, free 3.4 GB"))
+    assert request.exists()
+
+    request.unlink()
+    desk.agent(storage=STORAGE, cleared={"bytes": 3_400_000_000, "error": "", "at": int(time.time())})
+    assert "Freed 3.4 GB" in desk.page("This machine", "Freed 3.4 GB")
+    desk.agent(storage=STORAGE, cleared={
+        "bytes": 0, "error": "a job is running here (agent 4242); clear when it has finished",
+        "at": int(time.time())})
+    assert "Not freed: a job is running here" in desk.page("This machine", "Not freed: a job is running here")
+
+
+def test_free_space_waits_for_the_run_to_end(desk: Desk) -> None:
+    """While a run uses the downloads the agent would refuse, so the app does
+    not ask (F22)."""
+    desk.agent(storage=STORAGE, state="training", job=_training(desk))
+    dom = desk.page("This machine", "Free 3.4 GB")
+    assert re.search(r"<button[^>]*disabled[^>]*>Free 3.4 GB", dom)

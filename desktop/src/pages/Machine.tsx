@@ -3,13 +3,15 @@ import { useEffect, useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
 import { ProblemList } from "@dash/components/problems";
-import { StorageCard } from "@dash/components/storage";
+import { StorageCard, size } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { CreditEntry, Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
 import { ago, duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
 import { idleWhy, runState, type Tone } from "@dash/lib/words";
 
-import { api, getPool, getSettings, inApp, openUrl, setPaused, startAgent, type LastJob, type LocalStatus } from "../api";
+import {
+  api, freeSpace, getPool, getSettings, inApp, openUrl, setPaused, startAgent, type LastJob, type LocalStatus,
+} from "../api";
 import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
 
 export function Machine({ status, onChange }: { status: LocalStatus | null | undefined; onChange: () => void }) {
@@ -90,6 +92,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
             </div>
             <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
             {live && status.runtime_build ? <Build build={status.runtime_build} /> : null}
+            {live && status.fetching ? <Download fetching={status.fetching} /> : null}
             {live && status.aligned_from ? (
               <p className="mt-2 max-w-lg text-[13px] text-[var(--ink-3)]">
                 Updated itself from {status.aligned_from} to {status.version}, the version the pool runs.
@@ -151,6 +154,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
       {status && <RecentRuns local={status} />}
 
       {live && <StorageCard className="mt-4" storage={status.storage} />}
+      {live && <FreeSpace local={status} />}
     </Frame>
   );
 }
@@ -284,6 +288,71 @@ function Build({ build }: { build: NonNullable<LocalStatus["runtime_build"]> }) 
       <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
         {duration(Math.max(0, Date.now() / 1000 - build.started_at))} so far. Most of it is downloading PyTorch, a few GB.
       </p>
+    </div>
+  );
+}
+
+/** A download the job in hand waits on (F22). A model's size is not known
+ *  until it has come, so it is said as how much has. */
+function Download({ fetching: f }: { fetching: NonNullable<LocalStatus["fetching"]> }) {
+  const what = f.kind === "model"
+    ? `Downloading ${f.model || "the model"}`
+    : `Downloading the data ${f.model || "this run"} trains on`;
+  return (
+    <div className="mt-4 max-w-lg">
+      {f.total ? <Span total={f.total} parts={[{ key: "got", size: f.bytes, color: "var(--signal)" }]} /> : null}
+      <p className="mt-1.5 text-[12px] text-[var(--ink-2)]">
+        {what}: <span className="num">{f.total ? `${size(f.bytes)} of ${size(f.total)}` : `${size(f.bytes)} so far`}</span>
+      </p>
+    </div>
+  );
+}
+
+/** "Free N GB" (F22): the agent empties its downloads, as `dscp storage
+ *  clear` does and under the same rule, which refuses while a run uses them.
+ *  The models and datasets, which a run fetches again; not the runtime, which
+ *  an agent builds only when it starts. */
+function FreeSpace({ local }: { local: LocalStatus }) {
+  const bytes = (local.storage?.folders ?? []).filter((f) => f.kind === "cache").reduce((n, f) => n + f.bytes, 0);
+  const [asking, setAsking] = useState(false);
+  // When it was asked, by this window: until the agent answers after it.
+  const [sent, setSent] = useState(0);
+  const now = Date.now() / 1000;
+  const answered = local.cleared && local.cleared.at >= sent ? local.cleared : null;
+  const said = answered && now - answered.at < 600 ? answered : null;
+  const waiting = sent > 0 && !answered;
+  const busy = !!local.job;
+  if (bytes === 0 && !said && !waiting) return null;
+  return (
+    <div className="card mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
+      <p role="status" className="min-w-0 flex-1 text-[12px] leading-snug text-[var(--ink-3)]">
+        {asking ? "Delete the downloaded models and datasets? A run fetches them again when it needs them."
+          : waiting ? "Asked the worker to free them."
+          : said?.error ? <span className="text-[var(--crit)]">Not freed: {said.error}</span>
+          : said ? `Freed ${size(said.bytes)} ${ago(Math.max(0, now - said.at))}.`
+          : busy ? "Downloads can be freed once the run using them ends."
+          : "Models and datasets this machine downloaded, fetched again when a run needs them."}
+      </p>
+      {bytes > 0 && (
+        <div className="flex shrink-0 gap-2">
+          {asking ? (
+            <>
+              <button className="btn btn-primary" onClick={() => {
+                setAsking(false);
+                setSent(Math.floor(Date.now() / 1000));
+                void freeSpace();
+              }}>
+                Yes, free {size(bytes)}
+              </button>
+              <button className="btn btn-ghost" onClick={() => setAsking(false)}>Keep them</button>
+            </>
+          ) : (
+            <button className="btn btn-ghost" disabled={busy || waiting} onClick={() => setAsking(true)}>
+              Free {size(bytes)}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

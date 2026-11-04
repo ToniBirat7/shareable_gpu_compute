@@ -45,6 +45,10 @@ function devBridge(): Plugin {
             fs.writeFileSync(path.join(home, "pair.request"), "");
             return send(200, {});
           }
+          if (url.pathname === "/free") {
+            fs.writeFileSync(path.join(home, "clear.request"), "");
+            return send(200, {});
+          }
           if (url.pathname === "/settings") {
             return send(200, {
               orchestrator, web_url: orchestrator.replace(/:8000\b/, ":3000"), node_name: "",

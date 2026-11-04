@@ -865,12 +865,25 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     // Inherited, not captured: an 8 GB download is minutes of silence
     // otherwise, and the one thing an operator wants during it is progress.
     let mut child = cmd.spawn().map_err(|e| format!("cannot run the fetcher: {e}"))?;
-    let status = wait_unless(&mut child, shutting_down)?;
-    if !status.success() {
+    // And for the app, measured from the folder (F22): the fetcher prints for
+    // a person, and says the size only once it is done.
+    let measured = std::cell::Cell::new(None::<Instant>);
+    let exit = wait_unless(&mut child, || {
+        if measured.get().is_none_or(|at| at.elapsed() >= FETCH_MEASURE_EVERY) {
+            measured.set(Some(Instant::now()));
+            status::fetching("model", storage::size(model_dir), None);
+        }
+        shutting_down()
+    });
+    status::fetched();
+    if !exit?.success() {
         return Err(format!("fetching {repo} failed; see the output above"));
     }
     Ok(())
 }
+
+/// How often a model download in progress is measured for the app.
+const FETCH_MEASURE_EVERY: Duration = Duration::from_secs(2);
 
 /// Where cached base models live. One directory, so D15's cap means something.
 ///
@@ -1059,6 +1072,15 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
 
 fn watch_storage() {
     thread::spawn(|| loop {
+        measure_storage();
+        thread::sleep(STORAGE_EVERY);
+    });
+}
+
+/// Measure the folders and the disk, tell the pool and the app, and say
+/// whether the disk is short.
+fn measure_storage() {
+    {
         let home = home();
         let report = storage::report(&home, disk_free_gb(&home).map(|(free, _)| (free * 1e9) as u64));
         client::set_storage(report.for_the_pool());
@@ -1075,8 +1097,7 @@ fn watch_storage() {
             status::clear("disk-removable");
         }
         status::update(|s| s.storage = Some(report));
-        thread::sleep(STORAGE_EVERY);
-    });
+    }
 }
 
 fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
@@ -2304,6 +2325,23 @@ fn agent() -> Result<(), String> {
                 Err(e) => warn!("  could not say goodbye: {e}"),
             }
             return Ok(());
+        }
+        // The app asked to free the disk (F22). Here, between jobs, so no job
+        // starts on a folder while it is being emptied; and before the guard,
+        // so a paused machine can free its disk.
+        if let Some(done) = storage::answer_clear(&home()) {
+            let cleared = match done {
+                Ok(bytes) => {
+                    println!("  cleared {} of downloads for the desktop app", storage::human(bytes));
+                    status::Cleared { bytes, error: String::new(), at: status::now() }
+                }
+                Err(e) => {
+                    warn!("  the desktop app asked to free the disk: {e}");
+                    status::Cleared { bytes: 0, error: e, at: status::now() }
+                }
+            };
+            status::update(|s| s.cleared = Some(cleared));
+            measure_storage();
         }
         // Stepped aside. Not polling at all is the point: the orchestrator has
         // been told, and asking for work we would immediately abandon would
@@ -3677,7 +3715,7 @@ fn carry_corpus(
             v["dataset_dir"].as_str(),
         ) {
             match client::Client::new(base, node_id, tier, data_port())
-                .and_then(|c| c.fetch_dataset(id, &PathBuf::from(dir).join(id)))
+                .and_then(|c| c.showing_progress().fetch_dataset(id, &PathBuf::from(dir).join(id)))
             {
                 Ok(n) => println!("  dataset {id}: {n} bytes"),
                 Err(e) => error!("  dataset {id}: could not be fetched to build from: {e}"),
@@ -3688,7 +3726,7 @@ fn carry_corpus(
         }
     };
     let c = match client::Client::new(base, node_id, tier, data_port()) {
-        Ok(c) => c,
+        Ok(c) => c.showing_progress(),
         Err(e) => return build(&format!("{e}; building it here")),
     };
     // The windows this stage is leased, where the pool can cut them out: a
@@ -3772,7 +3810,7 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
     let (mut why, mut failing) = (String::new(), false);
     while !shutting_down() {
         let got = client::Client::new(base, node_id, tier, data_port())
-            .and_then(|c| c.fetch_span(name, &span_query(v), &into));
+            .and_then(|c| c.showing_progress().fetch_span(name, &span_query(v), &into));
         match got {
             Ok(Some(_)) => {
                 if failing {

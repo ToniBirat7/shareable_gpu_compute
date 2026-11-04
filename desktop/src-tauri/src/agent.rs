@@ -3,7 +3,7 @@
 //! The agent is the same `dscp-worker agent` a lab machine runs as a service,
 //! and it stays the only thing that talks to the pool as this machine. The app
 //! reads what it publishes (`status.json`), leaves it the files it watches
-//! (`paused`, `pair.request`, `agent-stop-<pid>`), and - when nothing else is running it - starts
+//! (`paused`, `pair.request`, `clear.request`, `agent-stop-<pid>`), and - when nothing else is running it - starts
 //! it and stops it. `worker/src/status.rs` is the other half of this.
 
 use std::fs::File;
@@ -150,6 +150,11 @@ pub fn set_paused(on: bool) -> Result<(), String> {
 
 pub fn request_pairing() -> Result<(), String> {
     std::fs::write(home().join("pair.request"), b"").map_err(|e| e.to_string())
+}
+
+/// Ask the agent to empty its downloads (`storage::answer_clear` in the worker).
+pub fn request_clear() -> Result<(), String> {
+    std::fs::write(home().join("clear.request"), b"").map_err(|e| e.to_string())
 }
 
 /// The pool this machine joined (`dscp join`, D36), as the worker recorded it:

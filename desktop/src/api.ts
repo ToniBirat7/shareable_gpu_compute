@@ -47,6 +47,11 @@ export interface LocalStatus {
   problem: string;
   /** What `dscp storage` prints, measured every few minutes; null before the first. */
   storage?: import("@dash/components/storage").StorageReport | null;
+  /** A download the job in hand waits on (F22); `total` is null while the size
+   *  is not known. Absent or null otherwise. */
+  fetching?: { kind: "model" | "dataset"; model: string; bytes: number; total: number | null } | null;
+  /** The agent's answer to the last "Free N GB": what it gave back, or why not. */
+  cleared?: { bytes: number; error: string; at: number } | null;
   /** The runtime this agent builds before it joins, by step; absent or null otherwise. */
   runtime_build?: { phase: string; step: number; steps: number; started_at: number } | null;
   /** Written recently by a live agent. A stale file is a dead agent's last word. */
@@ -91,6 +96,10 @@ export const setPaused = (paused: boolean): Promise<unknown> =>
 
 export const requestPairing = (): Promise<unknown> =>
   inApp ? invoke("request_pairing") : dev("pair");
+
+/** Ask the agent to empty its downloads, as `dscp storage clear` does (F22). */
+export const freeSpace = (): Promise<unknown> =>
+  inApp ? invoke("free_space") : dev("free");
 
 /** A GET under the orchestrator's `/api/v1`, e.g. `api("workers")`. */
 export const api = <T>(path: string): Promise<T> =>
