@@ -348,3 +348,27 @@ def test_the_verifier_indexes_the_same_microbatch_the_trainer_did(saved_model, c
         assert seen["count"] == 8, "built a stream that stops before the claim"
     finally:
         mp.undo()
+
+
+def test_the_arguments_a_supervisor_gives_a_verifier_are_enough():
+    """What `answer_challenge` passes (`worker/src/main.rs`), and no more. The
+    trainer asked a verifier for `--stage-idx` and `--total-stages`, which no
+    supervisor gives one, so every spot-check of `netns_chaos.py` 9 ended in a
+    usage error before computing anything (D20). A verifier is stage 0 of 1."""
+    ap = trainer.build_parser()
+    args = ap.parse_args([
+        "--job-id", "j", "--model-dir", "m", "--layer-start", "0", "--layer-end", "2",
+        "--verify-node", "lab-a", "--step", "40", "--microbatch", "0", "--microbatches", "2",
+        "--batch", "2", "--group-id", "0", "--groups", "1", "--adapter-in", "a.safetensors",
+        "--indices", "1", "2",
+    ])
+    trainer.settle_mode(ap, args)
+    assert (args.stage_idx, args.total_stages) == (0, 1)
+    assert (args.layer_start, args.layer_end) == (0, 2)
+
+
+def test_a_training_stage_still_has_to_say_where_it_is():
+    ap = trainer.build_parser()
+    args = ap.parse_args(["--model-dir", "m", "--layer-start", "0", "--layer-end", "2"])
+    with pytest.raises(SystemExit):
+        trainer.settle_mode(ap, args)

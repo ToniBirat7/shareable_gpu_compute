@@ -4005,7 +4005,7 @@ def evaluate_post_training(args: argparse.Namespace, device: torch.device) -> in
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Run one pipeline stage of a LoRA job.")
     ap.add_argument("--job-id", default="local")
     ap.add_argument("--stage-idx", type=int, default=None)
@@ -4209,15 +4209,18 @@ def main() -> int:
                          "moments before its answer arrives.")
     ap.add_argument("--start-step", type=int, default=0,
                     help="the step this run resumes at, so the loss curve continues")
-    args = ap.parse_args()
-    # The secret this job's data-plane token is derived from. In the environment,
-    # which only this user can read, never on the command line, which every
-    # user on the machine can (W2); taken out of it so nothing this starts
-    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
-    # port first is the upstream stage.
-    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
+    return ap
 
-    if not args.eval:
+
+def settle_mode(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Where in a pipeline this run is, which training must be told.
+
+    An evaluation and a verifier are not in one: each runs the model alone,
+    and a verifier recomputes stage 0 by itself (D14). The supervisor never
+    told a verifier `--stage-idx`, so every spot-check ended in argparse's
+    usage error before it computed anything (D20, `netns_chaos.py` 9).
+    """
+    if not args.eval and not args.verify_node:
         for name in ("stage_idx", "total_stages", "layer_start", "layer_end"):
             if getattr(args, name) is None:
                 ap.error(f"the following arguments are required: --{name.replace('_', '-')}")
@@ -4226,6 +4229,19 @@ def main() -> int:
         args.total_stages = 1 if args.total_stages is None else args.total_stages
         args.layer_start = 0 if args.layer_start is None else args.layer_start
         args.layer_end = 0 if args.layer_end is None else args.layer_end
+
+
+def main() -> int:
+    ap = build_parser()
+    args = ap.parse_args()
+    # The secret this job's data-plane token is derived from. In the environment,
+    # which only this user can read, never on the command line, which every
+    # user on the machine can (W2); taken out of it so nothing this starts
+    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
+    # port first is the upstream stage.
+    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
+
+    settle_mode(ap, args)
 
     # One spelling from here on. The flag predates the mode and the orchestrator
     # still sends the boolean, so it is folded in rather than removed.
