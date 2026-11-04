@@ -120,7 +120,7 @@ function Run() {
                   : `Days, at ${ASSUMED_HOURS_PER_DAY} h/day assumed`
               }
               value={days === null ? "-" : days < 1 ? "<1" : days.toFixed(1)}
-              unit={days === null ? undefined : "days"}
+              unit={days === null ? undefined : days < 1 ? "day" : "days"}
             />
           </div>
 
