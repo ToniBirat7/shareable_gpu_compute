@@ -909,7 +909,18 @@ class Dispatcher:
                 self.queue.sync_open(job) or _at_a_sync_boundary(job, self._quiet_since, t)):
             last = job.last_report_at
             if last is None or t - last <= SYNC_DEADLINE_S:
-                return False
+                if live or excused:
+                    return False
+                # An exchange could still be in flight, so this is not yet a
+                # room that emptied; and with nobody in the pool answering it
+                # is not a machine that died either, the answer the caller
+                # takes from `False`, which re-plans onto an empty pool and can
+                # only reject. It is a wait until the deadline says which. The
+                # pilot week's third evening (2026-11-03): node-c said goodbye,
+                # node-a was stopped mid-upload without one, was condemned as
+                # owed to the open step, and the week's job was rejected.
+                if last is not None:
+                    return True
 
         here = participants & (live | excused)
         if here:
