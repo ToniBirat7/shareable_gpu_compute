@@ -166,7 +166,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | U16 | `desktop/src/pages/Machine.tsx:34` | Desktop actions fail without saying so | Open, traced |
 | U17 | `dashboard/app/chat/page.tsx:69` | The chat's model list is never refreshed by the stream, and errors are mislabelled | Open, traced |
 | U18 | `dashboard/app/me/page.tsx:36` | Blank pages while loading, or with no `?id` | Open, traced |
-| U19 | `dashboard/components/jobs.tsx:24` | Submit presets send a Hub id as `model_name`, which GOTCHAS says must be a basename | Open, suspected impact |
+| U19 | `dashboard/components/jobs.tsx:24` | Submit presets send a Hub id as `model_name`, which GOTCHAS says must be a basename | Open, traced. A Hub id works on a machine with no copy: `fetch_model` (`worker/src/main.rs:818`) fetches it into `models/<org>/<name>`, and a basename cannot be fetched at all (no `/`, unless `DSCP_MODEL_REPO`). The cost is on a machine already holding `models/<name>`: it fetches the whole model again beside it, and the coordinator's own corpus build is skipped (`Path(name).name != name`, `daemon/api/orchestrator.py:3584`). GOTCHAS' entry is half stale. Fix: one canonical form, or the worker also looks for `models/<basename>` before fetching |
 | U20 | `dashboard/app/join/page.tsx:289` | The consent text says no network addresses are kept; the Fleet page shows every `host:port` | Open, suspected |
 | S9 | `worker/src/netif.rs:100` | WSL is not detected; its NAT is reported as a firewall | Open, suspected |
 | S10 | `desktop/src-tauri/src/agent.rs:49` | First launch starts the agent at `127.0.0.1:8000` and provisions gigabytes before any pool | Open, traced |
