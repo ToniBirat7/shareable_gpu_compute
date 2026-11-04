@@ -42,6 +42,15 @@ BROWSER = next(
     None,
 )
 CONFIG = ROOT / "tests" / "fixtures" / "configs" / "smollm2-135m.json"
+VERSION = "0.12.10"
+# What one laptop's worker says is wrong with it, as a worker says it: the
+# catalogue's code, with the sentence and remedy filled in on that machine.
+LOW_DISK = {
+    "code": "disk-low",
+    "sentence": "3.1 GB is left on the disk this program keeps its files on. "
+                "A model or a dataset larger than that cannot be fetched here.",
+    "remedy": "dscp storage clear",
+}
 
 TRAINING = "SmolLM2-135M"
 SERVED = "SmolLM2-135M-Instruct"
@@ -122,12 +131,16 @@ class DemoPool:
         for node, tier, vram, gpu, tflops, host in MACHINES:
             self.post("/workers/register", {
                 "node_id": node, "tier": tier, "vram_free_gb": vram, "vram_total_gb": vram,
-                "tflops": tflops, "gpu_name": gpu, "host": host})
+                "tflops": tflops, "gpu_name": gpu, "host": host, "version": VERSION})
         for a, *_ in MACHINES:
             for b, *_ in MACHINES:
                 if a != b:
                     lab = a.startswith("lab") and b.startswith("lab")
                     self.post("/workers/link", {"src": a, "dst": b, "mb_s": 110.0 if lab else 22.0})
+        self.post("/workers/heartbeat", {
+            "node_id": "bikash-laptop", "problems": [LOW_DISK],
+            "storage": {"free_bytes": 3_100_000_000, "removable": False,
+                        "total_bytes": 256_000_000_000, "folders": []}})
         threading.Thread(target=self._beat, daemon=True).start()
 
         config = json.loads(CONFIG.read_text())
@@ -229,6 +242,15 @@ def test_groups_that_average_are_not_called_redundant(pool: DemoPool) -> None:
     dom = pool.dom("/jobs/", "averaged every")
     assert "averaged every" in dom
     assert "redundantly" not in dom and "Nothing all-reduces" not in dom
+
+
+def test_a_machine_shows_what_is_wrong_with_it_and_what_it_runs(pool: DemoPool) -> None:
+    """The Fleet card dropped the problems, version and disk `GET /workers`
+    sends: a laptop low on disk looked as healthy as the rest, and only that
+    machine's own page said why it fetched nothing (U30)."""
+    dom = pool.dom("/fleet/", "dscp storage clear")
+    assert LOW_DISK["sentence"] in dom and "dscp storage clear" in dom
+    assert VERSION in dom and "3.1 GB free" in dom
 
 
 if __name__ == "__main__":

@@ -148,7 +148,19 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
         <span className="num text-right text-[var(--ink-3)]">
           {w.uplink_mb_s != null ? throughput(w.uplink_mb_s) : "not measured yet"}
         </span>
+        {/* One version per pool: a machine on another fails as FrameTooLarge
+            mid-run, so which one each runs is worth a glance (U30). */}
+        <span className="text-[var(--ink-muted)]">version</span>
+        <span className="num text-right text-[var(--ink-3)]">{w.version || "not said"}</span>
+        <span className="text-[var(--ink-muted)]">disk</span>
+        <span className="num text-right text-[var(--ink-3)]">
+          {w.storage?.free_bytes != null ? `${gb(w.storage.free_bytes / 1e9)} free` : "not measured yet"}
+        </span>
       </div>
+      {/* What the machine says is wrong with it, from the one catalogue. Only
+          its own /me page showed these, so a laptop that could fetch nothing
+          looked as healthy as the rest here (U30). */}
+      <ProblemList problems={w.problems} className="mt-3" />
       {device && w.tier === 2 && w.anchor_suggestion && (
         <p className="mt-2 text-[11px] leading-relaxed text-[var(--ink-2)]" role="status">
           Suggested anchor: this machine has no battery, a wired link and at least three days uptime.
