@@ -1143,9 +1143,6 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # orchestrator meanwhile reported an outer schedule and a `waiting_for`
         # set, which is what made it look wired.
         "sync_every": a.sync_every,
-        # D20. Stage 0 of a LoRA job commits to its boundary activation on the
-        # steps a spot-check can reconstruct; past the same seam as the rest.
-        "commit_every": a.commit_every,
         # D35. Optimizer updates per step for this stage's group; 1 until the
         # first outer close has measured it.
         "rate": a.rate,

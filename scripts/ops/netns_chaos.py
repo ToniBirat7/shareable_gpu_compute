@@ -13,7 +13,7 @@ Simulates 8 real-world failure scenarios without root privileges:
 8. A group lost mid-span: its corpus lease goes back whole and is trained (D25).
 
 Usage:
-    uv run scripts/ops/netns_chaos.py [--scenario 1..9|all]
+    uv run scripts/ops/netns_chaos.py [--scenario 1..8|all]
 """
 
 from __future__ import annotations
@@ -1170,89 +1170,9 @@ def run_scenario_8_lost_group(run_dir: Path) -> dict[str, bool]:
     return results
 
 
-# ==============================================================================
-# Scenario 9: a spot-check made, challenged and judged (D14, D20)
-# ==============================================================================
-
-def run_scenario_9_spot_check(run_dir: Path) -> dict[str, bool]:
-    """Stage 0 commits, an idle Tier 1 machine recomputes, the orchestrator judges.
-
-    Nothing passed `--commit-every` until D20, so this loop had never closed on
-    real machines: every piece was tested on its own and no claim was ever made.
-    A two-stage LoRA job on node-a and node-b, syncing every 40 steps so a
-    boundary's claim stays checkable for an interval, and node-c joining once
-    it runs, alone too small for a group of its own, so it stays idle and asks
-    for verification work.
-    """
-    print("\n=== Scenario 9: A Spot-Check Made, Challenged and Judged (D20) ===", flush=True)
-    results: dict[str, bool] = {}
-    cluster = ChaosCluster(run_dir, ["c", "a", "b"])
-    db = run_dir / "orchestrator.db"
-    try:
-        cluster.setup_network()
-        cluster.start_orchestrator()
-        cluster.start_worker("a", tier=1)
-        cluster.start_worker("b", tier=1)
-        deadline = time.monotonic() + 60
-        while {w["node_id"] for w in cluster.api("/workers").get("workers", [])} != {"node-a", "node-b"}:
-            if time.monotonic() > deadline:
-                raise SystemExit("scenario 9: both workers did not register")
-            time.sleep(1)
-
-        model = "SmolLM2-360M"
-        job = cluster.api("/jobs", {
-            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
-            "recompute": "block", "loss_chunk": 128, "batch": 4, "steps": 240, "sync_every": 40,
-            "eval_every": 10_000, "eval_batches": 1, "dataset": DATASET,
-            "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
-        })
-        jid = job["job_id"]
-        groups = (job.get("plan") or {}).get("assignments") or []
-        stages = [st["node_id"] for st in groups[0]["stages"]] if groups else []
-        cluster.log(f"job {jid}: {len(groups)} group(s), stages {stages}")
-        results["a_pipeline_of_two"] = len(groups) == 1 and len(stages) == 2
-
-        deadline = time.monotonic() + 300
-        while cluster.api(f"/jobs/{jid}")["state"] != "running":
-            if time.monotonic() > deadline:
-                break
-            time.sleep(2)
-        cluster.start_worker("c", tier=1)
-        cluster.log("node-c joined, idle, as the verifier")
-
-        deadline = time.monotonic() + 1200
-        while (j := cluster.api(f"/jobs/{jid}"))["state"] not in ("done", "failed", "rejected", "cancelled"):
-            if time.monotonic() > deadline:
-                break
-            time.sleep(5)
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
-        try:
-            rows = con.execute(
-                "SELECT node_id, step, checked FROM commitments WHERE job_id = ?", (jid,),
-            ).fetchall()
-        finally:
-            con.close()
-        checked = [r for r in rows if r[2] is not None]
-        held = [r for r in checked if r[2]]
-        cluster.log(f"job {j['state']}; {len(rows)} claims at steps {sorted({r[1] for r in rows})}, "
-                    f"{len(checked)} checked, {len(held)} held")
-        worker_c = (run_dir / "worker-c.log").read_text(errors="replace")
-        for line in worker_c.splitlines():
-            if "spot-check" in line:
-                cluster.log(f"node-c: {line.strip()}")
-
-        results["stage_zero_committed"] = bool(rows) and {r[0] for r in rows} == set(stages[:1])
-        results["a_claim_was_checked"] = bool(checked)
-        results["every_check_held"] = bool(checked) and len(held) == len(checked)
-        results["job_finished"] = j["state"] == "done"
-    finally:
-        cluster.teardown()
-    return results
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "9", "all"), default="all")
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "all"), default="all")
     parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
     args = parser.parse_args()
 
@@ -1278,7 +1198,6 @@ def main() -> int:
         "6": ("Scenario 6 (Corrupt File Digest Refusal)", run_scenario_6_corrupt_file),
         "7": ("Scenario 7 (Clock Skew +1 Hour)", run_scenario_7_clock_skew),
         "8": ("Scenario 8 (Group Lost Mid-Span D25)", run_scenario_8_lost_group),
-        "9": ("Scenario 9 (Spot-Check Judged D20)", run_scenario_9_spot_check),
     }
 
     to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]
