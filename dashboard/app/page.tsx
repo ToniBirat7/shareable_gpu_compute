@@ -6,10 +6,11 @@ import { LossChart } from "@/components/charts";
 import { FleetGrid, useNodeColor } from "@/components/fleet";
 import { JobQueue, PlanBar, useSelectedJob } from "@/components/jobs";
 import {
-  V1, compact, fetcher, jobTone, poolable,
+  V1, compact, fetcher, poolable,
   type DispatcherStatus, type Fleet, type Job,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+import { runState } from "@/lib/words";
 
 export default function Desk() {
   const nodeColor = useNodeColor();
@@ -101,7 +102,7 @@ export default function Desk() {
           <Card
             title={job ? `${job.model_name} loss` : "Loss"}
             note={job?.job_id}
-            right={job ? <Chip tone={jobTone(job.state)}>{job.state}</Chip> : null}
+            right={job ? <Chip tone={runState(job).tone}>{runState(job).label}</Chip> : null}
           >
             {job && Object.keys(job.progress.losses).length > 0 ? (
               <>

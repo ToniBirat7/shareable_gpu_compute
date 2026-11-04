@@ -9,8 +9,9 @@ import { LossChart } from "@/components/charts";
 import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import {
   ASSUMED_HOURS_PER_DAY, Evaluation, Figure, Presence, RunRule, measuredHoursPerDay, metrics,
-  runState, served, standingAside,
+  standingAside,
 } from "@/components/runs";
+import { runState, served } from "@/lib/words";
 import { V1, fetcher, isGone, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 

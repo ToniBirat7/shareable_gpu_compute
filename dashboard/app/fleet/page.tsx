@@ -6,6 +6,7 @@ import { FleetGrid, Refused } from "@/components/fleet";
 import { InviteCard } from "@/components/invite";
 import { V1, fetcher, poolable, type Fleet } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+import { tierCount } from "@/lib/words";
 
 export default function FleetPage() {
   const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
@@ -23,15 +24,15 @@ export default function FleetPage() {
       title="Who is online, and what they have"
       lede={
         <>
-          Free VRAM rather than total, because that is the figure the planner sizes against. A lab
-          machine with someone logged in has less to offer than its spec sheet says, and the whole
-          arrangement depends on that being reported honestly.
+          Free VRAM rather than total, because that is the figure the planner sizes against. An
+          anchor with someone logged in at it has less to offer than its spec sheet says, and the
+          whole arrangement depends on that being reported honestly.
         </>
       }
     >
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Machines" value={data?.count ?? "-"}
-              sub={data ? `${lab} lab, ${w.length - lab} volunteer` : unknown} />
+              sub={data ? tierCount(lab, w.length - lab) : unknown} />
         {/* Nobody attached is the pool between sessions, not a fault (U31). */}
         <Stat label="Dispatchable" value={data?.dispatchable ?? "-"}
               tone={!data ? "ink" : w.length === 0 ? "muted" : unhealthy ? "warn" : "good"}

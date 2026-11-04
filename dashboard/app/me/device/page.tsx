@@ -16,6 +16,7 @@ import useSWR from "swr";
 import { Timeline, deviceState } from "@/components/devices";
 import { ProblemList } from "@/components/problems";
 import { StorageCard } from "@/components/storage";
+import { tierWord } from "@/lib/words";
 import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import type { Device, DeviceSessions, Fleet } from "@/lib/orchestrator";
 import { duration, fetcher, isGone, shortGpu, V1 } from "@/lib/orchestrator";
@@ -85,7 +86,7 @@ function DeviceDetail() {
               label="Memory"
               value={device.vram_total_mb > 0 ? `${(device.vram_total_mb / 1000).toFixed(1)} GB` : "unknown"}
             />
-            <Row label="Tier" value={device.tier === 1 ? "1 - lab machine" : "2 - personal"} />
+            <Row label="Tier" value={`${device.tier} - ${tierWord(device.tier)}`} />
             <Row label="Label" value={device.node_id || "-"} />
             <Row
               label="Device"

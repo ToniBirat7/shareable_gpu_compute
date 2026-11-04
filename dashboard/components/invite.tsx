@@ -18,6 +18,7 @@ import { CopyButton } from "@/components/copy";
 import { Card } from "@/components/ui";
 import { useOwner } from "@/components/operator";
 import { OWNER_ONLY, V1, authHeaders } from "@/lib/orchestrator";
+import { aTier } from "@/lib/words";
 
 interface Invitation {
   link: string;
@@ -135,7 +136,7 @@ export function InviteCard() {
             <span className="font-semibold text-[var(--ink)]">
               {inv.name || "this pool"}
             </span>{" "}
-            as {inv.tier === 1 ? "an anchor" : "a contributor"}. Send the link, or read out the code.
+            as {aTier(inv.tier)}. Send the link, or read out the code.
           </p>
           <Copyable label="On the machine that is joining" text={`dscp join ${inv.link}`} />
           <Copyable label="Or, with the code" text={`dscp join ${inv.code} --at ${at}`} />

@@ -494,3 +494,24 @@ def test_a_pool_watched_for_minutes_does_not_forecast_from_them(pool: DemoPool) 
     assert "h/day measured" not in run
     board = pool.dom("/runs/", "of attendance a day", ms=4000)
     assert "an assumed" in board
+
+
+def test_a_machine_is_an_anchor_or_a_contributor_wherever_it_is_named(pool: DemoPool) -> None:
+    """One kind of machine was a "lab" machine on Fleet, "1 - lab machine" on
+    its own page and "an anchor" in the invitation and the app; the other was
+    a "volunteer", "2 - personal" and "a contributor". DECISIONS names them
+    anchor and contributor, and so does every page now (F23)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    fleet = pool.dom("/fleet/", "lab-a", "asha-laptop", "2 anchors")
+    assert "tier 1 anchor" in fleet and "tier 2 contributor" in fleet
+    assert "2 anchors, 2 contributors" in fleet
+    key = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    device = pool.post("/devices/enrol", {
+        "public_key": key.hex(), "node_id": "dipa-laptop", "tier": 2,
+        "gpu_name": "RTX 3050", "vram_total_mb": 4096, "fingerprint": "beef" * 8,
+    })["device_id"]
+    mine = pool.dom(f"/me/device/?id={device}", "dipa-laptop")
+    assert "2 - contributor" in mine
+    for page in (fleet, mine):
+        assert not re.search(r">[^<]*\b(lab machine|volunteer|personal)\b[^<]*<", page)

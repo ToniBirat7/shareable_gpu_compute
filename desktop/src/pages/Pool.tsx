@@ -1,6 +1,7 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
-import { healthTone, jobTone, nodeColors, poolable, runRank, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
+import { healthTone, nodeColors, poolable, runRank, shortGpu, stepsDone, yieldText } from "@dash/lib/orchestrator";
+import { runState } from "@dash/lib/words";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -96,7 +97,7 @@ function JobRow({ job, me, nodeColor }: { job: Job; me?: string; nodeColor: (nod
           <span className="ml-2 text-[11px] text-[var(--ink-3)]">{job.mode ?? "lora"}</span>
           {mine && <span className="ml-2 text-[11px] text-[var(--signal)]">this machine holds a stage</span>}
         </div>
-        <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+        <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
       </div>
       {steps && (
         <div className="mt-2">

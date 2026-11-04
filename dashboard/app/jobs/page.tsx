@@ -13,8 +13,8 @@ export default function JobsPage() {
       lede={
         <>
           A job is planned from the model&apos;s config.json and nothing else, so no weights are
-          fetched to decide whether it can run at all. Admission is against the lab machines alone;
-          volunteers are acceleration, never the thing a job depends on.
+          fetched to decide whether it can run at all. Admission is against the anchors alone;
+          contributors are acceleration, never the thing a job depends on.
         </>
       }
     >

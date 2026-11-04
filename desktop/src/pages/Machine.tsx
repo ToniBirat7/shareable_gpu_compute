@@ -6,7 +6,8 @@ import { ProblemList } from "@dash/components/problems";
 import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
-import { duration, jobTone, nodeColors, shortGpu } from "@dash/lib/orchestrator";
+import { duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
+import { runState } from "@dash/lib/words";
 
 import { api, inApp, setPaused, startAgent, type LocalStatus } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
@@ -124,7 +125,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
       <div className="mt-4 grid grid-cols-5 gap-3">
         <Card className="col-span-3" delay={240} title="Current work"
               note={status?.job ? `job ${status.job.job_id}` : undefined}
-              right={job && <Chip tone={jobTone(job.state)}>{job.state}</Chip>}>
+              right={job && <Chip tone={runState(job).tone}>{runState(job).label}</Chip>}>
           {status?.job && live ? <Work local={status} job={job ?? undefined} /> : (
             <Empty title={paused ? "Paused" : "Nothing running"}
                    body={paused ? "Resume sharing and the pool can hand this machine work again."

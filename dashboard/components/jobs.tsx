@@ -8,9 +8,9 @@ import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
 import { useOwner } from "@/components/operator";
-import { served } from "@/components/runs";
+import { runState, served } from "@/lib/words";
 import {
-  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, jobTone,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone,
   stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
@@ -408,7 +408,7 @@ export function JobRow({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
-        <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+        <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
       </div>
       <div className="num mt-0.5 text-[10.5px] text-[var(--ink-muted)]">{job.job_id}</div>
       {job.mode !== "generate" && total > 0 && (
@@ -862,7 +862,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                 recovered {job.restarts}x
               </Chip>
             )}
-            <Chip tone={jobTone(job.state)}>{job.state}</Chip>
+            <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
           </div>
         }
       >

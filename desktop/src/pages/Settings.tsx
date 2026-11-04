@@ -2,6 +2,7 @@ import { ExternalLink, Link2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Card } from "@dash/components/ui";
+import { aTier } from "@dash/lib/words";
 
 import {
   autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, saveSettings,
@@ -178,9 +179,10 @@ function Pool({ pool, offered, onChange }: {
             <div className="display truncate text-[26px] text-[var(--ink)]">{pool.name || "A pool with no name"}</div>
             <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">
               This machine is <span className="font-semibold text-[var(--ink)]">{pool.node_id}</span>,{" "}
+              {aTier(pool.tier)}
               {pool.tier === 1
-                ? "an anchor: the pool counts on it staying on."
-                : "a contributor: it works when idle and stops when you need it."}{" "}
+                ? ": the pool counts on it staying on."
+                : ": it works when idle and stops when you need it."}{" "}
               <span className="text-[var(--ink-muted)]">Coordinator {pool.bases[0]?.replace(/^https?:\/\//, "")}.</span>
             </p>
           </div>

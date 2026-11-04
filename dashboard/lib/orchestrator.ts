@@ -516,21 +516,6 @@ export function nodeColors(pool: string[]): (nodeId: string) => string {
 
 type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
 
-/** Colour by what a state means for the work, never by whether it sounds bad. */
-export function jobTone(state: Job["state"]): Tone {
-  if (state === "failed" || state === "rejected") return "crit";
-  // Warn, not crit: nothing went wrong, somebody asked it to stop.
-  if (state === "cancelled") return "warn";
-  if (state === "running") return "signal";
-  if (state === "draining") return "warn";
-  // Neutral on purpose (D23). A run with nobody attached is resting, which is
-  // what nineteen hours out of every twenty-four look like, and colouring it as
-  // a fault teaches everyone the wrong thing about the pool.
-  if (state === "hibernating") return "neutral";
-  if (state === "done") return "good";
-  return "neutral";
-}
-
 export function healthTone(h: Health): Tone {
   if (h === "healthy") return "good";
   // Yielding and roaming are not failures (D13), so they must not look like one.

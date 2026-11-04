@@ -10,6 +10,7 @@ import {
   type DeviceList, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+import { aTier, tierWord } from "@/lib/words";
 
 /** `nodeColors` for the fleet the rail keeps asking for on every page, so every
  *  view of a page colours a machine alike from one query. */
@@ -46,7 +47,7 @@ function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
       if (r.ok) void mutate(`${V1}/devices`);
       setNote(
         r.ok
-          ? `Done. It shows as ${to === 1 ? "an anchor" : "a contributor"} at its next heartbeat.`
+          ? `Done. It shows as ${aTier(to)} at its next heartbeat.`
           : r.status === 401 ? OWNER_ONLY : `The coordinator answered ${r.status}.`,
       );
     } catch {
@@ -135,7 +136,7 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
         <span className="text-[var(--ink-muted)]">
           {/* Declared, not detected. Whether a machine is departmental
               infrastructure or somebody's laptop is an administrative fact. */}
-          tier {w.tier} {w.tier === 1 ? "lab" : "volunteer"}
+          tier {w.tier} {tierWord(w.tier)}
         </span>
         <span className="num text-right text-[var(--ink-3)]">
           {w.host ? `${w.host}:${w.port}` : "no dial address"}
