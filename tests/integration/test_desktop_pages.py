@@ -316,3 +316,19 @@ def test_the_window_says_each_state_in_the_tables_words(desk: Desk) -> None:
         word = table[key]["word"]
         dom = desk.page("This machine", f">{word}<")
         assert f'role="status" class="truncate text-[12px] text-[var(--ink-2)]">{word}<' in dom, key
+
+
+def test_the_worker_can_be_read_without_a_terminal(desk: Desk) -> None:
+    """When the worker misbehaved, what it said was in agent.log, a file a
+    student with the app does not know of, and Quit did not say whether it
+    stopped sharing (F21). The window says who runs the worker and shows the
+    end of its log."""
+    desk.agent()
+    (desk.home / "agent.log").write_text("".join(f"line {i}\n" for i in range(300)))
+    dom = desk.page("Settings", "The worker", press=("Show its log",))
+    # Run outside this app, as the window sees a worker it did not start.
+    assert "quitting DSCP leaves it sharing" in dom
+    shown = re.search(r'aria-label="The worker\'s log"[^>]*>(.*?)</pre>', dom, re.S)
+    assert shown is not None
+    lines = shown.group(1).split("\n")
+    assert lines[0] == "line 100" and lines[-1] == "line 299"

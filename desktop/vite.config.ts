@@ -63,6 +63,18 @@ function devBridge(): Plugin {
             fs.writeFileSync(path.join(home, "pair.request"), "");
             return send(200, {});
           }
+          if (url.pathname === "/log") {
+            let log = "";
+            try {
+              log = fs.readFileSync(path.join(home, "agent.log"), "utf8").split("\n").filter(Boolean).slice(-200).join("\n");
+            } catch {
+              // No log yet.
+            }
+            return send(200, { log });
+          }
+          if (url.pathname === "/restart") {
+            return send(200, {});
+          }
           if (url.pathname === "/free") {
             fs.writeFileSync(path.join(home, "clear.request"), "");
             return send(200, {});

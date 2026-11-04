@@ -233,6 +233,37 @@ pub fn request_clear() -> Result<(), String> {
     std::fs::write(home().join("clear.request"), b"").map_err(|e| e.to_string())
 }
 
+/// The lines of its own output this app shows of the agent it runs (F21).
+pub const LOG_LINES: usize = 200;
+
+/// The last `lines` lines of `text`, read from its last 64 KiB only: a log
+/// is the agent's output since it last started, and can be long.
+pub fn tail(text: &[u8], lines: usize) -> String {
+    let from = text.len().saturating_sub(64 * 1024);
+    let text = String::from_utf8_lossy(&text[from..]);
+    let all: Vec<&str> = text.lines().collect();
+    // Cut mid-line at 64 KiB: the first line is a piece, not a line.
+    let skip = usize::from(from > 0 && all.len() > 1);
+    let kept = &all[skip..];
+    kept[kept.len().saturating_sub(lines)..].join("\n")
+}
+
+/// The end of `agent.log`, which `Agent::start` writes; empty when there is none.
+pub fn agent_log() -> String {
+    std::fs::read(home().join("agent.log")).map(|t| tail(&t, LOG_LINES)).unwrap_or_default()
+}
+
+/// Whether this machine was told, once, that closing the window does not
+/// stop the app (F21). A file, as the rest of what this app keeps.
+pub fn told_closing() -> bool {
+    let file = home().join("told-closing");
+    if file.exists() {
+        return true;
+    }
+    let _ = std::fs::write(file, b"");
+    false
+}
+
 /// The pool this machine joined (`dscp join`, D36), as the worker recorded it:
 /// its id and name, its addresses, and this machine's name and tier. Nothing
 /// secret is in it.
@@ -499,6 +530,17 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_log_shown_is_its_last_lines_and_never_a_piece_of_one() {
+        assert_eq!(tail(b"", 3), "");
+        assert_eq!(tail(b"a\nb\nc\nd\n", 2), "c\nd");
+        assert_eq!(tail(b"a\nb", 5), "a\nb");
+        // Longer than what is read: the line cut at the start is dropped.
+        let mut big = vec![b'x'; 70 * 1024];
+        big.extend_from_slice(b"\nlast one\n");
+        assert_eq!(tail(&big, 5), "last one");
+    }
 
     #[test]
     fn a_pause_for_an_hour_or_until_tomorrow_ends_on_this_machines_clock() {

@@ -157,6 +157,22 @@ fn start_agent(agent: State<Agent>) -> Result<(), String> {
     agent.start(&agent::load_settings())
 }
 
+/// Restart the agent this app runs (F21). Off the main thread: stopping it
+/// can take 20 s. One this app does not run is not this app's to restart.
+#[tauri::command(async)]
+fn restart_agent(agent: State<Agent>) -> Result<(), String> {
+    if !agent.managed() {
+        return Err("This app does not run the worker here, so it cannot restart it.".into());
+    }
+    agent.restart(&agent::load_settings())
+}
+
+/// The end of the agent's own output, for when something goes wrong (F21).
+#[tauri::command]
+fn agent_log() -> String {
+    agent::agent_log()
+}
+
 /// A GET under the orchestrator's `/api/v1`, made here rather than in the page.
 #[tauri::command]
 async fn api_get(path: String, http: State<'_, Http>) -> Result<Value, String> {
@@ -328,6 +344,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         let mut last = String::new();
         let mut told = 0u64;
         let mut shows_resume = false;
+        let mut quit_stops = false;
         // The run that had ended when the tray started is not news.
         let mut ended = agent::read_status().as_ref().and_then(ended_note).map(|(key, _)| key);
         loop {
@@ -341,6 +358,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 use tauri_plugin_notification::NotificationExt;
                 let _ = notes.notification().builder().title("DSCP").body(said).show();
                 ended = Some(key);
+            }
+            // Quit stops the agent this app runs, and only that one, so it
+            // says so when there is one; it read "Quit DSCP" either way (F21).
+            let stops = notes.state::<Agent>().managed();
+            if stops != quit_stops {
+                let _ = quit.set_text(if stops { "Quit DSCP and stop sharing" } else { "Quit DSCP" });
+                quit_stops = stops;
             }
             let text = tray_line(v.as_ref());
             if text != last {
@@ -387,6 +411,8 @@ fn main() {
             get_settings,
             save_settings,
             start_agent,
+            restart_agent,
+            agent_log,
             api_get,
             get_pool,
             join_pool,
@@ -441,7 +467,20 @@ fn main() {
     app.run(|app, event| match event {
         // The last window closing asks to exit with no code; the tray is still
         // there, so stay. `app.exit(0)` from the tray's Quit carries a code.
-        RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+            api.prevent_exit();
+            // The first time only: a closed window that kept sharing, said
+            // nowhere, reads as a program that would not stop (F21).
+            if !agent::told_closing() {
+                use tauri_plugin_notification::NotificationExt;
+                let said = if app.state::<Agent>().managed() {
+                    "Still sharing: DSCP is in the tray. Quit it there to stop."
+                } else {
+                    "DSCP is still in the tray."
+                };
+                let _ = app.notification().builder().title("DSCP").body(said).show();
+            }
+        }
         RunEvent::Exit => app.state::<Agent>().stop(),
         _ => {}
     });

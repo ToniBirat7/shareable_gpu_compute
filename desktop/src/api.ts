@@ -157,6 +157,14 @@ export const leavePool = (): Promise<unknown> =>
 export const startAgent = (): Promise<unknown> =>
   inApp ? invoke("start_agent") : Promise.resolve();
 
+/** Restart the agent this app runs (F21); refused for one it does not. */
+export const restartAgent = (): Promise<unknown> =>
+  inApp ? invoke("restart_agent") : dev("restart");
+
+/** The last lines of the agent's own output since it last started (F21). */
+export const agentLog = (): Promise<string> =>
+  inApp ? invoke<string>("agent_log") : dev<{ log: string }>("log").then((r) => r.log);
+
 export async function openUrl(url: string): Promise<void> {
   if (inApp) {
     const { openUrl: open } = await import("@tauri-apps/plugin-opener");

@@ -1,12 +1,12 @@
 import { ExternalLink, Link2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Card } from "@dash/components/ui";
 import { aTier } from "@dash/lib/words";
 
 import {
-  autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, saveSettings,
-  type JoinedPool, type LocalStatus, type Settings as S,
+  agentLog, autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, restartAgent,
+  saveSettings, type JoinedPool, type LocalStatus, type Settings as S,
 } from "../api";
 import { Frame } from "../parts";
 
@@ -101,6 +101,8 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
             </div>
           </form>
         </Card>
+
+        <Worker status={status} />
 
         <Card className="col-span-2" title="Follow this machine on the web"
               note="Pair a browser once; it then shows this machine's hours and credits.">
@@ -249,6 +251,72 @@ function Pool({ pool, offered, onChange }: {
 }
 
 /** The first address a join link names, to say where it leads before joining. */
+/** Who runs the worker, and what to do when it misbehaves (F21): restart it,
+ *  or read what it said, without a terminal. Quitting this app stops the
+ *  worker only when this app runs it, and the card says which it is. */
+function Worker({ status }: { status: LocalStatus | null | undefined }) {
+  const [log, setLog] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
+  const [restarting, setRestarting] = useState(false);
+  const showing = log !== null;
+  // Kept at its end, where the newest lines are, unless the reader has
+  // scrolled up to read something older.
+  const box = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [log]);
+  useEffect(() => {
+    if (!showing) return;
+    const read = () => { agentLog().then(setLog).catch((e) => setSaid(String(e))); };
+    read();
+    const every = window.setInterval(read, 3000);
+    return () => window.clearInterval(every);
+  }, [showing]);
+
+  const managed = !!status?.managed;
+  const who = managed
+    ? "This app runs the worker. Quitting DSCP stops it, and sharing with it."
+    : status?.fresh
+      ? "The worker runs outside this app, as a service: quitting DSCP leaves it sharing."
+      : "The worker is not running.";
+  return (
+    <Card className="col-span-5" title="The worker" note={who}>
+      <div className="flex flex-wrap items-center gap-2">
+        {managed && (
+          <button type="button" className="btn btn-ghost" disabled={restarting} onClick={() => {
+            setRestarting(true);
+            setSaid("");
+            restartAgent()
+              .then(() => setSaid("Restarted."))
+              .catch((e) => setSaid(String(e)))
+              .finally(() => setRestarting(false));
+          }}>
+            {restarting ? "Restarting…" : "Restart the worker"}
+          </button>
+        )}
+        <button type="button" className="btn btn-ghost" aria-expanded={showing}
+                onClick={() => { setLog(showing ? null : ""); }}>
+          {showing ? "Hide its log" : "Show its log"}
+        </button>
+        <p role="status" className="text-[12px] text-[var(--ink-3)]">{said}</p>
+      </div>
+      {showing && (
+        <pre ref={box} tabIndex={0} aria-label="The worker's log"
+             onScroll={(e) => {
+               const el = e.currentTarget;
+               atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+             }}
+             className="num mt-3 max-h-64 select-text overflow-auto whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
+                        border border-[var(--line)] bg-[var(--surface-2)] p-2.5 text-[11px] leading-relaxed text-[var(--ink-2)]">
+          {log || "Nothing yet: the worker writes here from when it starts."}
+        </pre>
+      )}
+    </Card>
+  );
+}
+
 function offeredAt(link: string): string {
   const a = /[#,]a=([^,]+)/.exec(link)?.[1] ?? "";
   return a.split("+")[0] ?? "";

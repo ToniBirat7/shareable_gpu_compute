@@ -40,7 +40,8 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `agent-stop-<pid>` | app, on Windows | the agent with that pid (every 1 s) | exists = stop, as SIGTERM asks where there is one; the agent deletes it, stops its trainer and detaches. By pid, so a service's agent in the same home is never asked |
 | `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
 | `pool.json` | `dscp-worker join`, which the app runs | agent, app | the pool this machine joined: its id, name and addresses, this machine's name and tier; nothing secret (D36) |
-| `agent.log` | agent started by the app | a person | its output, truncated on each start |
+| `agent.log` | agent started by the app | a person, and the app's Settings (its last 200 lines, F21) | its output, truncated on each start |
+| `told-closing` | app | app | that this machine was told once, on the window's first close, that the app goes on in the tray (F21) |
 
 `status.json`, schema 1:
 
