@@ -75,6 +75,19 @@ class Serving:
         self._turn = 0
         self._served: dict[str, int] = {}
         self._answered = answered
+        # Jobs whose first stage has asked for a request since it was placed
+        # (I17): it asks only once its trainer is loaded and idle, so this is
+        # a model that can answer, where a placement still loading cannot.
+        self._ready: set[str] = set()
+
+    def asked(self, job_id: str) -> None:
+        """Its first stage asked for a request: it can answer (I17)."""
+        with self._lock:
+            self._ready.add(job_id)
+
+    def ready(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._ready
 
     def ask(self, job_id: str, payload: dict[str, Any], person: str = "anyone") -> Ask:
         """Queue a request. Called on the event loop that will read the answer."""
@@ -190,6 +203,7 @@ class Serving:
             for a in gone:
                 del self._open[a.id]
             self._waiting.pop(job_id, None)
+            self._ready.discard(job_id)
             self._left = {k: a for k, a in self._left.items() if a.job_id != job_id}
         self._end(gone, "the model stopped being served")
 
@@ -203,6 +217,7 @@ class Serving:
             gone = [a for a in self._open.values() if a.job_id == job_id and a.taken_by]
             for a in gone:
                 del self._open[a.id]
+            self._ready.discard(job_id)
             self._left = {k: a for k, a in self._left.items() if a.job_id != job_id}
         self._end(gone, why, 503)
 

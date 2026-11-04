@@ -1872,6 +1872,7 @@ async def next_request(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
     await run_in_threadpool(_jobs.heard, job)
+    _serving.asked(job_id)
     while True:
         if job.state in TERMINAL:
             return {"request": None, "state": job.state.value}

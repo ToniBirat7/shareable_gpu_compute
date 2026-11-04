@@ -41,7 +41,15 @@ function history(turns: Turn[]): Turn[] {
   }
   return kept;
 }
-type Models = { data: { id: string }[] };
+type Models = { data: { id: string; status?: string }[] };
+
+/** Said beside a model that cannot answer yet (I17): a request to it waits,
+ *  and the person choosing is owed knowing that before they ask. */
+const NOT_YET: Record<string, string> = {
+  loading: "loading",
+  asleep: "asleep until its machines return",
+  waiting: "waiting for machines",
+};
 
 // A person's own key, kept in this browser only. The owner's token works too,
 // so a pool's owner sees this page working without making themselves a key.
@@ -99,6 +107,7 @@ export default function Chat() {
     { refreshInterval: every(10000) },
   );
   const names = (models?.data ?? []).map((m) => m.id);
+  const status = new Map((models?.data ?? []).map((m) => [m.id, NOT_YET[m.status ?? ""]]));
   // Before the pool has answered, nothing is known to be served or not (U36).
   const reading = !models && !modelsError;
   const needsKey = modelsError?.message === "401";
@@ -237,7 +246,7 @@ export default function Chat() {
                 )}
                 {names.map((n) => (
                   <option key={n} value={n}>
-                    {n}
+                    {status.get(n) ? `${n} (${status.get(n)})` : n}
                   </option>
                 ))}
               </select>

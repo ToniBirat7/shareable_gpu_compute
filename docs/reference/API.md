@@ -1002,6 +1002,8 @@ A model split across the pool answers at the coordinator's own address, in the s
 
 A serving job is placed like any generation job and then stays loaded until it is cancelled (`DELETE /api/v1/jobs/{id}`).
 `/v1/models` lists the models with a serving job that has not ended; `model` in a request is that job's `model_name`.
+Each says whether it can answer now in `status` (I17): `ready` once its first stage has asked for a request since it was placed, which it does only when loaded and idle; `loading` while placed and not yet asking; `asleep` while hibernating; `waiting` with no machines yet.
+A request to a model that is not ready still waits for it, as one queued through a re-placement does (I3).
 `seq_len` is the context the placement is sized for, prompt and answer together: a longer prompt is refused with 400 `context_length_exceeded`, and `max_tokens` is cut to what is left.
 The job's JSON carries `serve`: `{slots, context, answering, waiting}`, the conversations it takes at once, their length, how many a stage is answering now and how many wait for a row (F11); null on any other job.
 

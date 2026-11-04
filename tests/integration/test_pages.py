@@ -856,6 +856,26 @@ def test_a_model_served_while_chat_is_open_is_offered_at_once(tmp_path: Path) ->
     assert found is not None and found - posted[0] < 5000, (found, posted)
 
 
+def test_a_model_that_cannot_answer_yet_says_so_where_it_is_chosen(tmp_path: Path) -> None:
+    """Every placement was offered alike, and a question to one still loading
+    waited minutes (I17). The demo's served model waits for the lab machines
+    the run holds, and says so in the list; once its first stage asks for a
+    request, it is offered as itself."""
+    with DemoPool(tmp_path) as p:
+        served = p.jobs["served"]["model_name"]
+        options = "[...document.querySelectorAll('select option')].map((o) => o.textContent)"
+        assert f"{served} (waiting for machines)" in p.measure("/chat/", options, "Ask it something")
+        assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        deadline = time.monotonic() + 60
+        while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
+            assert time.monotonic() < deadline, job
+            time.sleep(0.5)
+        first = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+        assert f"{served} (loading)" in p.measure("/chat/", options, "Ask it something")
+        p.api.get(f"/jobs/{job['job_id']}/requests", params={"node_id": first, "wait": 0})
+        assert served in p.measure("/chat/", options, "Ask it something")
+
+
 def test_a_failed_turn_is_not_sent_again_and_a_cut_answer_says_so(pool: DemoPool) -> None:
     """Failed turns went back as history, so after a context-length refusal
     every later message failed the same way until New chat; and the usage

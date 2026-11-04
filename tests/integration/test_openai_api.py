@@ -123,6 +123,27 @@ async def test_models_lists_what_is_served_and_stops_when_it_is_cancelled():
         assert (await c.get("/v1/models")).json()["data"] == []
 
 
+async def test_a_listed_model_says_whether_it_can_answer_yet():
+    """Every placement was listed, and a request to one still loading its
+    weights waited five minutes for a 504 (I17). Each model says where it is:
+    `loading` until its first stage asks for a request, which it does only
+    once its trainer is loaded and idle; `asleep` when it hibernated."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        status = lambda d: [(m["id"], m["status"]) for m in d["data"]]  # noqa: E731
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "loading")]
+        await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "ready")]
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "asleep")]
+
+
 async def test_a_model_nobody_serves_is_refused_in_openais_own_shape():
     async with _app() as c:
         r = await c.post("/v1/chat/completions", json=ASK)
