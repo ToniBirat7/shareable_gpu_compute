@@ -96,6 +96,25 @@ export const fetcher = (url: string) =>
     return r.json();
   });
 
+/** `/health` as it answers: 503 carries the same body as 200, saying which
+ *  check failed, so it is read rather than thrown as the fetcher would. */
+export interface PoolHealth {
+  status: "ok" | "degraded";
+  checks: Record<string, { ok: boolean; detail?: string }>;
+}
+export const healthFetcher = (url: string): Promise<PoolHealth> =>
+  fetch(url).then((r) => {
+    if (r.status !== 200 && r.status !== 503) throw new Error(String(r.status));
+    return r.json();
+  });
+
+/** What a degraded pool says is wrong, in the words of its first failing check. */
+export function healthProblem(h: PoolHealth | undefined): string | null {
+  if (!h || h.status === "ok") return null;
+  const [name, check] = Object.entries(h.checks).find(([, c]) => !c.ok) ?? ["", undefined];
+  return name ? `${name}: ${check?.detail || "not working"}` : "degraded";
+}
+
 /** Save an operator-only file. A plain link cannot carry the token, so the
  *  bytes are fetched with it and handed to the browser as a download. */
 export async function download(url: string, name: string): Promise<void> {

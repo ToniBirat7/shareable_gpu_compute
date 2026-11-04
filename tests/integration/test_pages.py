@@ -349,6 +349,13 @@ def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
         assert "1 refused" in ledger
 
 
+def test_every_page_names_its_pool(pool: DemoPool) -> None:
+    """No page said which pool it was, and the owner runs two (F3)."""
+    name = pool.api.get("/pool").json()["name"]
+    dom = pool.dom("/ledger/", name)
+    assert name in dom
+
+
 @pytest.mark.parametrize(("page", "claims"), [
     ("/ledger/", ["Nothing has settled yet", "Nothing earned yet", "0 FLOP"]),
     ("/chat/", ["Nothing is being served", "nothing is being served"]),

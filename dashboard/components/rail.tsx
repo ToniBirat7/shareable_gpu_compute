@@ -4,7 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
 import { Coins, Cpu, LaptopMinimal, LayoutGrid, Layers, MessageSquare, Radio } from "lucide-react";
-import { V1, fetcher, poolable, type DispatcherStatus, type Fleet } from "@/lib/orchestrator";
+import {
+  fetcher, healthFetcher, healthProblem, poolable, V1, type DispatcherStatus, type Fleet, type PoolHealth,
+} from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 const NAV = [
@@ -61,8 +63,13 @@ export function Rail() {
     refreshInterval: every(8000),
   });
 
+  const { data: health } = useSWR<PoolHealth>(`${V1}/health`, healthFetcher, { refreshInterval: every(10000) });
+
   const pooled = poolable(fleet?.workers ?? []);
   const online = !error && !!fleet;
+  // "Watching" was said of a wedged dispatcher too: /health's checks are what
+  // say whether it is doing its job, and nothing read them (F3).
+  const problem = healthProblem(health);
 
   return (
     <nav className="sticky top-0 z-40 hidden h-screen w-[186px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] md:flex">
@@ -136,19 +143,44 @@ export function Rail() {
 
         <div className="flex items-center gap-1.5">
           <span
-            className={`h-1 w-1 rounded-full ${
-              online ? "live bg-[var(--good)]" : "bg-[var(--ink-muted)]"
+            className={`h-1 w-1 shrink-0 rounded-full ${
+              !online ? "bg-[var(--ink-muted)]" : problem ? "bg-[var(--crit)]" : "live bg-[var(--good)]"
             }`}
           />
-          <span className="overline text-[8.5px]">
+          <span className={`overline text-[8.5px] ${problem ? "text-[var(--crit)]" : ""}`} title={problem ?? undefined}>
             {!online
               ? "coordinator offline"
-              : disp?.running
+              : problem
+                ? problem
+                : disp?.running
                 ? `watching · ${disp.ticks} ticks`
                 : "not watching"}
           </span>
         </div>
       </div>
     </nav>
+  );
+}
+
+/** Which pool this page is, in the header. No page named it, and the owner
+ *  runs two (F3). Until the pool answers, what the header always said. */
+export function PoolName() {
+  const { data: pool } = useSWR<{ name: string }>(`${V1}/pool`, fetcher, { refreshInterval: every(60000) });
+  if (!pool?.name) {
+    return (
+      <span className="overline truncate">
+        <span className="md:hidden">DSCP &middot; shared compute</span>
+        <span className="hidden md:inline">
+          Decentralized Shareable Compute Protocol &middot; training and inference across lab
+          machines and student laptops
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="flex min-w-0 items-baseline gap-2">
+      <span className="overline shrink-0">pool</span>
+      <span className="truncate text-[12.5px] font-medium text-[var(--ink)]">{pool.name}</span>
+    </span>
   );
 }
