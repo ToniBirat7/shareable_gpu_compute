@@ -370,7 +370,10 @@ fn peer_reached_port() -> Option<bool> {
 fn peer_reached_port_in(home: &Path) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(status::file(home)).ok()?).ok()?;
     let problems = value["problems"].as_array()?;
-    if problems.iter().any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on" | "behind-nat"))) {
+    if problems
+        .iter()
+        .any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on" | "behind-nat" | "wsl-nat")))
+    {
         return Some(false);
     }
     value["reach_checked"].as_bool().filter(|checked| *checked)
@@ -1049,16 +1052,30 @@ fn reach_round(seen: &[(String, Vec<(u16, bool)>)], command: &str) -> Option<pro
 /// What a closed round means when the pool dialled an address that is not
 /// this machine's (S19): behind a NAT, the request's source is the router,
 /// and a firewall command here cannot help. `said` is `reach_round`'s answer.
-fn behind_nat(said: Option<problems::Problem>, saw: &[String], own: &[IpAddr]) -> Option<problems::Problem> {
+fn behind_nat(said: Option<problems::Problem>, saw: &[String], own: &[IpAddr], wsl: bool) -> Option<problems::Problem> {
     let p = said?;
     if p.code != "port-closed" {
         return Some(p);
+    }
+    // WSL2's default network is a NAT inside Windows: the ports are shut by
+    // it, not by a firewall here, so a `ufw` command would not help (S9).
+    if wsl {
+        return Some(problems::say("wsl-nat", &[]));
     }
     let foreign = saw.iter().find(|a| a.parse::<IpAddr>().is_ok_and(|ip| !own.contains(&ip.to_canonical())));
     match foreign {
         Some(seen) => Some(problems::say("behind-nat", &[("seen", seen)])),
         None => Some(p),
     }
+}
+
+/// Whether this Linux is WSL's, from the kernel's own release string.
+fn is_wsl(osrelease: &str) -> bool {
+    osrelease.to_ascii_lowercase().contains("microsoft")
+}
+
+fn on_wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| is_wsl(&r))
 }
 
 /// The addresses to ask from: each one this machine advertises that could
@@ -1135,11 +1152,11 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
             (false, _) => {
                 let own: Vec<IpAddr> =
                     netif::locals().iter().flat_map(|l| l.addrs.iter().map(|a| a.to_canonical())).collect();
-                let said = behind_nat(reach_round(&seen, &firewall_command()), &saw, &own);
+                let said = behind_nat(reach_round(&seen, &firewall_command()), &saw, &own, on_wsl());
                 // What `doctor` reads: a round came back, so no closed port
                 // below means the pool reached every port at every address.
                 status::update(|s| s.reach_checked = true);
-                for code in ["port-closed", "port-closed-on", "behind-nat"] {
+                for code in ["port-closed", "port-closed-on", "behind-nat", "wsl-nat"] {
                     if said.as_ref().map(|p| p.code.as_str()) != Some(code) {
                         status::clear(code);
                     }
@@ -5406,7 +5423,7 @@ mod tests {
 
     #[test]
     fn doctor_says_no_for_either_closed_port_problem() {
-        for code in ["port-closed", "port-closed-on", "behind-nat"] {
+        for code in ["port-closed", "port-closed-on", "behind-nat", "wsl-nat"] {
             let body = format!(r#"{{"reach_checked": false, "problems": [{{"code": "{code}"}}]}}"#);
             assert_eq!(doctor_reach_record(code, Some(&body)), Some(false), "{code}");
         }
@@ -5484,14 +5501,19 @@ mod tests {
         let own: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "100.64.0.7".parse().unwrap()];
         let shut = || reach_verdict(&[(47599, false), (47600, false)], "sudo ufw allow 47599:47620/tcp");
         // The pool dialled the router, which answers for this machine.
-        let p = behind_nat(shut(), &["203.0.113.9".into()], &own).unwrap();
+        let p = behind_nat(shut(), &["203.0.113.9".into()], &own, false).unwrap();
         assert_eq!(p.code, "behind-nat");
         assert!(p.sentence.contains("203.0.113.9") && !p.remedy.contains("ufw"), "{}", p.lines());
         // Its own address, as uvicorn writes an IPv4 one on a dual-stack socket.
-        assert_eq!(behind_nat(shut(), &["::ffff:192.168.1.20".into()], &own).unwrap().code, "port-closed");
+        assert_eq!(behind_nat(shut(), &["::ffff:192.168.1.20".into()], &own, false).unwrap().code, "port-closed");
         // An older pool that says nothing of where it dialled.
-        assert_eq!(behind_nat(shut(), &[], &own).unwrap().code, "port-closed");
-        assert!(behind_nat(None, &["203.0.113.9".into()], &own).is_none());
+        assert_eq!(behind_nat(shut(), &[], &own, false).unwrap().code, "port-closed");
+        // Under WSL's NAT, whatever the pool saw: the remedy is in Windows (S9).
+        assert_eq!(behind_nat(shut(), &["203.0.113.9".into()], &own, true).unwrap().code, "wsl-nat");
+        assert_eq!(behind_nat(shut(), &[], &own, true).unwrap().code, "wsl-nat");
+        assert!(is_wsl("5.15.167.4-microsoft-standard-WSL2"));
+        assert!(!is_wsl("6.12.8-arch1-1"));
+        assert!(behind_nat(None, &["203.0.113.9".into()], &own, true).is_none());
     }
 
     #[test]

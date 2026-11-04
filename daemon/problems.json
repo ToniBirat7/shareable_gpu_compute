@@ -51,6 +51,11 @@
     "sentence": "The pool could not open a connection to this machine on port {ports}: a firewall here is closing it. It still takes work, as the end of a link that dials out.",
     "remedy": "{command}"
   },
+  "wsl-nat": {
+    "kind": "one-action",
+    "sentence": "This machine runs Linux inside WSL, whose network Windows keeps behind its own address: other machines cannot reach its ports, and no firewall rule inside Linux opens them. It still takes work, as the end of a link that dials out.",
+    "remedy": "In Windows, set networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, allow TCP 47599 to 47620 with New-NetFirewallHyperVRule, then run wsl --shutdown and start the worker again."
+  },
   "behind-nat": {
     "kind": "one-action",
     "sentence": "The pool sees this machine as {seen}, which is not one of its own addresses: a router in between answers for it, and no firewall rule here can open that. It still takes work, as the end of a link that dials out.",
