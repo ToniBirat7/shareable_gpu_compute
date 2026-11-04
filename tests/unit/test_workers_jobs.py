@@ -344,7 +344,7 @@ def test_a_problem_stands_only_while_it_is_still_the_reason(tmp_path):
     again = JobQueue(WorkerRegistry(), Store(tmp_path / "o.db")).get(job.job_id)
     assert problem_now(again) == problem_now(job)
 
-    job.reason = "anchored on 1 Tier 1 machine(s)"
+    job.reason = "anchored on 1 Tier 1 machine"
     assert problem_now(job) is None
 
 

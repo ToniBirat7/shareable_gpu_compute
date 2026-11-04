@@ -76,6 +76,7 @@ from daemon.scheduler.topology import (
 )
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.plural import counted, listed
 
 if TYPE_CHECKING:  # a store is optional, and importing it here would not be
     from daemon.node.workers import WorkerView
@@ -1103,7 +1104,7 @@ class JobQueue:
                     "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
                 ))
         job.state = JobState.ADMITTED
-        job.reason = f"anchored on {len(anchors)} Tier 1 machine(s)"
+        job.reason = f"anchored on {counted(len(anchors), 'Tier 1 machine')}"
         self._persist(job)
         log.info("job admitted", job_id=job.job_id, anchors=len(anchors))
         return job
@@ -1395,7 +1396,7 @@ class JobQueue:
             f"{free / 1e9:.1f} GB is free. A full-weight run keeps a shard and a "
             f"sync shard per stage, the global weights, the momentum at float32 "
             f"and a resume point - about {2 * plan.num_groups + 4} models at "
-            f"{plan.num_groups} group(s). Free space, or plan fewer groups."
+            f"{counted(plan.num_groups, 'group')}. Free space, or plan fewer groups."
         )
         return short, problems.say(
             "job-no-disk", need=f"{need / 1e9:.1f} GB", free=f"{free / 1e9:.1f} GB",
@@ -3783,7 +3784,7 @@ class JobQueue:
             self.drop_group(job, g)
         job.state = JobState.DONE
         job.reason = "every stage reported done" + (
-            f"; group(s) {', '.join(map(str, gone))} left before the end" if gone else "")
+            f"; {listed('group', gone)} left before the end" if gone else "")
         log.info("job done", job_id=job.job_id, steps=_steps_done(job),
                  restarts=job.restarts, left=gone)
         if job.mode == "pretrain":
@@ -4756,11 +4757,10 @@ class JobQueue:
         """
         if not redundant:
             return ""
-        others = ", ".join(str(g) for g in redundant)
         head = (
             f"ran across {len(redundant) + 1} data-parallel groups; group "
-            f"{chosen} was assembled into the adapter and group(s) {others} "
-            f"were not."
+            f"{chosen} was assembled into the adapter and {listed('group', redundant)} "
+            f"{'was' if len(redundant) == 1 else 'were'} not."
         )
         if job.sync_every > 0:
             # Averaged every `sync_every` steps, so every group holds the same

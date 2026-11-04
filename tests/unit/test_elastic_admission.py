@@ -549,7 +549,7 @@ def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
     q = JobQueue(reg, store)
     job = q.plan(q.submit("lora-job", model(layers=4, layer_gb=1.0)), now=CLOCK)
     assert job.plan.num_groups == 1
-    assert any("limited to 1 group(s)" in warning for warning in job.warnings)
+    assert any("limited to 1 group " in warning for warning in job.warnings)
     assert job.sync_every == DEFAULT_SYNC_EVERY
 
     job.state = JobState.RUNNING
@@ -560,11 +560,11 @@ def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
     ok, why = q.try_admit_group(job, now=CLOCK + 120.0)
     assert ok, f"admission failed: {why}"
     assert len(job.plan.groups) == 2
-    assert not any("limited to 1 group(s)" in warning for warning in job.warnings)
+    assert not any("limited to 1 group " in warning for warning in job.warnings)
 
     restored = JobQueue(reg, store).get(job.job_id)
     assert restored is not None
-    assert not any("limited to 1 group(s)" in warning for warning in restored.warnings)
+    assert not any("limited to 1 group " in warning for warning in restored.warnings)
 
 
 def test_the_dispatcher_takes_back_the_lease_of_a_group_a_new_plan_does_not_have(

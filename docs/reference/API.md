@@ -106,7 +106,7 @@ The pool can change between a dry run and the submission; the submission's answe
     {"job_id": "3f1c9a0b7d2e", "events": [
       {"at": 1793788943.22, "was": "new", "kind": "queued", "by": "operator", "why": ""},
       {"at": 1793788943.23, "was": "queued", "kind": "admitted", "by": "dispatcher",
-       "why": "anchored on 2 Tier 1 machine(s)"},
+       "why": "anchored on 2 Tier 1 machines"},
       {"at": 1793788943.24, "was": "admitted", "kind": "planned", "by": "dispatcher", "why": "..."},
       {"at": 1793789011.80, "was": "planned", "kind": "running", "by": "lab-a", "why": "..."},
       {"at": 1793792400.00, "was": "running", "kind": "cancelled", "by": "operator",

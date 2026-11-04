@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from daemon.utils.plural import counted
+
 
 @dataclass
 class LayerAllocation:
@@ -47,7 +49,7 @@ def allocate_layers(
 
     if cursor < total_layers:
         raise ValueError(
-            f"Insufficient VRAM across {len(nodes)} node(s): "
+            f"Insufficient VRAM across {counted(len(nodes), 'node')}: "
             f"covered {cursor}/{total_layers} layers."
         )
 

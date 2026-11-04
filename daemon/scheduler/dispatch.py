@@ -69,6 +69,7 @@ from daemon.scheduler.jobs import (
 )
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.plural import counted, listed
 
 log = get_logger(__name__)
 
@@ -807,7 +808,7 @@ class Dispatcher:
         )
         why = (
             f"every machine is answering but no stage has reported for "
-            f"{budget:.0f}s; stage(s) {', '.join(quiet) or 'unknown'} "
+            f"{budget:.0f}s; {listed('stage', quiet or ['unknown'])} "
             "stopped reporting"
         )
         # A stall names every stage that has not finished, which on a healthy
@@ -1076,7 +1077,7 @@ class Dispatcher:
         job.handed_out_at = None
         job.last_report_at = None
         job.reason = (
-            f"woke on {len(after)} machine(s) and resumes from step "
+            f"woke on {counted(len(after), 'machine')} and resumes from step "
             f"{job.resume_step}"
         )
         self.queue._persist(job, progress=True)    # noqa: SLF001 - same package
@@ -1209,13 +1210,13 @@ class Dispatcher:
         job.last_report_at = t
         if replaced:
             job.reason = (
-                f"group(s) {', '.join(str(g) for g in hurt)} replaced after {why}; "
-                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+                f"{listed('group', hurt)} replaced after {why}; "
+                f"{listed('group', healthy)} kept training"
             )
         else:
             job.reason = (
-                f"group(s) {', '.join(str(g) for g in excused_groups)} excused after {why}; "
-                f"group(s) {', '.join(str(g) for g in healthy)} kept training"
+                f"{listed('group', excused_groups)} excused after {why}; "
+                f"{listed('group', healthy)} kept training"
             )
         self.queue._persist(job, progress=True)  # noqa: SLF001 - same package
         audit().info(

@@ -1917,7 +1917,7 @@ async def test_an_operator_can_keep_a_public_job_on_the_lab_machines(client):
     body = r.json()
     assert body["dataset_privacy"] == "public" and body["tier1_only"] is True
     assert all(s["node_id"].startswith("lab") for s in body["progress"]["stages"])
-    assert any("contributor(s) excluded" in w for w in body["warnings"]), body["warnings"]
+    assert any("excluded, planned on" in w for w in body["warnings"]), body["warnings"]
 
 
 @pytest.mark.anyio
