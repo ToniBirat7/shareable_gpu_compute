@@ -2973,8 +2973,9 @@ impl Drop for Discard {
 /// weights it was last served go too. Before that they stay: the randomness is
 /// what a resume on this machine restores, and the newest global weights are
 /// what a coordinator that takes over collects (D39). Nothing removed any of
-/// these, and a 1B pre-train's are gigabytes a stage (W15).
-fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
+/// these, and a 1B pre-train's are gigabytes a stage (W15). `over` is either:
+/// delivered, or ended at the orchestrator (cancelled or failed, W15b).
+fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, over: bool) {
     let stem = format!("{job_id}-stage{stage}");
     let mut gone =
         vec![dir.join(format!("{job_id}-resume.safetensors")), dir.join(format!("{job_id}-resume.optim.safetensors"))];
@@ -2985,7 +2986,7 @@ fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
             let stale = rest.starts_with("ckpt-") || rest.starts_with("sync-");
             let finished =
                 ["safetensors", "optim.safetensors", "rng.json"].contains(&rest) || rest.starts_with("global-");
-            if stale || (delivered && finished) {
+            if stale || (over && finished) {
                 gone.push(entry.path());
             }
         }
@@ -3613,7 +3614,9 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
-    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered);
+    // A job the orchestrator ended is as over as one delivered: nothing resumes
+    // a cancelled or failed job, nor collects its global weights (W15b).
+    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered || ended.load(Ordering::Relaxed));
     let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
@@ -5289,7 +5292,7 @@ mod tests {
             v.sort();
             v
         };
-        // A run that stopped short: hibernated, yielded, cancelled.
+        // A run that stopped short: hibernated, yielded, the machine shut down.
         clear_stage_files(&dir, "j", 1, false);
         assert_eq!(
             left(),
@@ -5304,7 +5307,7 @@ mod tests {
                 "k-stage1.ckpt-40.safetensors",
             ]
         );
-        // And one whose finished weights were delivered.
+        // And one whose finished weights were delivered, or that the orchestrator ended.
         clear_stage_files(&dir, "j", 1, true);
         assert_eq!(
             left(),
