@@ -559,20 +559,45 @@ pub(crate) fn hostname() -> String {
     }
 }
 
+/// Where to ask for a code's link, from the address a person typed beside it.
+///
+/// An address with no port is the coordinator's port, a name as much as a
+/// number: "node-c" alone was dialled as `http://node-c`, which is HTTP's port
+/// 80, where no coordinator listens (U40).
+fn claim_base(at: &str) -> String {
+    let port = crate::coordinator::PORT;
+    if at.starts_with("http://") {
+        at.trim_end_matches('/').to_string()
+    } else if at.parse::<IpAddr>().is_ok() {
+        base_of(at, port)
+    } else if let Some(v6) = at.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
+        base_of(v6, port)
+    } else if !at.contains(':') {
+        base_of(at, port)
+    } else {
+        // `host:port`, or a bracketed IPv6 address with a port.
+        format!("http://{at}")
+    }
+}
+
+/// Why a link was not followed, with every address it names and what each
+/// did. The lines printed as they were tried are lost to anything that keeps
+/// only the error, which is all the desktop app shows a person (U40).
+fn unanswered(tried: &[String]) -> String {
+    format!(
+        "none of the link's addresses answered as its pool:\n{}\nIs this machine on the same \
+         network as the coordinator, and is the coordinator running?",
+        tried.join("\n")
+    )
+}
+
 /// Turn a code read off a screen into the link it stands for.
 fn claim(code: &str, at: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     struct Claimed {
         link: String,
     }
-    let base = if at.starts_with("http://") {
-        at.trim_end_matches('/').to_string()
-    } else if at.parse::<IpAddr>().is_ok() {
-        base_of(at, crate::coordinator::PORT)
-    } else {
-        // `host:port`, or a bracketed IPv6 address with a port.
-        format!("http://{at}")
-    };
+    let base = claim_base(at);
     let resp = http()?
         .post(format!("{base}/api/v1/invites/claim"))
         .json(&serde_json::json!({ "code": code }))
@@ -762,15 +787,11 @@ pub fn join(args: &[String]) -> Result<(), String> {
             }
             Err(why) => {
                 println!("  {base}: {why}");
-                tried.push(base);
+                tried.push(format!("  {base}: {why}"));
             }
         }
     }
-    let (base, pool_name) = found.ok_or_else(|| {
-        "none of the link's addresses answered as its pool. Is this machine on the same network \
-         as the coordinator, and is the coordinator running?"
-            .to_string()
-    })?;
+    let (base, pool_name) = found.ok_or_else(|| unanswered(&tried))?;
 
     let me = identity::Identity::load_or_create(&home)?;
     let facts = crate::client::probe_host();
@@ -883,6 +904,29 @@ mod tests {
 
     fn made() -> Made {
         serde_json::from_str(include_str!("../coord.selftest.json")).unwrap()
+    }
+
+    #[test]
+    fn an_address_typed_without_a_port_is_the_coordinators_port() {
+        let port = crate::coordinator::PORT;
+        assert_eq!(claim_base("node-c"), format!("http://node-c:{port}"));
+        assert_eq!(claim_base("node-c.lab.example"), format!("http://node-c.lab.example:{port}"));
+        assert_eq!(claim_base("10.0.0.5"), format!("http://10.0.0.5:{port}"));
+        assert_eq!(claim_base("fd00::5"), format!("http://[fd00::5]:{port}"));
+        assert_eq!(claim_base("[fd00::5]"), format!("http://[fd00::5]:{port}"));
+        assert_eq!(claim_base("node-c:9000"), "http://node-c:9000");
+        assert_eq!(claim_base("[fd00::5]:9000"), "http://[fd00::5]:9000");
+        assert_eq!(claim_base("http://node-c:9000/"), "http://node-c:9000");
+    }
+
+    #[test]
+    fn a_link_nobody_answered_says_every_address_and_why() {
+        let said = unanswered(&[
+            "  http://10.0.0.5:47615: unreachable (Connection refused)".into(),
+            "  http://100.64.0.2:47615: it is another pool".into(),
+        ]);
+        assert!(said.contains("http://10.0.0.5:47615: unreachable (Connection refused)"));
+        assert!(said.contains("http://100.64.0.2:47615: it is another pool"));
     }
 
     #[test]
