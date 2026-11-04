@@ -51,6 +51,11 @@
     "sentence": "The pool could not open a connection to this machine on port {ports}: a firewall here is closing it. It still takes work, as the end of a link that dials out.",
     "remedy": "{command}"
   },
+  "behind-nat": {
+    "kind": "one-action",
+    "sentence": "The pool sees this machine as {seen}, which is not one of its own addresses: a router in between answers for it, and no firewall rule here can open that. It still takes work, as the end of a link that dials out.",
+    "remedy": "Join the pool over Tailscale, or from a network where the pool reaches this machine's own address."
+  },
   "port-closed-on": {
     "kind": "one-action",
     "sentence": "The pool reached this machine at {open} and not at {closed}, on port {ports}: a firewall here is closing that address. Other machines reach it by the first.",

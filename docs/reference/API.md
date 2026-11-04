@@ -269,6 +269,7 @@ The coordinator opens a TCP connection to each (2 s) and says what answered.
 - **A machine with two addresses asks from each**, binding the request to one address at a time, and `"first": false` on all but the first keeps what the round has learned so far; a request without the field starts a round, which is what an older agent sends.
   A port counts as open if any address answered on it, since a peer is handed every address and tries them in turn.
   Closed at one address and open at another is the machine's problem `port-closed-on`, which names both.
+- **Closed everywhere, and dialled at an address that is not the machine's own, is `behind-nat`** (S19): the answer's `address` is where the coordinator dialled, which behind a NAT is the router, and no firewall command on the machine can help.
   Only addresses with a route to the coordinator can be asked from: a cable the coordinator is not on is measured by the two machines on it.
 - **An older coordinator answers 404** and the agent learns nothing and says nothing.
 

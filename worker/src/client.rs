@@ -1130,6 +1130,10 @@ fn pool_http() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
+/// What a dial-back answered: each port and whether it opened, and the
+/// address the pool dialled, which an older pool does not say.
+pub type DialedBack = (Vec<(u16, bool)>, Option<String>);
+
 pub struct Client {
     conn: std::sync::Mutex<Conn>,
     node_id: String,
@@ -1580,12 +1584,7 @@ impl Client {
     /// The orchestrator dials where the request came from and nowhere else,
     /// so a machine with two addresses asks once from each (`from`), and
     /// `first` marks the one that starts a round.
-    pub fn reachable(
-        &self,
-        ports: &[u16],
-        from: Option<IpAddr>,
-        first: bool,
-    ) -> Result<Option<Vec<(u16, bool)>>, String> {
+    pub fn reachable(&self, ports: &[u16], from: Option<IpAddr>, first: bool) -> Result<Option<DialedBack>, String> {
         let bound;
         let http = match from {
             Some(ip) => {
@@ -1610,7 +1609,10 @@ impl Client {
             return Err(format!("dial-back rejected with {}", resp.status()));
         }
         let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
-        Ok(Some(ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect()))
+        let ports = ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect();
+        // Where the pool dialled: the request's source, which behind a NAT is
+        // the router and not this machine (S19).
+        Ok(Some((ports, v["address"].as_str().map(str::to_string))))
     }
 
     /// Report one measured link, and which of the peer's addresses carried it.

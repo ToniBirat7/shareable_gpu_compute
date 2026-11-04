@@ -370,7 +370,7 @@ fn peer_reached_port() -> Option<bool> {
 fn peer_reached_port_in(home: &Path) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(status::file(home)).ok()?).ok()?;
     let problems = value["problems"].as_array()?;
-    if problems.iter().any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on"))) {
+    if problems.iter().any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on" | "behind-nat"))) {
         return Some(false);
     }
     value["reach_checked"].as_bool().filter(|checked| *checked)
@@ -1016,6 +1016,21 @@ fn reach_round(seen: &[(String, Vec<(u16, bool)>)], command: &str) -> Option<pro
     ))
 }
 
+/// What a closed round means when the pool dialled an address that is not
+/// this machine's (S19): behind a NAT, the request's source is the router,
+/// and a firewall command here cannot help. `said` is `reach_round`'s answer.
+fn behind_nat(said: Option<problems::Problem>, saw: &[String], own: &[IpAddr]) -> Option<problems::Problem> {
+    let p = said?;
+    if p.code != "port-closed" {
+        return Some(p);
+    }
+    let foreign = saw.iter().find(|a| a.parse::<IpAddr>().is_ok_and(|ip| !own.contains(&ip.to_canonical())));
+    match foreign {
+        Some(seen) => Some(problems::say("behind-nat", &[("seen", seen)])),
+        None => Some(p),
+    }
+}
+
 /// The addresses to ask from: each one this machine advertises that could
 /// carry a request to the pool. None of them is one unbound request.
 fn reach_from(base: &str) -> Vec<(Option<IpAddr>, String)> {
@@ -1057,6 +1072,7 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
             ports.push(data_port());
         }
         let mut seen = Vec::new();
+        let mut saw: Vec<String> = Vec::new();
         let mut failed = None;
         if !ports.is_empty() {
             if let Ok(c) = client::Client::new(&base, &node_id, tier, data_port()) {
@@ -1069,7 +1085,10 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
                         break;
                     }
                     match c.reachable(&ports, ip, seen.is_empty()) {
-                        Ok(Some(answer)) => seen.push((at, answer)),
+                        Ok(Some((answer, address))) => {
+                            saw.extend(address);
+                            seen.push((at, answer));
+                        }
                         // An older pool: nothing learned from any address.
                         Ok(None) => break,
                         Err(e) => failed = Some(e),
@@ -1084,11 +1103,13 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
             (true, Some(e)) => warn!("  dialled back      : not tested ({e})"),
             (true, None) => {}
             (false, _) => {
-                let said = reach_round(&seen, &firewall_command());
+                let own: Vec<IpAddr> =
+                    netif::locals().iter().flat_map(|l| l.addrs.iter().map(|a| a.to_canonical())).collect();
+                let said = behind_nat(reach_round(&seen, &firewall_command()), &saw, &own);
                 // What `doctor` reads: a round came back, so no closed port
                 // below means the pool reached every port at every address.
                 status::update(|s| s.reach_checked = true);
-                for code in ["port-closed", "port-closed-on"] {
+                for code in ["port-closed", "port-closed-on", "behind-nat"] {
                     if said.as_ref().map(|p| p.code.as_str()) != Some(code) {
                         status::clear(code);
                     }
@@ -5350,7 +5371,7 @@ mod tests {
 
     #[test]
     fn doctor_says_no_for_either_closed_port_problem() {
-        for code in ["port-closed", "port-closed-on"] {
+        for code in ["port-closed", "port-closed-on", "behind-nat"] {
             let body = format!(r#"{{"reach_checked": false, "problems": [{{"code": "{code}"}}]}}"#);
             assert_eq!(doctor_reach_record(code, Some(&body)), Some(false), "{code}");
         }
@@ -5404,6 +5425,21 @@ mod tests {
         assert!(p.sentence.contains("port 47600:"), "{}", p.sentence);
         // And whatever firewall this machine has, the remedy names the range.
         assert!(firewall_command().contains("47599") && firewall_command().contains("47620"));
+    }
+
+    #[test]
+    fn a_machine_behind_a_router_is_not_told_to_open_its_firewall() {
+        let own: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "100.64.0.7".parse().unwrap()];
+        let shut = || reach_verdict(&[(47599, false), (47600, false)], "sudo ufw allow 47599:47620/tcp");
+        // The pool dialled the router, which answers for this machine.
+        let p = behind_nat(shut(), &["203.0.113.9".into()], &own).unwrap();
+        assert_eq!(p.code, "behind-nat");
+        assert!(p.sentence.contains("203.0.113.9") && !p.remedy.contains("ufw"), "{}", p.lines());
+        // Its own address, as uvicorn writes an IPv4 one on a dual-stack socket.
+        assert_eq!(behind_nat(shut(), &["::ffff:192.168.1.20".into()], &own).unwrap().code, "port-closed");
+        // An older pool that says nothing of where it dialled.
+        assert_eq!(behind_nat(shut(), &[], &own).unwrap().code, "port-closed");
+        assert!(behind_nat(None, &["203.0.113.9".into()], &own).is_none());
     }
 
     #[test]
