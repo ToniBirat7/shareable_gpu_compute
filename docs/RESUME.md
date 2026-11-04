@@ -127,6 +127,11 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   U43: `/sessions` divided attended time by the whole week whatever the pool's age, so a new pool forecast "188.4 days at 0.0 h/day measured"; now a share of the time watched, with `observed_h`, and the pages call it measured only after a day.
   U39: the artefact is saved through a link the browser streams (`POST /tickets`: one path, five minutes, GET only, the two artefact routes alone) instead of read whole into the tab.
   More daemon changes for tonight's validation: `revivable` on the job JSON, `observed_h` on `/sessions`, `POST /tickets`.
+  Later the same day (head `68c0301`, 49 ahead of master, no GPU): U40 (a failed join names every address it tried and why), F23 (one vocabulary for the web and the desktop, `dashboard/lib/words.ts`), U25, F24 (each page opens on the pool, its reasoning behind How this works), F10 (a job has an address, `?job=`), F11 (a served model and an adapter say how to ask for them), F26 and part of F28.
+  Accessibility: an axe-core audit (WCAG 2.2 A and AA) and a keyboard walk found unlabelled fields, a scroll box out of a keyboard's reach, 3.97:1 button text, targets under 24 px and a 320 px reflow; all fixed, and the page tests now run axe on every page at both widths.
+  Then the installed design skills, applied: labels at 11 px at least, live regions, Enter that does not send while an input method composes, 44 px targets on touch screens only, form answers under their fields, the loss plot loaded after the page (the Desk 302 to 205 kB gzipped).
+  The full suite's hang was a test whose client hung up at a fixed time and raced the line under load (`d015d9f`); pytest 2310, page tests 45.
+  U44 (the eight machine colours fail colour-blind separation, and five are status colours) is measured and waits for the owner's choice of three options.
 
 ### Phase 2: after the verdict
 
