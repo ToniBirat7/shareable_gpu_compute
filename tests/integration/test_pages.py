@@ -202,6 +202,19 @@ def test_the_desk_opens_on_the_job_that_is_training(pool: DemoPool) -> None:
     assert "Nothing training right now" not in dom
 
 
+def test_a_served_model_is_drawn_as_one_and_not_as_a_run(pool: DemoPool) -> None:
+    """A served model was a run of "0 / 24 steps" on the board, with a step
+    rule, a finish time and a loss curve on its own page, and "No answers yet"
+    on the Jobs page for as long as it served (U38)."""
+    said = "2 conversations at once, each up to 1,024 tokens"
+    board = pool.dom("/runs/", said)
+    assert said in board
+    assert "0 / 24 steps" not in board
+    page = pool.dom(f"/runs/view/?job={pool.jobs['served']['job_id']}", "Conversations at once")
+    assert "Conversations at once" in page
+    assert "Steps done" not in page and "No curve yet" not in page
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work, DemoPool(Path(work)) as demo:
         print(f"the demo pool is at {demo.url}/ ; Ctrl-C ends it")

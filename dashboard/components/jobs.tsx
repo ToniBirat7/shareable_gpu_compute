@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
+import { served } from "@/components/runs";
 import {
   OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, isGone, jobTone, stepsDone,
   type Job, type PlanStage,
@@ -528,6 +530,24 @@ export function StageTable({ job }: { job: Job }) {
   );
 }
 
+/** A served model: what it holds and where to ask it. It keeps no answers, so
+ *  the batch job's "No answers yet" stood here for as long as it served (U38). */
+function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> }) {
+  return (
+    <Card title="Serving" note="kept loaded to answer requests">
+      <p className="text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+        {served(serve)}. Answers go to whoever asked, through Chat or{" "}
+        <span className="num">/v1/chat/completions</span>, and none are kept on the job.
+      </p>
+      {job.state === "running" ? (
+        <Link href="/chat" className="btn mt-3">Open Chat</Link>
+      ) : (
+        <p className="mt-3 text-[12px] text-[var(--ink-muted)]">It answers once every stage has loaded.</p>
+      )}
+    </Card>
+  );
+}
+
 /** What an inference job produced: its answers, with how fast each came. */
 function Answers({ job }: { job: Job }) {
   const outputs = job.progress.outputs ?? [];
@@ -866,7 +886,9 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         )}
       </Card>
 
-      {job.mode === "generate" ? (
+      {job.serve ? (
+        <Serving job={job} serve={job.serve} />
+      ) : job.mode === "generate" ? (
         <Answers job={job} />
       ) : (
         <>

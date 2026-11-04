@@ -1314,6 +1314,14 @@ def _listed_json_locked(job: Job) -> dict[str, Any]:
     return out
 
 
+def _served_shape(job: Job) -> dict[str, int] | None:
+    """`{slots, context}` for a served model, None for any other job."""
+    if not job.serves or job.generate is None:
+        return None
+    blob = json.loads(job.generate)
+    return {"slots": int(blob["slots"]), "context": int(blob["context"])}
+
+
 def _job_json_locked(job: Job) -> dict[str, Any]:
     out: dict[str, Any] = {
         "job_id": job.job_id,
@@ -1372,6 +1380,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # not it has begun averaging. O1 varies exactly this and holds the rest,
         # and answering "which momentum is this run at" meant opening sqlite.
         "outer_momentum": job.outer_momentum,
+        # A served model, and how many conversations of what length it holds.
+        # Only the assignment carried it, so the page could not tell a served
+        # model from a batch of prompts with no answers yet (U38).
+        "serve": _served_shape(job),
         "progress": job.progress.as_json(job.seq_len),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.

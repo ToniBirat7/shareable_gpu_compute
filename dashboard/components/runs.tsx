@@ -27,6 +27,17 @@ type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
  *  point: nineteen hours out of twenty-four the pool is empty, and a surface
  *  that renders that as a failure teaches everyone the wrong thing about it. */
 export function runState(job: Job): { tone: Tone; label: string; says: string } {
+  // A served model takes no steps: read as a run it was "stepping" at "0 / 24
+  // steps" for as long as it answered (U38).
+  if (job.serve && job.state === "running") {
+    return { tone: "signal", label: "Serving", says: `Loaded and answering requests: ${served(job.serve)}.` };
+  }
+  if (job.serve && job.state === "planned") {
+    return {
+      tone: "neutral", label: "Loading",
+      says: "Placed on machines that are loading it; it answers once every stage has.",
+    };
+  }
   switch (job.state) {
     case "running":
       return { tone: "signal", label: "Training", says: "Machines are attached and stepping." };
@@ -50,6 +61,12 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
     default:
       return { tone: "neutral", label: "Queued", says: "Waiting to be placed." };
   }
+}
+
+/** A served model's size, said: "4 conversations at once, each up to 1,024 tokens". */
+export function served(serve: { slots: number; context: number }): string {
+  const n = serve.slots;
+  return `${n} conversation${n === 1 ? "" : "s"} at once, each up to ${serve.context.toLocaleString("en")} tokens`;
 }
 
 /** A resting run, said as the facts the coordinator holds (4.8): since when,
@@ -349,12 +366,18 @@ export function RunCard({
       <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
 
       <div className="mt-4">
-        <RunRule job={job} m={m} />
+        {!job.serve && <RunRule job={job} m={m} />}
         <div className="num mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-[11px] text-[var(--ink-3)]">
-          <span>
-            {m.target > 0 ? `${m.done} / ${m.target} steps` : "not started"}
-            {m.syncEvery ? ` · sync every ${m.syncEvery}` : ""}
-          </span>
+          {job.serve ? (
+            job.state === "running"
+              ? <Link href="/chat" className="focusable hover:text-[var(--signal)]">ask it in Chat</Link>
+              : <span>{served(job.serve)}</span>
+          ) : (
+            <span>
+              {m.target > 0 ? `${m.done} / ${m.target} steps` : "not started"}
+              {m.syncEvery ? ` · sync every ${m.syncEvery}` : ""}
+            </span>
+          )}
           <span>
             {here > 0
               ? `${here} machine${here === 1 ? "" : "s"} here now`

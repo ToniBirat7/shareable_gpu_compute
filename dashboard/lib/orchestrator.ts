@@ -270,6 +270,10 @@ export interface Job {
   // stage's own blocks, and `init: random` is what makes it from scratch.
   // Absent on a job planned before these existed, which is `lora`/`pretrained`.
   mode?: "lora" | "pretrain" | "generate";
+  /** A served model (`mode: generate`, kept loaded to answer requests): how
+   *  many conversations it holds at once, each up to `context` tokens. Null
+   *  for every other job; absent from a coordinator older than U38. */
+  serve?: { slots: number; context: number } | null;
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   // D32. What a training boundary sends; absent on a job planned before it.

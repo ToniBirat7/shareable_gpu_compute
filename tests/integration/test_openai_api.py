@@ -96,6 +96,23 @@ async def test_a_serving_job_needs_no_prompts_and_takes_none():
         assert r.status_code == 422
 
 
+async def test_a_served_model_says_so_on_its_job():
+    """`serve` lived only inside the assignment's generate blob, so the job
+    page could not tell a served model from a batch of prompts and said "No
+    answers yet" for as long as it served (U38)."""
+    async with _app() as c:
+        job_id, _ = await _serve(c, batch=4)
+        job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
+        assert job["serve"] == {"slots": 4, "context": 256}
+        listed = (await c.get("/api/v1/jobs")).json()["jobs"]
+        assert [j["serve"] for j in listed if j["job_id"] == job_id] == [job["serve"]]
+        r = await c.post("/api/v1/jobs", json={
+            "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
+            "seq_len": 256, "dtype": "bfloat16", "mode": "generate", "prompts": ["x"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["serve"] is None
+
+
 async def test_models_lists_what_is_served_and_stops_when_it_is_cancelled():
     async with _app() as c:
         assert (await c.get("/v1/models")).json() == {"object": "list", "data": []}
