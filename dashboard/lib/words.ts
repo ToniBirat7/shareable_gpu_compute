@@ -7,6 +7,7 @@
  *  dashboard, never copies it), so the words cannot drift apart again.
  */
 import type { Job } from "@/lib/orchestrator";
+import aside from "./aside.json";
 
 // ───────────────────────── what kind of machine ─────────────────────────
 
@@ -31,13 +32,9 @@ export function tierCount(anchors: number, contributors: number): string {
 // ───────────────────────── a machine that is not working ─────────────────────────
 
 /** The guard's codes (`worker/src/guard.rs`), said. Short, for a chip. */
-const ASIDE: Record<string, string> = {
-  paused: "paused by its owner",
-  battery: "on battery",
-  thermal: "running hot",
-  fullscreen: "something is full screen",
-  "gpu-busy": "another program is using the GPU",
-};
+// One file, because the desktop's tray says the same words and, being Rust,
+// cannot import this one: it compiles `aside.json` in (F18).
+const ASIDE: Record<string, string> = aside;
 
 /** The same codes as a sentence to the machine's own person. */
 export const ASIDE_SAYS: Record<string, string> = {

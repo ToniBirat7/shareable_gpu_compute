@@ -197,6 +197,13 @@ fn states() -> &'static Value {
     TABLE.get_or_init(|| serde_json::from_str(include_str!("../../src/states.json")).unwrap_or(Value::Null))
 }
 
+/// A guard's reasons in words, the file the web and the window say them from
+/// (`dashboard/lib/aside.json`).
+fn reasons() -> &'static Value {
+    static WORDS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| serde_json::from_str(include_str!("../../../dashboard/lib/aside.json")).unwrap_or(Value::Null))
+}
+
 /// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
 fn state_key(v: Option<&Value>) -> &'static str {
     let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else { return "not-running" };
@@ -226,7 +233,7 @@ fn tray_line(v: Option<&Value>) -> String {
         .unwrap_or("")
         .split(',')
         .filter(|r| !r.is_empty() && *r != "paused")
-        .map(|r| states()["reasons"][r].as_str().unwrap_or(r))
+        .map(|r| reasons()[r].as_str().unwrap_or(r))
         .collect::<Vec<_>>()
         .join(", ");
     let until = v["paused_until"]
@@ -508,17 +515,6 @@ mod tests {
         for (key, s) in states()["states"].as_object().unwrap() {
             let word = s["word"].as_str().unwrap();
             assert!(s["tray"].as_str().unwrap().starts_with(word), "{key}");
-        }
-    }
-
-    #[test]
-    fn the_trays_words_for_a_guard_are_the_web_and_the_windows() {
-        // Said in `dashboard/lib/words.ts` for the web and the window, which
-        // the tray, being Rust, cannot import; the same words, or this fails.
-        let words = include_str!("../../../dashboard/lib/words.ts");
-        for (code, word) in states()["reasons"].as_object().unwrap() {
-            let key = if code.contains('-') { format!("\"{code}\"") } else { code.clone() };
-            assert!(words.contains(&format!("{key}: {word}")), "{code} is not {word} on the web");
         }
     }
 
