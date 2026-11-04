@@ -36,6 +36,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `status.json` | agent | app, `dscp-worker status` | what the agent is doing; schema below |
 | `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
 | `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
+| `clear.request` | app ("Free N GB") | agent (between jobs) | empty the downloads (`storage::downloads`: models, datasets, hf-cache, pip-cache) as `dscp storage clear` does, refused while a job runs; the agent deletes it either way and answers in `cleared` |
 | `agent-stop-<pid>` | app, on Windows | the agent with that pid (every 1 s) | exists = stop, as SIGTERM asks where there is one; the agent deletes it, stops its trainer and detaches. By pid, so a service's agent in the same home is never asked |
 | `desktop.json` | app | app | the app's settings: coordinator, web URL, name, memory limit, whether it runs the agent |
 | `pool.json` | `dscp-worker join`, which the app runs | agent, app | the pool this machine joined: its id, name and addresses, this machine's name and tier; nothing secret (D36) |
@@ -52,6 +53,9 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `connected`, `last_contact` | the last heartbeat's outcome and when one last succeeded |
 | `yielded`, `yield_reason` | the guard's verdict; `paused` is the owner's |
 | `job` | model, mode, group, stage of total, layers, start time; null when idle |
+| `last_job` | the job before, once one has ended: id, model, mode, the `steps` this machine ran of it, how its part `ended` (`finished`, `cancelled`, `failed`, `stepped-aside`, `stopped`), start and end; carried across a restart of the agent (F19) |
+| `fetching` | `{kind, model, bytes, total}` while the job in hand waits on a download: `model` measured from its folder every 2 s, with `total` null (the fetcher says no size until it is done), or `dataset` from the transfer every second, with the pool's size; null otherwise (F22) |
+| `cleared` | `{bytes, error, at}`, the answer to the last `clear.request` (F22) |
 | `gpu_name`, `vram_total_gb`, `vram_free_gb` | the card, as the agent measured it at start (with `DSCP_VRAM_LIMIT_GB` applied) |
 | `interfaces` | what the agent advertises (D28) |
 | `pairing` | `{code, expires_at}` after a `pair.request` |
