@@ -274,3 +274,33 @@ def test_a_step_reads_its_positions_back_from_the_card_once_at_most(monkeypatch)
         found = slots_forward(model, layers, 0, len(layers), step, cache, at=at)
         assert len(reads) == 1
         assert torch.equal(told, found)
+
+
+@pytest.mark.parametrize("chunks", [[3, 3, 1], [1, 1, 1, 1, 1, 1, 1], [5, 2]])
+def test_a_prompt_prefilled_in_chunks_decodes_what_the_whole_model_does(chunks):
+    """I8b. A prefill was one frame, so a served prompt was capped by what one
+    frame can carry (16,384 tokens at hidden 8192). In chunks, each continuing
+    its row where the last left off, the answer is the same."""
+    model = _model()
+    _, layers = find_decoder_layers(model)
+    prompt = PROMPTS[2]
+    assert sum(chunks) == len(prompt)
+    stages = [(0, 2, SlotCache(2, 64)), (2, len(layers), SlotCache(2, 64))]
+    out = list(prompt)
+    with torch.no_grad():
+        done = 0
+        for size in chunks:
+            hidden = embed(model, torch.tensor([prompt[done:done + size]]))
+            for start, end, cache in stages:
+                hidden = slots_forward(model, layers, start, end, hidden, cache, slot=1, offset=done)
+            done += size
+        feed = sample(run_epilogue(model, hidden[:, -1:]), 0.0)
+        out.append(feed)
+        for at in range(len(prompt), len(prompt) + 7):
+            hidden = embed(model, torch.tensor([[0], [feed]]))
+            where = torch.tensor([0, at])
+            for start, end, cache in stages:
+                hidden = slots_forward(model, layers, start, end, hidden, cache, at=where)
+            feed = sample(run_epilogue(model, hidden[1:2, -1:]), 0.0)
+            out.append(feed)
+    assert out == _whole_greedy(model, prompt, 8)

@@ -3312,6 +3312,10 @@ def train(args, device: torch.device) -> int:
 GENERATE_REPORT_EVERY = 16
 # How often an idle served stage looks for the request its supervisor fetched.
 SERVE_POLL_S = 0.01
+# Tokens of a prompt sent down the pipe in one pass. A whole prompt in one frame
+# capped the context at what a frame holds (16,384 tokens at hidden 8192), so a
+# long one goes in chunks (I8b); 2,048 at hidden 8192 is a 32 MB frame.
+PREFILL_CHUNK = 2048
 # How long a stage waits for an adapter a request named. A whole adapter is
 # megabytes; past this the link or the coordinator is the problem.
 ADAPTER_WAIT_S = 120.0
@@ -3462,11 +3466,16 @@ def serve(
             "gen": torch.Generator().manual_seed(int(op.get("seed", SEED))),
         }
 
-    def run(h: Any, slot: int | None = None, at: Any = None) -> list[int]:
+    def run(
+        h: Any, slot: int | None = None, at: Any = None, offset: int = 0, partial: bool = False,
+    ) -> list[int]:
         """One pass through this stage and the rest of the pipe: a token per row.
 
         `at` stays on the host: it is a handful of integers that this reads,
-        sends on, and only then gives the card a copy of.
+        sends on, and only then gives the card a copy of. A prefill chunk
+        writes its row from `offset`; one that is not the prompt's last
+        (`partial`) draws nothing, so a seeded answer draws what it would
+        have from the whole prompt.
         """
         if slot is not None and slot in refused:
             # Not computed and not sent on: the row was never opened here, and
@@ -3480,13 +3489,17 @@ def serve(
             h = slots_forward(
                 model, layers, args.layer_start, args.layer_end, h, cache,
                 slot=slot, at=None if pos is None else pos.to(device),
-                top=None if pos is None else int(pos.max()))
+                top=None if pos is None else int(pos.max()), offset=offset)
         report()
         if not last:
             assert down is not None
             where = {"slot": torch.tensor([slot])} if slot is not None else {"at": at}
+            if offset or partial:
+                where["from"] = torch.tensor([offset, int(partial)])
             timed_send(acct, down, {"h": h, **where})
             return [int(t) for t in timed_take(acct, down, "tok")["tok"]]
+        if partial:
+            return [0]
         with acct.spend("compute", settle=True):
             # The head over the last position only: the rest of a prompt's
             # logits are a vocabulary row per token that nobody reads.
@@ -3524,7 +3537,9 @@ def serve(
                 h = value["h"].to(device)
                 slot = int(value["slot"][0]) if "slot" in value else None
                 at = value["at"].cpu() if "at" in value else None
-            timed_send(acct, up, {"tok": torch.tensor(run(h, slot, at))})
+                offset, partial = (int(v) for v in value["from"]) if "from" in value else (0, 0)
+            timed_send(acct, up, {"tok": torch.tensor(
+                run(h, slot, at, offset=offset, partial=bool(partial)))})
 
     waiting = inbox / "next.json"
     talks: dict[int, Talk] = {}
@@ -3626,9 +3641,13 @@ def serve(
             limit=min(int(req.get("max_tokens", 512)), context - asked), asked=asked,
             gone=inbox / f"{rid}.drop", started=time.perf_counter(), spent=acct.snapshot(),
         )
-        with acct.spend("compute"):
-            x = embed(model, ids)
-        took(b, run(x, slot=b)[0])
+        for lo in range(0, asked, PREFILL_CHUNK):
+            hi = min(lo + PREFILL_CHUNK, asked)
+            with acct.spend("compute"):
+                x = embed(model, ids[:, lo:hi])
+            token = run(x, slot=b, offset=lo, partial=hi < asked)[0]
+            if token < 0 or hi == asked:
+                return took(b, token)
 
     # Requests whose adapter is still being fetched, each with a row promised
     # to it. Held here rather than waited for inside `admit`, which stopped
