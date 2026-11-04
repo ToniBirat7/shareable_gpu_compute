@@ -561,6 +561,8 @@ export function JobRow({
   return (
     <button
       onClick={onSelect}
+      // The one the panel beside it shows, said as well as outlined (U21).
+      aria-current={selected ? "true" : undefined}
       className={`focusable w-full rounded-[5px] border p-2.5 text-left transition-colors ${
         selected
           ? "border-[var(--signal)] bg-[var(--surface-2)]"

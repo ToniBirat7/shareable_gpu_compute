@@ -23,16 +23,23 @@ function TipBox({ children }: { children: ReactNode }) {
 }
 
 export default function LossPlot({
-  data, groups, evals, height,
+  data, groups, evals, height, names,
 }: {
   data: Record<string, number>[];
   groups: string[];
   evals: string[];
   height: number | "100%";
+  /** Each line's name, by its data key. */
+  names: Record<string, string>;
 }) {
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <LineChart data={data} margin={{ top: 8, right: 10, bottom: 0, left: -14 }}>
+      {/* The arrow keys move the tooltip along the steps: the hover had no
+          keyboard way to it (U21). */}
+      <LineChart
+        data={data} margin={{ top: 8, right: 10, bottom: 0, left: -14 }} accessibilityLayer
+        title="Loss by step"
+      >
         <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="2 3" />
         {/* A long run has far more steps than the axis has room for labels. */}
         <XAxis
@@ -49,6 +56,7 @@ export default function LossPlot({
                 {payload.map((p) => (
                   <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[12px]">
                     <span className="h-2 w-2 rounded-[2px]" style={{ background: p.color }} />
+                    <span className="text-[var(--ink-3)]">{p.name}</span>
                     <span className="num text-[var(--ink)]">{Number(p.value).toFixed(6)}</span>
                   </div>
                 ))}
@@ -58,7 +66,7 @@ export default function LossPlot({
         />
         {groups.map((g, i) => (
           <Line
-            key={g} type="monotone" dataKey={`g${g}`}
+            key={g} type="monotone" dataKey={`g${g}`} name={names[`g${g}`]}
             stroke={CAT[i % CAT.length]} strokeWidth={1.6} dot={false}
             isAnimationActive={false} connectNulls
           />
@@ -68,7 +76,7 @@ export default function LossPlot({
           // a solid line between them would suggest a resolution they do not
           // have.
           <Line
-            key={`e${g}`} type="monotone" dataKey={`e${g}`}
+            key={`e${g}`} type="monotone" dataKey={`e${g}`} name={names[`e${g}`]}
             stroke={CAT[(groups.length + i) % CAT.length]} strokeWidth={1.6}
             strokeDasharray="4 3" dot={{ r: 2 }}
             isAnimationActive={false} connectNulls

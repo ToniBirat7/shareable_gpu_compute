@@ -103,6 +103,7 @@ export function Rail() {
             <Link
               key={href}
               href={href}
+              aria-current={active ? "page" : undefined}
               className={`focusable relative flex items-center gap-2.5 rounded-[4px] px-2.5 py-2 transition-colors ${
                 active
                   ? "bg-[var(--surface-3)] text-[var(--ink)]"

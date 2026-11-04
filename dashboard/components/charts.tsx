@@ -72,24 +72,36 @@ export function LossChart({
   const data = Object.values(rows).sort((a, b) => a.step - b.step);
   const stride = losses[groups[0]].stride;
 
+  // One name per line, for the legend, the tooltip and the words below: the
+  // tooltip told its lines apart by colour alone (U21).
+  const series = [
+    ...groups.map((g, i) => ({
+      key: `g${g}`, label: groups.length > 1 ? `group ${g} train` : "train",
+      color: CAT[i % CAT.length], points: losses[g].points,
+    })),
+    ...evals.map((g, i) => ({
+      key: `e${g}`, label: evals.length > 1 ? `group ${g} held out` : "held out",
+      color: CAT[(groups.length + i) % CAT.length], points: evalLosses![g].points,
+    })),
+  ];
+  // The curve in words, for whoever cannot see it (U21).
+  const said = series
+    .filter((s) => s.points.length > 0)
+    .map(({ label, points }) => {
+      const [a, b] = [points[0], points[points.length - 1]];
+      return `${label} ${a.loss.toFixed(3)} at step ${a.step}, ${b.loss.toFixed(3)} at step ${b.step}`;
+    })
+    .join("; ");
+
   return (
     <div className={fill ? "flex flex-1 flex-col" : undefined}>
-      {(groups.length > 1 || evals.length > 0) && (
-        <Legend
-          items={[
-            ...groups.map((g, i) => ({
-              label: groups.length > 1 ? `group ${g} train` : "train",
-              color: CAT[i % CAT.length],
-            })),
-            ...evals.map((g, i) => ({
-              label: evals.length > 1 ? `group ${g} held out` : "held out",
-              color: CAT[(groups.length + i) % CAT.length],
-            })),
-          ]}
-        />
-      )}
+      {(groups.length > 1 || evals.length > 0) && <Legend items={series} />}
+      <p className="sr-only">Loss by step: {said}.</p>
       <div className={fill ? "flex-1" : undefined} style={fill ? { minHeight: height } : { height }}>
-        <LossPlot data={data} groups={groups} evals={evals} height={fill ? "100%" : height} />
+        <LossPlot
+          data={data} groups={groups} evals={evals} height={fill ? "100%" : height}
+          names={Object.fromEntries(series.map((s) => [s.key, s.label]))}
+        />
       </div>
       {stride > 1 && (
         // Said out loud rather than hidden. The curve is the whole run at

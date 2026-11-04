@@ -390,6 +390,34 @@ def test_a_machine_page_is_never_blank(pool: DemoPool) -> None:
     assert "Fetching your machine." in httpx.get(f"{pool.url}/me/").text
 
 
+def test_the_loss_curve_and_what_is_current_are_said_not_only_shown(pool: DemoPool) -> None:
+    """The loss chart had no words and no way in by keyboard, its tooltip
+    told its lines apart by colour alone, and neither the rail nor the job
+    list said which entry was the current one (U21)."""
+    curve, focused, tip, words = pool.measure("/", (
+        "(async () => {"
+        " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+        " let svg;"
+        " for (let i = 0; i < 200 && !(svg = document.querySelector('svg.recharts-surface')); i++) await sleep(50);"
+        " svg.focus();"
+        " svg.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));"
+        " await sleep(300);"
+        " const tip = document.querySelector('.recharts-tooltip-wrapper')?.innerText ?? '';"
+        " const words = [...document.querySelectorAll('.sr-only')].map((e) => e.textContent)"
+        ".find((t) => t.startsWith('Loss by step:')) ?? '';"
+        " return [svg.querySelector('title')?.textContent, document.activeElement === svg, tip, words];"
+        "})()"), f"{TRAINING} loss", width=1280)
+    assert curve == "Loss by step" and focused
+    assert "group 0 train" in tip and "group 1 train" in tip
+    assert re.fullmatch(r"Loss by step: group 0 train [\d.]+ at step \d+, [\d.]+ at step \d+; group 1 .*\.", words)
+    train = pool.jobs["train"]["job_id"]
+    dom = pool.dom(f"/jobs/?job={train}", f">{TRAINING}</h2>")
+    assert re.search(r'<a[^>]*aria-current="page"[^>]*href="/jobs/?"', dom) or re.search(
+        r'<a[^>]*href="/jobs/?"[^>]*aria-current="page"', dom)
+    row = re.search(r'<button[^>]*aria-current="true"[^>]*>(.*?)</button>', dom, re.S)
+    assert row is not None and train in row.group(1)
+
+
 def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
     """A stage whose recomputed step did not match was paid nothing, and the
     page drew its `rejected` entry as an ordinary green 0, under a footer saying
