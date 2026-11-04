@@ -2251,7 +2251,7 @@ fn align_to(base: &str, version: &str) -> String {
         return format!("aligned to the pool's release once already and still not {version}");
     }
     println!("  the pool runs {version}; aligning this machine to it");
-    let exe = match release::align(base) {
+    let exe = match release::align(base, version) {
         Ok(exe) => exe,
         Err(e) => return format!("could not align to {version}: {e}"),
     };

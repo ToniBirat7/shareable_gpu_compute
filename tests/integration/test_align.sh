@@ -6,10 +6,12 @@
 #   ./tests/integration/test_align.sh
 #
 # The debug build plays both versions: the coordinator is told the pool runs
-# 9.9.9 and holds a signed "release" that is the same build with a marker
-# appended, so whether the binary was replaced is a question with an answer.
-# That build, started, is still not 9.9.9, which is the case the agent must
-# not loop on. Then `dscp coordinator` itself serves the release it is.
+# 9.9.9 and holds a signed "release" that says it is 9.9.9 and runs the build
+# for everything else, with a marker in it, so whether the binary was replaced
+# is a question with an answer. Started, it is still not 9.9.9, which is the
+# case the agent must not loop on. The build itself under the same label is an
+# older release passed off as the pool's, which is refused (S23). Then
+# `dscp coordinator` itself serves the release it is.
 #
 # Needs the release signing key: without it nothing here can be signed, and
 # the test says so and skips.
@@ -66,8 +68,13 @@ stop() {
 
 # ── the pool's release, held by its coordinator ──────────────────────────────
 mkdir -p "$WORK/mirror" "$WORK/orch"
-cp "$BIN" "$WORK/mirror/$ASSET"
-printf '\n# the pool release marker\n' >> "$WORK/mirror/$ASSET"
+cat > "$WORK/mirror/$ASSET" <<WRAP
+#!/bin/sh
+# the pool release marker
+[ "\$1" = version ] && { echo "dscp-worker 9.9.9"; exit 0; }
+exec "$BIN" "\$@"
+WRAP
+chmod +x "$WORK/mirror/$ASSET"
 ( cd "$WORK/mirror" && sha256sum "$ASSET" > SHA256SUMS )
 sign "$KEY" "$WORK/mirror"
 
@@ -131,6 +138,23 @@ if cmp -s "$WORK/home/release/SHA256SUMS" "$WORK/mirror/SHA256SUMS" \
 else
   bad "the signed list was not kept" "$(ls -la "$WORK/home/release" 2>&1)"
 fi
+
+# ── and refuses an older release passed off as the pool's (S23) ─────────────
+# Signed and named by the list, so the signature and the digest pass; what
+# it says it is does not.
+cp -r "$WORK/mirror" "$WORK/pool-release"
+cp "$BIN" "$WORK/mirror/$ASSET"
+printf '\n# the pool release marker\n' >> "$WORK/mirror/$ASSET"
+( cd "$WORK/mirror" && sha256sum "$ASSET" > SHA256SUMS )
+sign "$KEY" "$WORK/mirror"
+agent env DSCP_ALIGN=1
+if ! replaced && [ -z "$(litter)" ] \
+    && grep -q "could not align to 9.9.9: the release offered as 9.9.9 is $("$BIN" version | cut -d' ' -f2)" "$WORK/agent.log"; then
+  ok "a signed release that is not the version the pool runs is refused, and the binary is left as it was"
+else
+  bad "an older signed release was taken as the pool's" "$(tail -8 "$WORK/agent.log")"
+fi
+cp "$WORK/pool-release/"* "$WORK/mirror/"
 
 # ── and refuses what the key does not vouch for ─────────────────────────────
 cp "$WORK/mirror/SHA256SUMS.sig" "$WORK/good.sig"
