@@ -1,6 +1,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 
+import { ASIDE_SAYS, asideReasons } from "@dash/lib/words";
 import { inApp, type LocalStatus } from "./api";
 import { oneAtATime } from "./poll";
 
@@ -128,13 +129,6 @@ export function usePoll<T>(
 
 export type Tone = "good" | "signal" | "warn" | "crit" | "neutral" | "hot";
 
-const REASON: Record<string, string> = {
-  battery: "This laptop is on battery, so the pool waits until it is plugged in.",
-  thermal: "The GPU is running hot. Work resumes once it has cooled down.",
-  fullscreen: "Something is running full screen. Your game or video comes first.",
-  "gpu-busy": "Another program is using the GPU. Work resumes when it is done.",
-};
-
 /** One sentence and one word for what the machine is doing. Never colour
  *  alone: every state carries a word. */
 export function describe(s: LocalStatus | null | undefined): {
@@ -182,7 +176,7 @@ export function describe(s: LocalStatus | null | undefined): {
       const first = s.yield_reason.split(",").find((r) => r !== "paused") ?? "";
       return {
         word: "Stepped aside", tone: "warn", live: false,
-        says: REASON[first] ?? `Stepped aside (${s.yield_reason}). Work resumes on its own.`,
+        says: ASIDE_SAYS[first] ?? `Stepped aside: ${asideReasons(s.yield_reason)}. Work resumes on its own.`,
       };
     }
     case "offline":

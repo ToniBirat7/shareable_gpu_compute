@@ -524,15 +524,6 @@ export function healthTone(h: Health): Tone {
   return "hot";
 }
 
-/** A yield reason as a person reads it. `paused` is the owner's own switch
- *  (D31) - the desktop app or `dscp-worker pause` - and is said as such, so it
- *  is not mistaken for a sensor. */
-export const yieldText = (reason: string) =>
-  reason
-    .split(",")
-    .map((r) => (r === "paused" ? "paused by owner" : r))
-    .join(", ");
-
 export const gb = (n: number, d = 1) => `${n.toFixed(d)} GB`;
 
 /** What a job may actually be planned onto.

@@ -6,11 +6,11 @@ import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import { useOwner } from "@/components/operator";
 import { ProblemList } from "@/components/problems";
 import {
-  OWNER_ONLY, OWNER_SHORT, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput, yieldText,
+  OWNER_ONLY, OWNER_SHORT, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput,
   type DeviceList, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
-import { aTier, tierWord } from "@/lib/words";
+import { aTier, tierWord, workerWhy, workerWord } from "@/lib/words";
 
 /** `nodeColors` for the fleet the rail keeps asking for on every page, so every
  *  view of a page colours a machine alike from one query. */
@@ -110,6 +110,7 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
               {shortGpu(w.gpu_name) || "no GPU reported"}
               {w.compute_capability ? ` · ${w.compute_capability}` : ""}
             </p>
+            {workerWhy(w) && <p className="text-[11px] leading-snug text-[var(--warn)]">{workerWhy(w)}</p>}
           </div>
         </div>
         {/* A machine that stepped aside and one that died are both "not
@@ -118,7 +119,7 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
             unplugged laptops is a scheduling fact, a rack reading "thermal"
             is somebody's afternoon. */}
         <Chip tone={healthTone(w.health)}>
-          {w.yield_reason ? `${w.health} · ${yieldText(w.yield_reason)}` : w.health}
+          {workerWord(w)}
         </Chip>
       </div>
 

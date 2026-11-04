@@ -28,6 +28,62 @@ export function tierCount(anchors: number, contributors: number): string {
   return `${n(anchors, "anchor")}, ${n(contributors, "contributor")}`;
 }
 
+// ───────────────────────── a machine that is not working ─────────────────────────
+
+/** The guard's codes (`worker/src/guard.rs`), said. Short, for a chip. */
+const ASIDE: Record<string, string> = {
+  paused: "paused by its owner",
+  battery: "on battery",
+  thermal: "running hot",
+  fullscreen: "something is full screen",
+  "gpu-busy": "another program is using the GPU",
+};
+
+/** The same codes as a sentence to the machine's own person. */
+export const ASIDE_SAYS: Record<string, string> = {
+  battery: "This laptop is on battery, so the pool waits until it is plugged in.",
+  thermal: "The GPU is running hot. Work resumes once it has cooled down.",
+  fullscreen: "Something is running full screen. Your game or video comes first.",
+  "gpu-busy": "Another program is using the GPU. Work resumes when it is done.",
+};
+
+/** Why a machine is standing aside: "on battery, running hot". A code this
+ *  page has not heard of is shown as it came, rather than dropped. */
+export function asideReasons(reason: string): string {
+  return reason.split(",").filter(Boolean).map((r) => ASIDE[r] ?? r).join(", ");
+}
+
+/** Two facts that used to share a word. Paused is its owner's choice, and
+ *  lasts until they resume; Stepped aside is a guard that fired, and ends by
+ *  itself. A machine that is both is paused: that is the one a person undoes. */
+export function asideWord(reason: string): "Paused" | "Stepped aside" {
+  return reason.split(",").includes("paused") ? "Paused" : "Stepped aside";
+}
+
+type Yielding = { health: string; yield_reason?: string | null };
+
+/** A worker's state for a chip: "Paused", "Stepped aside", or its health as
+ *  the pool reports it. The word only: a reason in a chip ran out of it. */
+export function workerWord(w: Yielding): string {
+  return w.yield_reason ? asideWord(w.yield_reason) : w.health;
+}
+
+/** What made it step aside, for a line beside the chip; empty when the word
+ *  says it all ("Paused"). */
+export function workerWhy(w: Yielding): string {
+  return asideReasons((w.yield_reason ?? "").split(",").filter((r) => r !== "paused").join(","));
+}
+
+/** The same, inside a sentence: "paused by its owner", "stepped aside: on
+ *  battery". */
+export function workerSentence(w: Yielding): string {
+  const why = workerWhy(w);
+  if (!w.yield_reason) return w.health;
+  return asideWord(w.yield_reason) === "Paused"
+    ? `paused by its owner${why ? `, and ${why}` : ""}`
+    : `stepped aside: ${why || "in use"}`;
+}
+
 // ───────────────────────── what a run is doing, in English ─────────────────────────
 
 export type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";

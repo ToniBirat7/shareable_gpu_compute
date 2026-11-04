@@ -515,3 +515,19 @@ def test_a_machine_is_an_anchor_or_a_contributor_wherever_it_is_named(pool: Demo
     assert "2 - contributor" in mine
     for page in (fleet, mine):
         assert not re.search(r">[^<]*\b(lab machine|volunteer|personal)\b[^<]*<", page)
+
+
+def test_a_machine_paused_and_one_that_stepped_aside_are_told_apart(tmp_path: Path) -> None:
+    """A machine its owner paused and one whose guard fired were both "Paused"
+    on its own page, "paused: gpu-busy" on the board and a raw "yielded ·
+    gpu-busy,thermal" on Fleet. The app already said Paused for the first and
+    Stepped aside, with the reason in words, for the second; so does every page
+    now (F23). The reason sits beside the chip, not in it: in it, it ran out."""
+    with DemoPool(tmp_path) as p:
+        p.post("/workers/heartbeat", {"node_id": "asha-laptop", "yielded": True, "yield_reason": "paused"})
+        p.post("/workers/heartbeat", {"node_id": "bikash-laptop", "yielded": True,
+                                      "yield_reason": "gpu-busy,thermal"})
+        fleet = p.dom("/fleet/", "asha-laptop", "Stepped aside")
+    assert "Paused" in fleet
+    assert "another program is using the GPU, running hot" in fleet
+    assert not re.search(r">[^<]*\b(yielded|gpu-busy)\b[^<]*<", fleet)

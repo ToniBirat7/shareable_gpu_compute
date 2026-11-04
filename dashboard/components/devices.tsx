@@ -14,7 +14,8 @@
  */
 
 import type { Device, DeviceSession } from "@/lib/orchestrator";
-import { duration, shortGpu, yieldText } from "@/lib/orchestrator";
+import { duration, shortGpu } from "@/lib/orchestrator";
+import { ASIDE_SAYS, asideReasons, asideWord } from "@/lib/words";
 import { Chip, Span } from "@/components/ui";
 
 const DAY = 86400;
@@ -45,10 +46,15 @@ export function deviceState(d: Device, now: number): {
     // it may be waiting for a run or paused by its owner.
     const since = `Attached for ${duration(Math.max(0, now - d.session.started_at))}.`;
     if (d.live?.health === "yielded") {
+      // Paused only when its person paused it: a guard that fired was
+      // "Paused" here too, which told them to press a button that is not
+      // there to press (F23).
+      const reason = d.live.yield_reason ?? "";
+      const first = reason.split(",").find((r) => r !== "paused") ?? "";
       return {
         tone: "warn",
-        label: "Paused",
-        says: `Stepped aside (${d.live.yield_reason ? yieldText(d.live.yield_reason) : "in use"}). ${since}`,
+        label: asideWord(reason),
+        says: `${asideWord(reason) === "Paused" ? "Paused by its owner." : ASIDE_SAYS[first] ?? `Stepped aside: ${asideReasons(reason) || "in use"}.`} ${since}`,
       };
     }
     if (d.live?.job_id) {
