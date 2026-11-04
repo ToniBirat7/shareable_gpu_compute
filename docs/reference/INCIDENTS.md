@@ -5,6 +5,20 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## The week's job rejected at the evening stop: an empty room read as a dead machine (2026-11-03)
+
+**At 22:00 NPT the week's job `15955223842d` went from running to rejected at step 4479, with "nothing left that can hold this job: no peers offered", and the morning's starts had nothing to wake.**
+The resume point frozen as it went is step 4460.
+An outer step was open: node-c had uploaded its sync at step 223, and node-a's upload was still going over a link that had been failing for two minutes (the coordinator logged `pool-unreachable` for it).
+`pilot_night.sh evening` stopped node-a first; it said "shutting down; telling the orchestrator" and then "could not say goodbye: detach failed".
+node-c's goodbye arrived 14 s later, so its group was excused at once and node-a's group was all that was left.
+The dispatcher spared node-a while the step was open, then condemned it once quiet past `BARRIER_QUIET_S` (90 s) and owed to the step.
+`_room` declined to call the room empty, because a report had come inside the barrier's deadline, and the caller took that as a machine that died: the recovery planned onto a pool with nobody answering (`live: 0`) and rejected the job.
+Two shields, one in the caller and one in `_room`, answered the same silence differently, and the D23 rule (the pool's absence is not a verdict on the job) fell between them.
+The netns pilot never met it: there every machine's goodbye arrives.
+Guarded by `test_a_room_that_empties_while_the_step_waits_on_a_silent_group_sleeps` (D24): with nobody in the pool answering, `_room` waits out the deadline and then puts the job to sleep.
+Whether the week continues from the 4460 resume point is the owner's call.
+
 ## The verdict, read two days early: checkpoints left behind, and a row that could not tell (2026-11-03)
 
 **Thursday's table, run on Tuesday evening against the live record, failed "nothing grows without bound".**
