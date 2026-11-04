@@ -1225,8 +1225,75 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         </Card>
       ) : null}
 
+      <OnIt job={job} />
       <JobTimeline jobId={job.job_id} />
     </div>
+  );
+}
+
+/** A machine's time on a job, as `GET /jobs/{id}/participants` keeps it. */
+type Participant = {
+  device_id: string | null;
+  display_name: string;
+  node_id: string;
+  group_id: number;
+  joined_at: number;
+  left_at: number | null;
+  here: boolean;
+};
+
+/** Which machines are on a job now and which were, and how fast the ones
+ *  still on it go (F5). A job here is mostly made of machines that have left,
+ *  and the coordinator kept who and when without any page reading it. A
+ *  pipeline group steps together, so a machine's rate is its group's. */
+function OnIt({ job }: { job: Job }) {
+  const nodeColor = useNodeColor();
+  const { data } = useSWR<{ participants: Participant[] }>(
+    `${V1}/jobs/${job.job_id}/participants`, fetcher, { refreshInterval: every(15000) },
+  );
+  const all = data?.participants ?? [];
+  if (all.length === 0) return null;
+  // Here first, then the most recent to leave.
+  const shown = [...all.filter((p) => p.here), ...all.filter((p) => !p.here).reverse()].slice(0, 20);
+  return (
+    <Card title="Machines on it" note="now and before, from each machine's sessions">
+      <ul>
+        {shown.map((p) => {
+          const rate = p.here && job.mode !== "generate" ? job.progress.groups?.[String(p.group_id)]?.throughput : null;
+          return (
+            <li key={`${p.node_id}-${p.joined_at}`}
+                className="grid grid-cols-[1fr_auto] items-baseline gap-x-3 border-b border-[var(--line)] py-2 last:border-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2">
+                  {/* A machine gone from the pool has no colour of its own:
+                      it would borrow one a machine still here is drawn in. */}
+                  <span className={`h-2 w-2 shrink-0 rounded-[2px] ${p.here ? "" : "border border-[var(--line-strong)]"}`}
+                        style={p.here ? { background: nodeColor(p.node_id) } : undefined} />
+                  <span className="text-[13px] text-[var(--ink)]">{p.display_name}</span>
+                  {p.display_name !== p.node_id && <span className="text-[12px] text-[var(--ink-muted)]">{p.node_id}</span>}
+                </div>
+                <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
+                  Group {p.group_id} · {p.here ? (
+                    <>here since <span className="whitespace-nowrap">{at(p.joined_at)}</span></>
+                  ) : (
+                    <>
+                      <span className="whitespace-nowrap">{at(p.joined_at)}</span> to{" "}
+                      <span className="whitespace-nowrap">{p.left_at ? at(p.left_at) : "the end of its session"}</span>
+                    </>
+                  )}
+                </p>
+              </div>
+              <span className={`num text-[12px] ${p.here ? "text-[var(--ink-2)]" : "text-[var(--ink-muted)]"}`}>
+                {rate ? `${Math.round(rate.steps_s * 3600).toLocaleString("en")} steps/h` : p.here ? "" : "Left"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {all.length > shown.length && (
+        <p className="mt-2 text-[12px] text-[var(--ink-muted)]">and {all.length - shown.length} earlier</p>
+      )}
+    </Card>
   );
 }
 

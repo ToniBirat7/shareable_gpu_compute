@@ -659,6 +659,28 @@ def test_a_config_that_is_not_json_is_said_under_it(pool: DemoPool) -> None:
     assert "paste the file" in said
 
 
+def test_a_job_names_the_machines_on_it_and_those_that_left(tmp_path: Path) -> None:
+    """A job here is mostly made of machines that have left, and the
+    coordinator kept which and when without any page reading it (F5). The ones
+    still on it say how fast they go: their group's pace, since a group steps
+    together."""
+    with DemoPool(tmp_path) as p:
+        trained = p.jobs["train"]["job_id"]
+        store = Store(p.work / "demo.db")
+        now = time.time()
+        gone = store.open_session("dipa-laptop", now - 7200.0, tier=2, gpu_name="RTX 3050")
+        store.join_session_job(gone, trained, 1, now - 7000.0)
+        store.leave_session_job(gone, trained, now - 3600.0)
+        for node, group in (("lab-a", 0), ("lab-b", 1)):
+            session = store.open_session(node, now - 900.0, tier=1)
+            store.join_session_job(session, trained, group, now - 600.0)
+        store.close()
+        shown = p.measure(f"/jobs/?job={trained}", "document.body.innerText", "Machines on it")
+    card = shown[shown.index("Machines on it"):shown.index("What happened")]
+    assert card.count("here since") == 2 and "steps/h" in card
+    assert "dipa-laptop" in card and "Left" in card
+
+
 def test_an_invitation_handed_out_can_be_taken_back(tmp_path: Path) -> None:
     """An invitation lived only in the coordinator's store: once handed out, a
     code on a projector let machines in for the day whatever happened in the
