@@ -157,6 +157,13 @@ class DemoPool:
                                    "loss": round(3.1 * math.exp(-(first + 99) / 380) + 1.75, 4)})
                 events.append({"event": "synced", "waited_s": rng.uniform(4, 30)})
                 self.progress(train, n, events)
+        # Each group's checkpoint at its last step, as a run with two groups
+        # that average every few steps leaves them: one of the two is the
+        # artefact, and either would do.
+        for n in nodes:
+            r = self.api.post(f"/jobs/{train['job_id']}/adapter",
+                              params={"node_id": n, "step": 899}, content=b"\0" * 64)
+            assert r.status_code == 200, r.text
         self.post("/invites", {"tier": 2})
         self.post("/keys", {"name": "asha", "daily_tokens": 200000})
 
@@ -213,6 +220,15 @@ def test_a_served_model_is_drawn_as_one_and_not_as_a_run(pool: DemoPool) -> None
     page = pool.dom(f"/runs/view/?job={pool.jobs['served']['job_id']}", "Conversations at once")
     assert "Conversations at once" in page
     assert "Steps done" not in page and "No curve yet" not in page
+
+
+def test_groups_that_average_are_not_called_redundant(pool: DemoPool) -> None:
+    """Every job of more than one group was told its other groups "ran the same
+    data redundantly" and that "nothing all-reduces", beside the outer sync
+    that averages them: a healthy run read as wasted (U29)."""
+    dom = pool.dom("/jobs/", "averaged every")
+    assert "averaged every" in dom
+    assert "redundantly" not in dom and "Nothing all-reduces" not in dom
 
 
 if __name__ == "__main__":

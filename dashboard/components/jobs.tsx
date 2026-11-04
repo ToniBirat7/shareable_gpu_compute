@@ -589,6 +589,7 @@ function AdapterCard({ job }: { job: Job }) {
   if (!a || a.expected.length === 0) return null;
 
   const redundant = a.redundant_groups ?? [];
+  const averaged = job.sync?.enabled === true;
   const groups = a.groups ?? {};
   // Named rather than counted: an operator wants to know which machines spent
   // their evening on work nothing kept.
@@ -623,7 +624,18 @@ function AdapterCard({ job }: { job: Job }) {
             : "Load with PEFT: PeftModel.from_pretrained(base, \"./adapter\"). Put both files in one directory."
       }
     >
-      {redundant.length > 0 && (
+      {redundant.length > 0 && averaged && (
+        // Groups that average hold the same weights at each outer step, so one
+        // copy is the artefact and nothing was wasted: that is what the other
+        // groups were for. Warned about here, a healthy run read as waste (U29).
+        <p className="mb-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+          Ran across {redundant.length + 1} data-parallel groups, averaged every{" "}
+          <span className="num">{job.sync?.every}</span> steps, so each holds what all of them
+          learned. Group <span className="num">{a.assembled_from}</span>&rsquo;s copy is the
+          artefact.
+        </p>
+      )}
+      {redundant.length > 0 && !averaged && (
         // Stated on the job, not only in the audit log. A pool that burned two
         // groups to produce one adapter should say so where the adapter is.
         <div className="mb-3 rounded-[3px] border border-[var(--warn)] bg-[var(--warn-soft)] px-3 py-2">
@@ -635,8 +647,8 @@ function AdapterCard({ job }: { job: Job }) {
             redundantly.
           </p>
           <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
-            Nothing all-reduces between groups yet, so their adapters diverge and only
-            one can be the artefact.
+            This job has no outer sync, so the groups never averaged: their weights
+            diverged and only one can be the artefact.
             {wasted.length > 0 && <> Redundant: <span className="num">{wasted.join(", ")}</span>.</>}
           </p>
         </div>
