@@ -274,6 +274,9 @@ export interface Job {
    *  many conversations it holds at once, each up to `context` tokens. Null
    *  for every other job; absent from a coordinator older than U38. */
   serve?: { slots: number; context: number } | null;
+  /** Rejected with its resume point frozen: the operator can put it back to
+   *  sleep there (D24's way back, `POST /jobs/{id}/revive`). */
+  revivable?: boolean;
   init?: "pretrained" | "random";
   optimizer?: "adamw" | "adamw8bit";
   // D32. What a training boundary sends; absent on a job planned before it.

@@ -697,11 +697,18 @@ function CancelJob({ job }: { job: Job }) {
     // A running job holds several GB of VRAM on somebody else's machine, and
     // before this existed the only way to stop one was killing processes by
     // hand on each node - which is how a card ended up needing a reset.
-    if (!window.confirm(`Stop ${job.model_name}? Credits already earned are kept.`)) return;
+    // Why, kept in the job's record: the pilot's interventions were written
+    // into a log by hand because the reason here was fixed in code (F1).
+    const why = window.prompt(
+      `Stop ${job.model_name}? Credits already earned are kept.\n\nWhy? It is kept in the job's record.`,
+      "cancelled from the dashboard",
+    );
+    if (why === null) return;
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch(`${V1}/jobs/${job.job_id}?reason=cancelled+from+the+dashboard`, {
+      const reason = encodeURIComponent(why.trim() || "cancelled from the dashboard");
+      const r = await fetch(`${V1}/jobs/${job.job_id}?reason=${reason}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
@@ -721,6 +728,52 @@ function CancelJob({ job }: { job: Job }) {
       {err && <span className="text-[10.5px] text-[var(--crit)]">cancel failed: {err}</span>}
       <button type="button" onClick={() => void cancel()} disabled={busy} className="btn btn-ghost">
         {busy ? "stopping..." : "Cancel job"}
+      </button>
+    </div>
+  );
+}
+
+/** Put a job rejected for an empty pool back to sleep at its frozen resume
+ *  point, to wake when the pool can hold it (D24's way back). Offered only when
+ *  the coordinator says it would act; the pilot week did it with `op.py` (F1). */
+function ReviveJob({ job }: { job: Job }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!job.revivable) return null;
+
+  async function revive() {
+    const why = window.prompt(
+      `Revive ${job.model_name}? It sleeps at step ${job.resume_step} and wakes when the pool can hold it.\n\nWhy? It is kept in the job's record.`,
+      "revived from the dashboard",
+    );
+    if (why === null) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const reason = encodeURIComponent(why.trim() || "revived from the dashboard");
+      const r = await fetch(`${V1}/jobs/${job.job_id}/revive?reason=${reason}`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (r.status === 401) throw new Error(OWNER_ONLY);
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : String(r.status));
+      }
+      await mutate(`${V1}/jobs`);
+      await mutate(`${V1}/jobs/${job.job_id}`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {err && <span className="text-[10.5px] text-[var(--crit)]">revive failed: {err}</span>}
+      <button type="button" onClick={() => void revive()} disabled={busy} className="btn btn-ghost">
+        {busy ? "reviving..." : `Revive at step ${job.resume_step}`}
       </button>
     </div>
   );
@@ -779,6 +832,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         right={
           <div className="flex items-center gap-1.5">
             <CancelJob job={job} />
+            <ReviveJob job={job} />
             <Chip>{job.layers} layers</Chip>
             {job.plan && <Chip>{job.plan.groups}G x {job.plan.stages_per_group}P</Chip>}
             {/* Which of D21's two workloads this is. Absent on a job planned

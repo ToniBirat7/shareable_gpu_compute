@@ -1061,6 +1061,20 @@ def test_only_a_rejected_job_with_a_frozen_point_is_revived():
     assert bare.state is JobState.REJECTED
 
 
+def test_a_job_says_whether_it_can_be_revived_before_anyone_tries():
+    """What the dashboard draws a Revive button from: true exactly when
+    `revive` would act, so the button is never offered to be refused (F1)."""
+    d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
+    assert q.revivable(job) is True
+    assert q.revive(job, "once") is None
+    assert q.revivable(job) is False                  # asleep now, not rejected
+
+    _, q2, bare, *_ = running(spare=0, checkpoint_at=None)
+    assert q2.revivable(bare) is False                # running
+    q2._reject(bare, "nothing left that can hold this job: no peers offered")  # noqa: SLF001
+    assert q2.revivable(bare) is False                # rejected, nothing frozen
+
+
 def test_one_laptop_arriving_early_puts_the_job_back_to_sleep():
     """Not enough to hold it is a fact about eight in the morning, not a verdict
     on the job. Rejecting would settle it and make it terminal, so a night's

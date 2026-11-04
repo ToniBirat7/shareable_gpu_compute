@@ -53,6 +53,15 @@ export function runState(job: Job): { tone: Tone; label: string; says: string } 
     case "failed":
       return { tone: "crit", label: "Stopped", says: job.reason || "The run ended early." };
     case "rejected":
+      // A run that trained and was then rejected is not one that never found
+      // machines: the week's job read "There was nowhere to run it" at step
+      // 4,460 (D24).
+      if (job.resume_step >= 0) {
+        return {
+          tone: "crit", label: "Stopped",
+          says: `${job.problem?.sentence || job.reason || "It was rejected."} It had reached step ${job.resume_step}.`,
+        };
+      }
       return { tone: "crit", label: "Not placed", says: job.problem?.sentence || job.reason || "There was nowhere to run it." };
     case "cancelled":
       return { tone: "warn", label: "Cancelled", says: "Somebody asked it to stop." };

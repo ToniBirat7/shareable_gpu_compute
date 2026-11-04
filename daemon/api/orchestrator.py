@@ -1384,6 +1384,9 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         # Only the assignment carried it, so the page could not tell a served
         # model from a batch of prompts with no answers yet (U38).
         "serve": _served_shape(job),
+        # Whether the operator can put it back to sleep at its frozen resume
+        # point (D24's way back), so the page offers that only when it works.
+        "revivable": _jobs.revivable(job),
         "progress": job.progress.as_json(job.seq_len),
         # Cheap, and it saves the dashboard a second request to find out whether
         # there is anything to download.

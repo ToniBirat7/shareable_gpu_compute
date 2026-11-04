@@ -1731,6 +1731,15 @@ class JobQueue:
         return job
 
     @guarded
+    def revivable(self, job: Job) -> bool:
+        """Whether `revive` would act: rejected, with its resume point frozen on
+        disk. What the dashboard offers a Revive button from (F1)."""
+        if job.state is not JobState.REJECTED or job.resume_step < 0:
+            return False
+        frozen = self.store.resume_step(job.job_id) if self.store is not None else None
+        return frozen == job.resume_step
+
+    @guarded
     def revive(self, job: Job, why: str) -> str | None:
         """Put a rejected job back to sleep at its frozen resume point. Returns
         why it cannot, or None.
@@ -1748,8 +1757,7 @@ class JobQueue:
         """
         if job.state is not JobState.REJECTED:
             return f"job {job.job_id} is {job.state.value}; only a rejected job is revived"
-        frozen = self.store.resume_step(job.job_id) if self.store is not None else None
-        if job.resume_step < 0 or frozen != job.resume_step:
+        if not self.revivable(job):
             return f"job {job.job_id} has no frozen checkpoint to wake from"
         job.state = JobState.HIBERNATING
         job.reason = f"{why}; hibernating at step {job.resume_step} until the pool can hold it"
