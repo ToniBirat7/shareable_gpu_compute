@@ -61,6 +61,23 @@ A job nobody submitted pays the pool and bills no one (D22), so its credit is `u
 
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
 
+## Why a machine has no work (F20)
+
+Each machine in `GET /api/v1/workers` carries `idle_reason`: null while it holds a stage or is evaluating a finished job, otherwise one code.
+
+| `idle_reason` | when |
+|---|---|
+| `paused` | its owner paused it (`yield_reason` includes `paused`) |
+| `stepped-aside` | a guard fired: on battery, running hot, full screen, a busy GPU (`yield_reason` says which) |
+| `unwell` | not offered work for its health: suspect, draining, migrating or unheard of |
+| `no-job` | nothing is running or waiting in the pool |
+| `too-little-memory` | its usable memory (free less the 0.7 GB the planner reserves) is below the smallest stage of every job running or planned |
+| `standing-by` | a running training job takes new machines at its next outer sync (D17), or a job waits to be placed or woken |
+| `excluded` | jobs run without it and will not grow to it, as a served model does not |
+
+Read off the jobs as they stand; nothing is decided by asking.
+The codes are `jobs.IDLE_REASONS`; a page shows a code it does not know as it came.
+
 ## A dry run (F8)
 
     POST /api/v1/jobs/plan      (the operator token; the body of POST /jobs)

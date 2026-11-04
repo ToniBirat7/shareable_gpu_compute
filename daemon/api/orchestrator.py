@@ -933,6 +933,7 @@ def record_port(body: PortBody, request: Request) -> dict[str, Any]:
 def list_workers(request: Request) -> dict[str, Any]:
     views = _registry.snapshot()
     now = time.time()
+    idle = _jobs.idle_reasons(views)
     return {
         "count": len(views),
         # Machines turned away at the door in the last hour. The owner's alone:
@@ -989,6 +990,9 @@ def list_workers(request: Request) -> dict[str, Any]:
                 # died, and "yielded" alone does not manage that on its own.
                 "yield_reason": v.yield_reason,
                 "dispatchable": v.dispatchable,
+                # Why it has no work, or null while it holds a stage (F20):
+                # one of `jobs.IDLE_REASONS`.
+                "idle_reason": idle.get(v.report.node_id),
                 "phi": round(v.phi, 2),
                 "seconds_since_heartbeat": round(v.seconds_since_heartbeat, 1),
             }

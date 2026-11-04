@@ -78,6 +78,7 @@ from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
 
 if TYPE_CHECKING:  # a store is optional, and importing it here would not be
+    from daemon.node.workers import WorkerView
     from daemon.store.sqlite import Store
 
 log = get_logger(__name__)
@@ -188,6 +189,19 @@ TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLE
 # looks idle from every angle and is not.
 LIVE = (
     JobState.PLANNED, JobState.RUNNING, JobState.DRAINING, JobState.HIBERNATING,
+)
+
+# Why a machine has no work (F20), one per idle machine, `None` for one
+# holding a stage or evaluating. The first three say why it is not offered
+# work at all; the rest are about a healthy one the planner has not used.
+IDLE_REASONS = (
+    "paused",             # its owner paused it (D18)
+    "stepped-aside",      # a guard fired: battery, heat, full screen, a busy GPU
+    "unwell",             # suspect, draining, migrating or unheard of
+    "no-job",             # nothing is running or waiting in the pool
+    "too-little-memory",  # less free memory than the smallest stage of any job
+    "standing-by",        # a job takes new machines at its next outer sync, or wakes
+    "excluded",           # the plan left it out and will not grow to it
 )
 
 # How long an outer step waits for the slowest group before closing without it.
@@ -1004,6 +1018,55 @@ class JobQueue:
                 return no(short, said or None, owed)
         return {"fits": True, "reason": "", "problem": None, "plan": plan,
                 "warnings": warnings, "credits": owed}
+
+    @guarded
+    def idle_reasons(self, views: list[WorkerView]) -> dict[str, str | None]:
+        """Why each machine has no work, by node id (F20; `IDLE_REASONS`).
+
+        Read only: it asks the jobs as they stand and decides nothing, and it
+        reads evaluators off the jobs rather than through `evaluators()`, which
+        checks their health as it goes. "too-little-memory" is the planner's
+        own arithmetic (`Peer.usable_gb` against a stage's `bytes_required`),
+        against the smallest stage of any job running or planned.
+        """
+        working = [j for j in self._jobs.values()
+                   if j.state in (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING)]
+        waiting = [j for j in self._jobs.values()
+                   if j.state in (JobState.QUEUED, JobState.ADMITTED, JobState.HIBERNATING)]
+        held = {s.node_id for j in working if j.plan for g in j.plan.groups for s in g.stages}
+        held |= {
+            j.evaluator for j in self._jobs.values()
+            if j.state is JobState.DONE and j.evaluator
+            and not j.eval_benchmarks and not j.eval_unavailable
+        }
+        smallest = min(
+            (s.bytes_required for j in working if j.plan for g in j.plan.groups for s in g.stages),
+            default=0,
+        )
+        grows = any(j.mode != "generate" and j.sync_every > 0 for j in working)
+        out: dict[str, str | None] = {}
+        for v in views:
+            node = v.report.node_id
+            if node in held:
+                out[node] = None
+            elif not v.dispatchable:
+                aside = v.yield_reason.split(",") if v.yield_reason else []
+                out[node] = (
+                    "paused" if "paused" in aside
+                    else "stepped-aside" if v.health.value == "yielded" else "unwell"
+                )
+            elif not working and not waiting:
+                out[node] = "no-job"
+            elif working and Peer(
+                node_id=node, tier=v.report.tier, vram_free_gb=v.report.vram_free_gb,
+                tflops=v.report.tflops,
+            ).usable_gb * 1e9 < smallest:
+                out[node] = "too-little-memory"
+            elif grows or (waiting and not working):
+                out[node] = "standing-by"
+            else:
+                out[node] = "excluded"
+        return out
 
     @guarded
     def admit(self, job: Job, now: float | None = None) -> Job:
