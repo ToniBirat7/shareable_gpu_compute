@@ -130,18 +130,25 @@ export function healthProblem(h: PoolHealth | undefined): string | null {
   return name ? `${name}: ${check?.detail || "not working"}` : "degraded";
 }
 
-/** Save an operator-only file. A plain link cannot carry the token, so the
- *  bytes are fetched with it and handed to the browser as a download. */
+/** Save an operator-only file through a plain link, which the browser streams
+ *  to disk. A link cannot carry the token, so the file used to be fetched
+ *  with it and read whole into the tab first, gigabytes for a pre-trained
+ *  model (U39); now the token buys a ticket for this one path, good for a few
+ *  minutes, and the link carries that. */
 export async function download(url: string, name: string): Promise<void> {
-  const r = await fetch(url, { headers: authHeaders() });
+  const link = new URL(url, location.href);
+  const r = await fetch(`${V1}/tickets`, {
+    method: "POST",
+    headers: { ...authHeaders(), "content-type": "application/json" },
+    body: JSON.stringify({ path: link.pathname }),
+  });
   if (r.status === 401) throw new Error(OWNER_ONLY);
   if (!r.ok) throw new Error(`the download answered ${r.status}`);
-  const href = URL.createObjectURL(await r.blob());
+  link.searchParams.set("ticket", (await r.json()).ticket);
   const a = document.createElement("a");
-  a.href = href;
+  a.href = link.href;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(href);
 }
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */

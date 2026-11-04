@@ -2386,11 +2386,24 @@ def download_adapter(job_id: str, request: Request) -> Response:
     perfectly and behaves as the untouched base for the missing layers, so
     handing one over would be handing over a different model without saying so.
     """
-    auth.require_operator(request)
+    auth.require_operator(request, ticket=True)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _stream_adapter(job)
+
+
+class TicketBody(BaseModel):
+    path: str = Field(min_length=1, max_length=512)
+
+
+@router.post("/tickets")
+def mint_ticket(body: TicketBody, request: Request) -> dict[str, Any]:
+    """A ticket for one operator-only file, so a browser can save it through a
+    plain link and stream it to disk rather than hold it whole in a tab (U39).
+    Only the artefact's routes take one; for any other path it opens nothing."""
+    auth.require_operator(request)
+    return {"ticket": auth.ticket(body.path), "expires_in_s": auth.TICKET_TTL_S}
 
 
 @router.get("/jobs/{job_id}/eval/adapter")
@@ -2972,7 +2985,7 @@ def adapter_config(job_id: str, request: Request) -> Response:
     `adapter_config.json` in PEFT's schema for an adapter; the model's own
     `config.json` for a pre-training job, whose artefact is the whole model.
     """
-    auth.require_operator(request)
+    auth.require_operator(request, ticket=True)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")

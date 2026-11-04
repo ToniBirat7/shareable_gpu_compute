@@ -94,6 +94,8 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/dispatcher/tick"): OWNER,
     ("GET", f"{V1}/jobs/{{job_id}}/adapter"): OWNER,
     ("GET", f"{V1}/jobs/{{job_id}}/adapter/config"): OWNER,
+    # A link to one of the two above, for a browser to stream (U39).
+    ("POST", f"{V1}/tickets"): OWNER,
     ("POST", f"{V1}/datasets"): OWNER,
     ("GET", f"{V1}/datasets"): OWNER,
     ("POST", f"{V1}/invites"): OWNER,
