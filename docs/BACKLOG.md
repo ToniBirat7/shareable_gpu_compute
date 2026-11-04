@@ -200,7 +200,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | T19 | `worker/trainer.py:2645` | The spike detector's warmup restarts at every launch | Open, traced |
 | I16 | `daemon/scheduler/serving.py:145` | Requests on a re-planned stage wait out their timeout | Open, traced |
 | I17 | `daemon/api/openai.py:129` | `/v1/models` lists placements that cannot answer yet | Open, traced |
-| I18 | `daemon/models/generate.py:49` | Sliding-window models are refused only after every stage has loaded | Open, traced |
+| I18 | `daemon/models/generate.py:49` | Sliding-window models are refused only after every stage has loaded | Open, traced. A submit check cannot read the raw `config.json` as `check_generatable` reads the built config: transformers 5.8.1 fills class defaults the file may omit (Mistral `sliding_window` 4096; Qwen2 and Qwen3 `use_sliding_window` False, with `layer_types` from `max_window_layers`; Gemma3 a pattern of 6), so it needs those defaults per architecture or a config built with transformers. Exact and cheaper: the trainer runs the same check on `AutoConfig` before it loads any weight |
 | I19 | `dashboard/app/chat/page.tsx:146` | The length-limit note is overwritten; failed turns poison the conversation | Open, traced |
 | I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Fixed 756e252 (red in its test: 422 `detail` for `max_tokens: 16384`; now 400 `invalid_request_error` naming the param, in the shipped app) |
 | U21 | `dashboard/components/jobs.tsx:180` | Accessibility: unlabelled inputs, no `aria-current`, chart with no text alternative | Open, traced |
