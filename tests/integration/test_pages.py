@@ -321,6 +321,22 @@ def test_the_links_measured_are_the_links_between_machines(pool: DemoPool) -> No
     assert "all links measured" not in dom
 
 
+def test_a_refused_machine_is_told_so_on_its_page(pool: DemoPool) -> None:
+    """A device the owner turned away read "Not connected, last seen 3h ago"
+    on its own page, though the API says `refused`: its person waited for a
+    machine that could never join (U37)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    device = pool.post("/devices/enrol", {
+        "public_key": key.hex(), "node_id": "carol-laptop", "tier": 2,
+        "gpu_name": "RTX 3050", "vram_total_mb": 4096, "fingerprint": "cafe" * 8,
+    })["device_id"]
+    pool.post(f"/devices/{device}/refuse", {"reason": "not a member"})
+    dom = pool.dom(f"/me/device/?id={device}", "Turned away")
+    assert "Turned away" in dom and "Not connected" not in dom
+
+
 def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
     """A stage whose recomputed step did not match was paid nothing, and the
     page drew its `rejected` entry as an ordinary green 0, under a footer saying

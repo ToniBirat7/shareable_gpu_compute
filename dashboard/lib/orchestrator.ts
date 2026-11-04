@@ -582,6 +582,8 @@ export interface Device {
   vram_total_mb: number;
   first_seen: number;
   last_seen: number;
+  /** Turned away by the pool's owner: it cannot join until they admit it. */
+  refused?: boolean;
   /** The live session, or null when the machine is not attached. Null is an
    *  answer, which is why the orchestrator sends the key either way. */
   session?: DeviceSession | null;

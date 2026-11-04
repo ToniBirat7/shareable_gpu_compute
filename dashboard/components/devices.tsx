@@ -30,6 +30,16 @@ export function deviceState(d: Device, now: number): {
   label: string;
   says: string;
 } {
+  // Before anything else: a refused machine is not one that went home, and
+  // "Not connected, last seen 3h ago" had its person wait for a machine that
+  // could never join (U37).
+  if (d.refused) {
+    return {
+      tone: "warn",
+      label: "Turned away",
+      says: "The pool's owner has turned this machine away, so it cannot join until they admit it again.",
+    };
+  }
   if (d.session) {
     // Attached is not working: an open session is a machine that is here, and
     // it may be waiting for a run or paused by its owner.
