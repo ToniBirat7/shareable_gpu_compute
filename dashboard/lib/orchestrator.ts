@@ -349,13 +349,27 @@ export interface Balance {
   flops: number;
   microbatches: number;
   entries: number;
+  /** Settlements this node was paid nothing for, its spot-check failed (#33).
+   *  Absent from a coordinator older than U32. */
+  refused?: number;
 }
+
+/** What "verified" means on a credit, said one way on every page. It was said
+ *  three: "nothing recomputes anything yet" on two, while spot-checks did, and
+ *  "spot-checked and confirmed" on /me, of a step count (U32). */
+export const VERIFIED_MEANS =
+  "Verified means the stage's step count matched the group that ran beside it in lockstep, " +
+  "and each stage is paid its group's median. Where the pool spot-checks the arithmetic, a " +
+  "sampled step is recomputed on another machine, and a stage whose step does not match is " +
+  "paid nothing for that job.";
 
 export interface CreditEntry {
   entry_id: string;
   job_id: string;
   node_id: string;
-  kind: "earned" | "spent";
+  // `rejected`: a stage whose arithmetic spot-check failed, paid nothing for
+  // the job (#33). Not in this union, it was drawn as an ordinary green 0.
+  kind: "earned" | "spent" | "rejected";
   flops: number;
   microbatches: number;
   credits: number;

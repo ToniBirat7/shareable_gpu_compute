@@ -3,7 +3,7 @@
 import useSWR from "swr";
 import { Card, Chip, Empty, Page, Row, Span, Stat } from "@/components/ui";
 import { useNodeColor } from "@/components/fleet";
-import { V1, compact, fetcher, type Balance } from "@/lib/orchestrator";
+import { V1, VERIFIED_MEANS, compact, fetcher, type Balance } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 interface Credits {
@@ -22,6 +22,9 @@ export default function LedgerPage() {
   const totalFlops = rows.reduce((a, r) => a + Math.max(r.flops, 0), 0);
   const microbatches = rows.reduce((a, r) => a + r.microbatches, 0);
   const uncorroborated = rows.filter((r) => r.balance !== r.verified_credits).length;
+  // Paid nothing, so no sum shows them: a refused machine read 0 of 0, "all"
+  // verified, under "all corroborated" (U32).
+  const refused = rows.filter((r) => (r.refused ?? 0) > 0).length;
   // Until the ledger answers there is nothing to count: it read "Nothing has
   // settled yet" and 0 FLOP while it loaded, U12's class on this page (U36).
   const unknown = error ? "the coordinator is not answering" : "reading the ledger";
@@ -72,13 +75,19 @@ export default function LedgerPage() {
           title="Balances"
           note={error && data ? "not answering; its last answer" : undefined}
           right={
-            uncorroborated > 0 ? (
+            refused > 0 ? (
+              <Chip tone="crit">{refused} failed a spot-check</Chip>
+            ) : uncorroborated > 0 ? (
               <Chip tone="warn">{uncorroborated} partly uncorroborated</Chip>
             ) : rows.length ? (
               <Chip tone="good">all corroborated</Chip>
             ) : null
           }
-          footer="Verified means a stage's step count matched the group that ran beside it in lockstep, and a stage is paid the median of its group. That is a real check on a real lie. It is not a check of the arithmetic, which needs the same microbatch computed twice; D14 requires that comparison to use a tolerance rather than a hash, because Spike 2b measured honest peers on different CPUs producing float32 gradients differing by up to 1.49e-08."
+          footer={
+            VERIFIED_MEANS +
+            " Recomputed arithmetic is compared within a tolerance, not by hash: honest machines on" +
+            " different CPUs differ in the last bits (D14, Spike 2b)."
+          }
         >
           {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} />}
           {!data && !error && <p className="text-[12.5px] text-[var(--ink-muted)]">Reading the ledger</p>}
@@ -109,11 +118,15 @@ export default function LedgerPage() {
                           <span className="num text-[var(--ink-2)]">{r.node_id}</span>
                         </span>
                       </td>
-                      <td className={`num py-1.5 text-right ${r.balance < 0 ? "text-[var(--hot)]" : "text-[var(--good)]"}`}>
+                      <td className={`num py-1.5 text-right ${r.balance < 0 ? "text-[var(--hot)]" : r.balance > 0 ? "text-[var(--good)]" : "text-[var(--ink-3)]"}`}>
                         {r.balance.toFixed(6)}
                       </td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">
-                        {r.verified_credits === r.balance ? "all" : r.verified_credits.toFixed(6)}
+                        {(r.refused ?? 0) > 0 ? (
+                          <span className="text-[var(--crit)]">
+                            {r.refused} refused
+                          </span>
+                        ) : r.verified_credits === r.balance ? "all" : r.verified_credits.toFixed(6)}
                       </td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">{compact(r.flops)}</td>
                       <td className="num py-1.5 text-right text-[var(--ink-3)]">{r.microbatches}</td>

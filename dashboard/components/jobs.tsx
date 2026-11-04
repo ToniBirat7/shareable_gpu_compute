@@ -9,7 +9,8 @@ import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
 import { served } from "@/components/runs";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, compact, download, fetcher, isGone, jobTone, stepsDone,
+  OWNER_ONLY, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, jobTone,
+  stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -933,13 +934,15 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           title="Settlement"
           note="D14: credit meters finished work, never time attached"
           right={
-            credits.entries.every((e) => e.verified) ? (
+            credits.entries.some((e) => e.kind === "rejected") ? (
+              <Chip tone="crit">spot-check failed</Chip>
+            ) : credits.entries.every((e) => e.verified) ? (
               <Chip tone="good">corroborated</Chip>
             ) : (
               <Chip tone="warn">partly uncorroborated</Chip>
             )
           }
-          footer="Verified here means the stage's step count matched the group that ran beside it in lockstep. It is not a check of the arithmetic, which needs the same microbatch computed twice, and nothing recomputes anything yet."
+          footer={VERIFIED_MEANS}
         >
           {/* One row per machine and kind. A machine is paid at every
               settlement (each re-plan, wake and rollback), and the pilot's job
@@ -951,13 +954,19 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(e.node_id) }} />
                   {e.node_id}
-                  <span className="overline text-[8.5px]">{e.kind}</span>
+                  {e.kind === "rejected" ? (
+                    <span className="overline text-[8.5px] text-[var(--crit)]">spot-check failed</span>
+                  ) : (
+                    <span className="overline text-[8.5px]">{e.kind}</span>
+                  )}
                   {e.count > 1 && <span className="num text-[10px] text-[var(--ink-muted)]">{e.count} settlements</span>}
-                  {!e.verified && <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>}
+                  {!e.verified && e.kind !== "rejected" && (
+                    <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>
+                  )}
                 </span>
               }
-              value={e.credits.toFixed(6)}
-              tone={e.credits < 0 ? "hot" : "good"}
+              value={e.kind === "rejected" ? "not paid" : e.credits.toFixed(6)}
+              tone={e.kind === "rejected" ? "crit" : e.credits < 0 ? "hot" : "good"}
             />
           ))}
         </Card>

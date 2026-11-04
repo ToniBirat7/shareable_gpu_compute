@@ -1717,7 +1717,8 @@ class Store:
                        SUM(CASE WHEN verified THEN credits ELSE 0 END) AS verified_credits,
                        SUM(flops)                                  AS flops,
                        SUM(microbatches)                           AS microbatches,
-                       COUNT(*)                                    AS entries
+                       COUNT(*)                                    AS entries,
+                       SUM(CASE WHEN kind = 'rejected' THEN 1 ELSE 0 END) AS refused
                 FROM credits GROUP BY node_id ORDER BY balance DESC
                 """
             ).fetchall()

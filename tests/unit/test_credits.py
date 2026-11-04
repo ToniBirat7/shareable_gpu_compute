@@ -313,6 +313,33 @@ def test_the_two_ways_of_asking_for_a_balance_agree(tmp_path):
         assert mem["microbatches"] == sql["microbatches"], node
         assert mem["balance"] == round(float(sql["balance"]), 6), node
         assert mem["verified_credits"] == round(float(sql["verified_credits"]), 6), node
+        assert mem["refused"] == sql["refused"], node
+
+
+def test_a_refused_stage_is_counted_in_both_balances(tmp_path):
+    """A stage whose arithmetic spot-check failed is paid nothing (#33), and
+    its balance row read like a machine with nothing to verify: 0 of 0, drawn
+    "all" verified, beside a refusal it never mentioned (U32). Both sums count
+    the refusals, and agree on them."""
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(tmp_path / "o.db"))
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    nodes = [s.node_id for s in job.progress.stages.values()]
+    # Before the reports: the last one finishes the run, which settles it.
+    q.spot_check_results = lambda _job: {nodes[0]: {"claimed": 1, "checked": 1, "passed": 0}}
+    for n in nodes:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 2, "tokens_per_step": 1024},
+            {"event": "done", "steps": 24},
+        ], at=300.0)
+    q.settle(job)
+
+    assert q.store is not None
+    in_memory = {r["node_id"]: r for r in q.balances()}
+    in_sql = {r["node_id"]: r for r in q.store.balances()}
+    assert in_memory[nodes[0]]["refused"] == in_sql[nodes[0]]["refused"] == 1
+    assert in_memory[nodes[1]]["refused"] == in_sql[nodes[1]]["refused"] == 0
 
 
 # ───────────────── D22: the overdraft floor ─────────────────

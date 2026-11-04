@@ -101,8 +101,8 @@ export default function Me() {
             unit="credits"
             note={
               totals && totals.verified_credits < totals.credits
-                ? `${totals.verified_credits.toFixed(3)} of that has been spot-checked and confirmed.`
-                : "Every credit here was checked against what your machine's peers reported."
+                ? `${totals.verified_credits.toFixed(3)} of that matched the steps of the machines it ran beside.`
+                : "Every credit here matched the steps of the machines it ran beside."
             }
           />
           <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--line)] pt-4">

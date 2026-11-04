@@ -4732,7 +4732,7 @@ class JobQueue:
         for e in self._credits:
             a = acc.setdefault(e.node_id, {
                 "balance": 0.0, "verified_credits": 0.0,
-                "flops": 0.0, "microbatches": 0.0, "entries": 0.0,
+                "flops": 0.0, "microbatches": 0.0, "entries": 0.0, "refused": 0.0,
             })
             a["balance"] += e.credits
             if e.verified:
@@ -4740,6 +4740,10 @@ class JobQueue:
             a["flops"] += e.flops
             a["microbatches"] += e.microbatches
             a["entries"] += 1
+            # Paid nothing, so invisible in every sum above: counted, or a
+            # refused machine reads as one with nothing to verify (U32).
+            if e.kind == "rejected":
+                a["refused"] += 1
         return sorted(
             (
                 {
@@ -4749,6 +4753,7 @@ class JobQueue:
                     "flops": v["flops"],
                     "microbatches": int(v["microbatches"]),
                     "entries": int(v["entries"]),
+                    "refused": int(v["refused"]),
                 }
                 for n, v in acc.items()
             ),

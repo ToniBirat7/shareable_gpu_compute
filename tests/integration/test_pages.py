@@ -35,6 +35,7 @@ from typing import Any
 import httpx
 import pytest
 
+from daemon.accounting.commit import commit, evidence_from
 from daemon.models.adapter import Tensor, write
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -204,6 +205,33 @@ class DemoPool:
         for node, *_ in MACHINES:
             self.post(f"/workers/{node}/detach", {"node_id": node, "reason": "shutdown"})
 
+    def fail_a_spot_check(self) -> str:
+        """One stage commits to a step, another machine's recomputation does not
+        match it, and the run is cancelled, which settles it (#33)."""
+        job = self.jobs["train"]["job_id"]
+        node = sorted(s["node_id"] for s in self.api.get(f"/jobs/{job}").json()["progress"]["stages"])[0]
+
+        def values(seed: int) -> list[float]:
+            rng = random.Random(seed)
+            return [rng.gauss(0.0, 1.0) for _ in range(256)]
+
+        def claim(flat: list[float]) -> Any:
+            return commit(flat, job_id="", node_id="", step=899, microbatch=0,
+                          layer_start=0, layer_end=30, dtype="float32")
+
+        said = claim(values(1)).as_json()
+        said.pop("job_id")
+        said.pop("node_id")
+        self.post(f"/jobs/{job}/commitments?node_id={node}", said)
+        recomputed = values(2)
+        found = evidence_from(claim(recomputed), recomputed)
+        verdict = self.post(f"/jobs/{job}/verdict",
+                            {"node_id": node, "step": 899, "microbatch": 0, **found.as_json()})
+        assert verdict["ok"] is False, verdict
+        r = self.api.delete(f"/jobs/{job}")
+        assert r.status_code == 200, r.text
+        return node
+
     def progress(self, job: dict[str, Any], node: str, events: list[dict[str, Any]]) -> None:
         self.post(f"/jobs/{job['job_id']}/progress", {"node_id": node, "events": events})
 
@@ -291,6 +319,18 @@ def test_the_links_measured_are_the_links_between_machines(pool: DemoPool) -> No
     not measured yet": the chip counts the links between machines (U42)."""
     dom = pool.dom("/fleet/", "links between machines measured", "to the coordinator")
     assert "all links measured" not in dom
+
+
+def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
+    """A stage whose recomputed step did not match was paid nothing, and the
+    page drew its `rejected` entry as an ordinary green 0, under a footer saying
+    nothing recomputes anything; the ledger read it "all" verified (U32)."""
+    with DemoPool(tmp_path) as pool:
+        pool.fail_a_spot_check()
+        job = pool.dom("/jobs/", "spot-check failed", "not paid", "recomputed on another machine")
+        assert "nothing recomputes anything" not in job
+        ledger = pool.dom("/ledger/", "1 failed a spot-check", "1 refused")
+        assert "1 refused" in ledger
 
 
 @pytest.mark.parametrize(("page", "claims"), [
