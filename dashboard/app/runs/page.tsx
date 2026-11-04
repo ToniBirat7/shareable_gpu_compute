@@ -45,7 +45,9 @@ export default function Runs() {
         </>
       }
     >
-      <div className="mb-5 grid gap-3 sm:grid-cols-3">
+      {/* Two to a row on a phone, the pool's memory across both: one to a row
+          put the first run under three screens' worth of single figures. */}
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Card bodyClass="p-4" rack delay={0}>
           <div className="overline">Training now</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--signal)]">
@@ -65,7 +67,7 @@ export default function Runs() {
             </div>
           )}
         </Card>
-        <Card bodyClass="p-4" rack delay={80}>
+        <Card bodyClass="p-4" rack delay={80} className="col-span-2 sm:col-span-1">
           <div className="overline">Pooled memory</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink)]">
             {fleet ? pooled.toFixed(1) : "-"}

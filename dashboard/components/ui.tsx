@@ -49,7 +49,9 @@ export function Card({
       )}
       <div className={bodyClass}>{children}</div>
       {footer && (
-        <div className="border-t border-[var(--line)] bg-[var(--surface-2)] px-4 py-2 text-[11px] leading-relaxed text-[var(--ink-3)]">
+        // Rounded to the card inside its border: square, it painted over the
+        // card's two bottom corners.
+        <div className="rounded-b-[calc(var(--radius-card)-1px)] border-t border-[var(--line)] bg-[var(--surface-2)] px-4 py-2 text-[11px] leading-relaxed text-[var(--ink-3)]">
           {footer}
         </div>
       )}
