@@ -2119,6 +2119,26 @@ def rng_state() -> dict[str, Any]:
     return out
 
 
+def restore_detector(detector: Any, saved: Any, args: Any) -> bool:
+    """Take back the baseline a checkpoint wrote, where it still describes this run.
+
+    Only on a resume at or after the step it was written at: a rewind, or a
+    rollback stepping past a spike's windows, resumes before it, and the
+    baseline of weights that no longer exist would call ordinary losses there
+    a spike, which is why `SpikeDetector.reset` exists.
+    """
+    if not isinstance(saved, dict) or getattr(args, "skip_steps", 0) > 0:
+        return False
+    try:
+        step, ema, seen = int(saved["step"]), float(saved["ema"]), int(saved["seen"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if step > args.start_step or not math.isfinite(ema) or seen < 0:
+        return False
+    detector.ema, detector.seen = ema, seen
+    return True
+
+
 def restore_rng(state: dict[str, Any]) -> list[str]:
     """Put every generator back. Returns which ones were restored.
 
@@ -2172,7 +2192,7 @@ def restore_rng(state: dict[str, Any]) -> list[str]:
 
 
 def _write_adapter(
-    model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None
+    model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None, detector: Any = None,
 ) -> None:
     """Save and announce, or announce that saving failed.
 
@@ -2216,8 +2236,14 @@ def _write_adapter(
         rng_error = ""
         if checkpoint:
             try:
+                state = rng_state()
+                # The spike detector's baseline too, at the step it was written
+                # at (T19): restarted at every launch, it saw only NaN for the
+                # 50 steps after every nightly wake.
+                if detector is not None:
+                    state["spike"] = {"step": step, **detector.as_json()}
                 with whole(_rng_path(args)) as tmp:
-                    tmp.write_text(json.dumps(rng_state()))
+                    tmp.write_text(json.dumps(state))
             except Exception as exc:  # noqa: BLE001 - the shard is already safe
                 rng_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
@@ -2924,12 +2950,15 @@ def train(args, device: torch.device) -> int:
         path = _rng_path(args)
         if path.exists():
             try:
-                back = restore_rng(json.loads(path.read_text()))
+                saved = json.loads(path.read_text())
+                back = restore_rng(saved)
             except Exception as exc:  # noqa: BLE001 - a worse resume, not a failed one
                 note(f"  could not restore randomness from {path.name}: "
                      f"{type(exc).__name__}: {exc}")
             else:
                 note(f"  restored randomness: {', '.join(back) or 'nothing usable'}")
+                if detector is not None and restore_detector(detector, saved.get("spike"), args):
+                    note(f"  restored the spike detector's baseline ({detector.seen} steps seen)")
     lr_at = lr_schedule(
         args.lr, args.steps, args.warmup_steps, args.min_lr_ratio,
         kind=args.lr_schedule, decay_steps=args.decay_steps,
@@ -3221,7 +3250,7 @@ def train(args, device: torch.device) -> int:
         # end, because the end is exactly what a dead node never reaches.
         if _checkpoint_due(args, step):
             with acct.spend("disk"):
-                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
+                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt, detector=detector)
 
         # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at
         # the barrier still leaves the step it reached recoverable - the sync

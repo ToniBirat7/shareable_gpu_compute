@@ -2210,6 +2210,43 @@ def test_a_checkpoint_writes_its_generators_beside_the_shard(tmp_path, model):
     assert not rng.exists()
 
 
+def test_the_spike_detector_resumes_where_its_checkpoint_left_it(tmp_path, model):
+    """It restarted its EMA and its 50-step warmup at every launch, so for 50
+    steps after each nightly wake only a NaN was seen (T19). Its baseline goes
+    beside the shard, and comes back only on a resume at or after the step it
+    was written at: a rewind's weights are not the ones it describes."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from daemon.scheduler.spike import SpikeDetector
+
+    args = SimpleNamespace(
+        adapter_out=str(tmp_path / "stage0.safetensors"),
+        job_id="j", stage_idx=0, mode="lora", model_dir="m",
+        lora_rank=4, lora_alpha=8, lora_target_names=[],
+        layer_start=0, layer_end=1,
+    )
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    seen = SpikeDetector(threshold=3.0, warmup=50)
+    for i in range(80):
+        seen.observe(i, 2.0)
+    trainer._write_adapter(model, args, step=79, checkpoint=True, detector=seen)
+    saved = _json.loads((tmp_path / "stage0.rng.json").read_text())["spike"]
+    assert saved["step"] == 79 and saved["seen"] == 80
+
+    woke = SpikeDetector(threshold=3.0, warmup=50)
+    assert trainer.restore_detector(woke, saved, SimpleNamespace(start_step=80, skip_steps=0))
+    assert (woke.seen, woke.ema) == (80, seen.ema)
+    # Past its warmup at once: a jump the first step after the wake is seen.
+    assert woke.observe(80, 9.0) is not None
+    for after in (SimpleNamespace(start_step=60, skip_steps=0),   # a rewind
+                  SimpleNamespace(start_step=80, skip_steps=20)):  # a spike's rollback
+        fresh = SpikeDetector(threshold=3.0, warmup=50)
+        assert not trainer.restore_detector(fresh, saved, after)
+        assert fresh.seen == 0
+    assert not trainer.restore_detector(SpikeDetector(), {"step": "x"}, SimpleNamespace(start_step=80))
+
+
 def test_the_scan_guard_is_sized_on_the_holdout_and_not_on_the_lease():
     """The defect that killed O1's rerun at step 259.
 
