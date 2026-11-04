@@ -231,7 +231,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | U44 | `dashboard/app/globals.css:75` | The eight machine colours fail colour-blind separation in both themes (worst adjacent pair OKLab ΔE 2.1 dark, `#f2637e` and `#3fbf7f`; 4.0 light; floor 6, target 8), the dark steps sit outside the lightness band, and five of the eight are the status colours' exact hexes (signal, hot, good, warn, crit), so a laptop is marked in the error red | Fixed on claude/backlog-2: the owner chose (a). The same eight families re-stepped per theme, each at least OKLab dE 10 from every status token, inside the chart band at 3:1 on both card surfaces, ordered so neighbours stay apart (worst neighbouring pair dE 14.2 colour-blind and 16.9 normal in dark, 12.1 and 16.7 in light; the dataviz validator passes every check in both themes). Any two machines can still meet, and the closest pairs are below the floor; a machine's name is always beside its colour |
 | M1 | `daemon/api/server.py`, `daemon/coordinator.py` | Two apps: most Python tests build the legacy one, so the shipped app's wiring is barely tested (how M9 hid) | Open |
 | W25, D23, M7 | `worker/src/main.rs`, `worker/src/client.rs`, `daemon/api/orchestrator.py`, `daemon/scheduler/jobs.py` | Modules of 3,000 to 5,000 lines with repeated helpers; split by service | Open |
-| M8 | `dashboard/lib/orchestrator.ts` | Unused types and exports used only in their own file | Open |
+| M8 | `dashboard/lib/orchestrator.ts` | Unused types and exports used only in their own file | Fixed e7accd7 |
 
 ## Dead code to remove
 
