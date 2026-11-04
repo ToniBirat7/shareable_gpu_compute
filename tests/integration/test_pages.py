@@ -659,6 +659,29 @@ def test_a_config_that_is_not_json_is_said_under_it(pool: DemoPool) -> None:
     assert "paste the file" in said
 
 
+def test_an_invitation_handed_out_can_be_taken_back(tmp_path: Path) -> None:
+    """An invitation lived only in the coordinator's store: once handed out, a
+    code on a projector let machines in for the day whatever happened in the
+    room, and nothing listed what was out (F6)."""
+    with DemoPool(tmp_path, seed=False) as p:
+        p.post("/invites", {"tier": 2, "ttl_s": 3600})
+        said = p.measure("/fleet/", (
+            "(async () => {"
+            " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+            " const back = () => [...document.querySelectorAll('button')]"
+            ".find((b) => b.textContent === 'Take back');"
+            " for (let i = 0; i < 200 && !(back() && Object.keys(back()).some((k) => k.startsWith('__reactProps'))); i++)"
+            " await sleep(50);"
+            " const left = document.body.innerText.includes('an hour left');"
+            " back().click();"
+            " for (let i = 0; i < 200 && !document.body.innerText.includes('Taken back'); i++) await sleep(50);"
+            " return [left, document.body.innerText.includes('Taken back'), !!back()];"
+            "})()"), "Handed out")
+        invites = p.api.get("/invites").json()["invites"]
+    assert said == [True, True, False]
+    assert [i["state"] for i in invites] == ["revoked"]
+
+
 def test_a_job_is_previewed_before_it_is_made(pool: DemoPool) -> None:
     """Whether a job fitted, on which machines and at what cost was learnt by
     submitting it, and one that did not fit stayed on everyone's list as a
