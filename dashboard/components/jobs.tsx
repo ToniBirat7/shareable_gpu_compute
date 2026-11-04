@@ -716,7 +716,17 @@ function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> })
         <Copyable label="Ask for it as" text={job.model_name} />
       </div>
       {job.state === "running" ? (
-        <Link href="/chat" className="btn mt-3">Open Chat</Link>
+        <>
+          {serve.answering !== undefined && (
+            // Without it a full model and an idle one read the same (F11).
+            <p className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
+              <span className="num">{serve.answering}</span> of <span className="num">{serve.slots}</span>{" "}
+              {serve.slots === 1 ? "conversation" : "conversations"} being answered
+              {serve.waiting ? <>, <span className="num">{serve.waiting}</span> waiting for a row</> : ", nobody waiting"}.
+            </p>
+          )}
+          <Link href="/chat" className="btn mt-3">Open Chat</Link>
+        </>
       ) : (
         <p className="mt-3 text-[13px] text-[var(--ink-muted)]">It answers once every stage has loaded.</p>
       )}

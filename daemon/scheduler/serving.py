@@ -168,6 +168,14 @@ class Serving:
         with self._lock:
             return len(self._waiting.get(job_id) or ())
 
+    def load(self, job_id: str) -> dict[str, int]:
+        """Conversations a stage is answering now and requests still waiting
+        for a row (F11): a full model and an idle one read the same without it.
+        """
+        with self._lock:
+            answering = sum(1 for a in self._open.values() if a.job_id == job_id and a.taken_by)
+            return {"answering": answering, "waiting": len(self._waiting.get(job_id) or ())}
+
     def _end(self, gone: list[Ask], why: str, status: int | None = None) -> None:
         for a in gone:
             a.loop.call_soon_threadsafe(a.events.put_nowait, {

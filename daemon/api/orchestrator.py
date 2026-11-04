@@ -1327,11 +1327,13 @@ def _listed_json_locked(job: Job) -> dict[str, Any]:
 
 
 def _served_shape(job: Job) -> dict[str, int] | None:
-    """`{slots, context}` for a served model, None for any other job."""
+    """`{slots, context, answering, waiting}` for a served model, None for any
+    other job. The queue's lock is its own and takes no other, so this is safe
+    under the registry's."""
     if not job.serves or job.generate is None:
         return None
     blob = json.loads(job.generate)
-    return {"slots": int(blob["slots"]), "context": int(blob["context"])}
+    return {"slots": int(blob["slots"]), "context": int(blob["context"]), **_serving.load(job.job_id)}
 
 
 def _job_json_locked(job: Job) -> dict[str, Any]:

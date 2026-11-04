@@ -103,7 +103,7 @@ async def test_a_served_model_says_so_on_its_job():
     async with _app() as c:
         job_id, _ = await _serve(c, batch=4)
         job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
-        assert job["serve"] == {"slots": 4, "context": 256}
+        assert job["serve"] == {"slots": 4, "context": 256, "answering": 0, "waiting": 0}
         listed = (await c.get("/api/v1/jobs")).json()["jobs"]
         assert [j["serve"] for j in listed if j["job_id"] == job_id] == [job["serve"]]
         r = await c.post("/api/v1/jobs", json={

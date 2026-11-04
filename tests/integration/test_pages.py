@@ -720,6 +720,17 @@ def test_a_finished_job_says_how_it_scored_on_both_its_pages(tmp_path: Path) -> 
         assert re.search(r"Evaluation\s+scored by a machine of the pool once the run finished\s+Not evaluated yet\.", shown)
 
 
+def test_a_served_model_says_how_full_it_is(tmp_path: Path) -> None:
+    """The serving card said how many conversations a model takes at once and
+    not how many it had, so a full model and an idle one read the same (F11)."""
+    with DemoPool(tmp_path) as p:
+        job = p.jobs["served"]
+        for n in {s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]}:
+            p.progress(job, n, [{"event": "ready"}, {"event": "connected"}])
+        shown = p.measure(f"/jobs/?job={job['job_id']}", "document.body.innerText", "being answered")
+    assert "0 of 2 conversations being answered, nobody waiting." in shown
+
+
 def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:
     """A key for the served models was `dscp coordinator key add` in a
     terminal, so an owner handed out the operator token, which opens

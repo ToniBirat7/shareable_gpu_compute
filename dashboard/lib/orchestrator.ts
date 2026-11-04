@@ -324,7 +324,8 @@ export interface Job {
   /** A served model (`mode: generate`, kept loaded to answer requests): how
    *  many conversations it holds at once, each up to `context` tokens. Null
    *  for every other job; absent from a coordinator older than U38. */
-  serve?: { slots: number; context: number } | null;
+  /** A served model's shape, and its load now (F11). */
+  serve?: { slots: number; context: number; answering?: number; waiting?: number } | null;
   /** Rejected with its resume point frozen: the operator can put it back to
    *  sleep there (D24's way back, `POST /jobs/{id}/revive`). */
   revivable?: boolean;

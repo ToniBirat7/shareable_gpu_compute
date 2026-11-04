@@ -1001,11 +1001,12 @@ A model split across the pool answers at the coordinator's own address, in the s
 A serving job is placed like any generation job and then stays loaded until it is cancelled (`DELETE /api/v1/jobs/{id}`).
 `/v1/models` lists the models with a serving job that has not ended; `model` in a request is that job's `model_name`.
 `seq_len` is the context the placement is sized for, prompt and answer together: a longer prompt is refused with 400 `context_length_exceeded`, and `max_tokens` is cut to what is left.
+The job's JSON carries `serve`: `{slots, context, answering, waiting}`, the conversations it takes at once, their length, how many a stage is answering now and how many wait for a row (F11); null on any other job.
 
 Point a client at it by changing the base URL:
 
     from openai import OpenAI
-    client = OpenAI(base_url="http://<coordinator>:47615/v1", api_key="<operator token>")
+    client = OpenAI(base_url="http://<coordinator>:47615/v1", api_key="<a key, from Chat or dscp coordinator key add>")
     for chunk in client.chat.completions.create(model="SmolLM2-360M-Instruct", stream=True,
                                                 messages=[{"role": "user", "content": "Hello"}]):
         ...
