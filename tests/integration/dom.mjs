@@ -28,12 +28,18 @@ const portFile = join(profile, "DevToolsActivePort");
 rmSync(portFile, { force: true });
 const chrome = spawn(
   browser,
-  ["--headless", "--disable-gpu", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"],
+  // No component updates or background fetches: a page test needs neither,
+  // and each launch left a url_fetcher folder in TMPDIR, 900 a run of the file.
+  ["--headless", "--disable-gpu", "--no-first-run", "--disable-component-update",
+   "--disable-background-networking", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"],
   { stdio: "ignore" },
 );
 const exited = new Promise((r) => chrome.on("exit", r));
-const done = (code) => {
+// Exits once the browser has: killed and left at once, it never removed the
+// url_fetcher folder it keeps in TMPDIR.
+const done = async (code) => {
   chrome.kill("SIGTERM");
+  await Promise.race([exited, sleep(5000)]);
   process.exit(code);
 };
 
