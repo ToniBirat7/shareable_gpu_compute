@@ -20,6 +20,7 @@ const NAV = [
   { href: "/me", label: "Mine", icon: LaptopMinimal, hint: "your machine" },
   { href: "/chat", label: "Chat", icon: MessageSquare, hint: "ask a served model" },
 ];
+const PUBLIC = NAV.findIndex((n) => n.href === "/runs");
 
 /** The same destinations, as a strip, for a screen too narrow for the column.
  *
@@ -31,27 +32,35 @@ export function RailStrip() {
   return (
     <nav
       aria-label="Sections"
-      className="flex gap-1 overflow-x-auto border-b border-[var(--line)] bg-[var(--surface)] px-3 py-2 md:hidden"
+      className="flex flex-wrap gap-x-3 gap-y-1 border-b border-[var(--line)] bg-[var(--surface)] px-3 py-2 md:hidden"
     >
-      {NAV.map(({ href, label, icon: Icon }) => {
-        const active = href === "/" ? path === "/" : path.startsWith(href);
-        return (
-          <Link
-            key={href}
-            href={href}
-            aria-current={active ? "page" : undefined}
-            className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-[12px] transition-colors ${
-              active
-                ? "bg-[var(--surface-3)] text-[var(--ink)]"
-                : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"
-            }`}
-          >
-            <Icon size={14} strokeWidth={active ? 2.2 : 1.8} aria-hidden
-                  className={active ? "text-[var(--signal)]" : ""} />
-            {label}
-          </Link>
-        );
-      })}
+      {/* Wrapped, not scrolled: a strip that scrolled sideways put Mine and
+          Chat, the half a contributor opens on a phone, past the edge with
+          nothing to say they were there (F25). It breaks where the rail's two
+          halves meet, so a phone shows the operator's row and the public one. */}
+      {[NAV.slice(0, PUBLIC), NAV.slice(PUBLIC)].map((half) => (
+        <div key={half[0].href} className="flex gap-1">
+          {half.map(({ href, label, icon: Icon }) => {
+            const active = href === "/" ? path === "/" : path.startsWith(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-[12px] transition-colors ${
+                  active
+                    ? "bg-[var(--surface-3)] text-[var(--ink)]"
+                    : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"
+                }`}
+              >
+                <Icon size={14} strokeWidth={active ? 2.2 : 1.8} aria-hidden
+                      className={active ? "text-[var(--signal)]" : ""} />
+                {label}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
     </nav>
   );
 }

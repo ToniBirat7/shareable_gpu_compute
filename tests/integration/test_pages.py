@@ -48,6 +48,11 @@ BROWSER = next(
 )
 CONFIG = ROOT / "tests" / "fixtures" / "configs" / "smollm2-135m.json"
 VERSION = "0.12.10"
+# A phone held upright, in CSS pixels, and the height of its first screen.
+PHONE, SCREEN = 400, 860
+# Where the card titled `t` begins on the page, in CSS pixels from the top.
+CARD_TOP = ("(t => { const h = [...document.querySelectorAll('h2')].find(e => e.textContent === t);"
+            " return h ? h.getBoundingClientRect().top + scrollY : null; })")
 # What one laptop's worker says is wrong with it, as a worker says it: the
 # catalogue's code, with the sentence and remedy filled in on that machine.
 LOW_DISK = {
@@ -253,16 +258,24 @@ class DemoPool:
                         c.post("/workers/heartbeat", json={"node_id": node})
                 self._stop.wait(4)
 
-    def dom(self, path: str, *texts: str, ms: int = 8000) -> str:
+    def dom(self, path: str, *texts: str, ms: int = 8000, width: int = 0, expr: str = "") -> str:
         """The page's DOM as soon as it holds every one of `texts`, else after
-        `ms`. All of them, not the first: a page fills from several requests."""
+        `ms`. All of them, not the first: a page fills from several requests.
+        With `width` the window is that wide; with `expr` the result is that
+        expression's value, as JSON, instead of the DOM."""
         assert BROWSER is not None
+        args = [str(ms)] + ([str(width), expr] if width or expr else [])
         with tempfile.TemporaryDirectory(dir=self.work) as profile:
             out = subprocess.run(
-                ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), str(ms)],
+                ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), *args],
                 capture_output=True, timeout=60, check=True,
             )
         return out.stdout.decode()
+
+    def measure(self, path: str, expr: str, *texts: str, width: int = PHONE) -> Any:
+        """What `expr` says of `path` laid out `width` pixels wide, once the
+        page holds every one of `texts`."""
+        return json.loads(self.dom(path, *texts, width=width, expr=expr))
 
 
 ready = WEB.joinpath("index.html").is_file() and BROWSER is not None and shutil.which("node")
@@ -431,3 +444,28 @@ if __name__ == "__main__":
                 time.sleep(3600)
         except KeyboardInterrupt:
             pass
+
+
+def test_every_section_is_in_reach_on_a_phone(pool: DemoPool) -> None:
+    """The strip of sections ran off a phone's right edge, so Mine and Chat,
+    the half a contributor opens on a phone, sat behind a sideways scroll that
+    nothing showed was there (F25)."""
+    width, scroll, links = pool.measure("/", (
+        "[innerWidth, document.documentElement.scrollWidth,"
+        " [...document.querySelectorAll('nav[aria-label=Sections] a')]"
+        ".map(a => [a.textContent, a.getBoundingClientRect().right])]"), f"{TRAINING} loss")
+    assert scroll <= width
+    assert {"Mine", "Chat"} <= {name for name, _ in links}
+    assert [name for name, right in links if right > width] == []
+
+
+def test_a_phone_opens_on_the_work_and_not_on_the_form(pool: DemoPool) -> None:
+    """On a phone the Desk's training run began below the first screen,
+    under four figures stacked one to a row, and Jobs put the form for a new
+    job ahead of the job it had open (F25)."""
+    desk = pool.measure("/", f"{CARD_TOP}({json.dumps(TRAINING + ' loss')})", f"{TRAINING} loss")
+    assert desk is not None and desk < SCREEN
+    form, job = pool.measure(
+        "/jobs/", f"[{CARD_TOP}('Submit a job'), {CARD_TOP}({json.dumps(TRAINING)})]",
+        "Submit a job", f">{TRAINING}</h2>")
+    assert job is not None and form is not None and job < form

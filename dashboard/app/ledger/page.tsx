@@ -42,7 +42,7 @@ export default function LedgerPage() {
         </>
       }
     >
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Nodes with a balance" value={data?.nodes ?? "-"}
               sub={data ? `${earners.length} in credit` : unknown} />
         <Stat label="Work metered" value={data ? compact(totalFlops) : "-"} unit={data ? "FLOP" : undefined}

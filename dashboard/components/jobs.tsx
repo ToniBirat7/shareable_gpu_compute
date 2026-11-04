@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import useSWR, { mutate } from "swr";
-import { Card, Chip, Empty, Row, Span } from "@/components/ui";
+import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
@@ -341,7 +341,7 @@ function OuterSync({ job }: { job: Job }) {
           every {sync.every} steps
         </span>
       </div>
-      <div className="grid gap-x-6 sm:grid-cols-2">
+      <RowPairs>
         <Row label="Outer steps applied" value={sync.outer_step ?? 0} />
         <Row
           label="Drift"
@@ -354,7 +354,7 @@ function OuterSync({ job }: { job: Job }) {
           }
           tone={sync.drift === null || sync.drift === undefined ? "warn" : "ink"}
         />
-      </div>
+      </RowPairs>
       {settled.length > 0 && (
         <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
           Last step averaged group{settled.length > 1 ? "s" : ""}{" "}
@@ -900,7 +900,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             the bug this exists to make visible: `mode` once reached the Job and
             the trainer and nothing in between, so no submitted job could
             pre-train while every report about it looked ordinary. */}
-        <div className="mt-1 mb-3 grid gap-x-6 sm:grid-cols-2">
+        <RowPairs className="mt-1 mb-3">
           {job.mode && (
             <Row
               label="Workload"
@@ -928,7 +928,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
             // activation and gradient between stages was rounded to 8 bits.
             <Row label="Between stages" value="int8, a scale per token" />
           )}
-        </div>
+        </RowPairs>
         {stages.length > 0 && job.plan && <PlanBar groups={job.plan.assignments} layers={job.layers} />}
         {job.mode !== "generate" && job.plan && (
           <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-[var(--ink-3)]">
@@ -947,7 +947,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         <OuterSync job={job} />
         {/* One stage a group has no boundary to describe. */}
         {job.plan && job.plan.stages_per_group > 1 && (
-          <div className="mt-3 grid gap-x-6 sm:grid-cols-2">
+          <RowPairs className="mt-3">
             <Row label="Activation per boundary" value={`${compact(job.plan.activation_bytes)}B`} />
             <Row
               label="Slowest boundary"
@@ -960,7 +960,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
               }
               tone={job.plan.slowest_boundary_seconds === null ? "warn" : "ink"}
             />
-          </div>
+          </RowPairs>
         )}
       </Card>
 

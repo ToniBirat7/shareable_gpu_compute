@@ -1,10 +1,12 @@
 // The DOM of a page after its scripts have run, from a headless Chromium
 // driven over the DevTools protocol. No dependency: Node's own WebSocket.
 //
-//   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>]
+//   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>] [<width>] [<expr>]
 //
 // Prints the DOM as soon as <text> is in it, else after <ms> (8000) with
-// whatever it holds. <text> may be several lines, each of which must be there:
+// whatever it holds. With <width>, the page is laid out in a window that wide
+// (a phone, say); with <expr>, what is printed is that expression's value, as
+// JSON, instead of the DOM, which is how a layout is measured. <text> may be several lines, each of which must be there:
 // a page fills from several requests, and waiting for one of them and then
 // asserting on another is a race. `chromium --dump-dom --virtual-time-budget` cannot do
 // this for a page that keeps an event stream open: virtual time does not
@@ -13,7 +15,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-const [browser, profile, url, text = "", ms = "8000"] = process.argv.slice(2);
+const [browser, profile, url, text = "", ms = "8000", width = "", expr = ""] = process.argv.slice(2);
 const sleep = (t) => new Promise((r) => setTimeout(r, t));
 const deadline = Date.now() + Number(ms);
 const wanted = text.split("\n").filter(Boolean);
@@ -55,6 +57,9 @@ const send = (method, params = {}) =>
     ws.send(JSON.stringify({ id: next, method, params }));
   });
 
+if (width) {
+  await send("Emulation.setDeviceMetricsOverride", { width: Number(width), height: 860, deviceScaleFactor: 1, mobile: false });
+}
 await send("Page.navigate", { url });
 let dom = "";
 for (;;) {
@@ -62,6 +67,10 @@ for (;;) {
   const got = await send("Runtime.evaluate", { expression: "document.documentElement.outerHTML", returnByValue: true });
   dom = got?.result?.value ?? "";
   if ((wanted.length && wanted.every((w) => dom.includes(w))) || Date.now() > deadline) break;
+}
+if (expr) {
+  const got = await send("Runtime.evaluate", { expression: `JSON.stringify(${expr})`, returnByValue: true });
+  dom = got?.result?.value ?? "null";
 }
 process.stdout.write(dom);
 // Closed rather than killed, so that what the page stored is on disk.

@@ -179,6 +179,17 @@ export function Stale({ error }: { error: unknown }) {
 
 /** A label and a figure on one ruled line. The table for things that are not
  *  a table. */
+/** Rows in two columns from `sm` up. A Row drops its rule as the last child,
+ *  but in two columns the left half of a full last pair is on the last line
+ *  too, and kept a rule under half the card. */
+export function RowPairs({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={`grid gap-x-6 sm:grid-cols-2 sm:[&>:nth-child(odd):nth-last-child(2)]:border-0 ${className}`}>
+      {children}
+    </div>
+  );
+}
+
 export function Row({
   label, value, tone = "ink",
 }: { label: ReactNode; value: ReactNode; tone?: keyof typeof TONE }) {
