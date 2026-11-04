@@ -286,6 +286,13 @@ def _before_any_answer(page: str) -> str:
     return " ".join(text.split())
 
 
+def test_the_links_measured_are_the_links_between_machines(pool: DemoPool) -> None:
+    """"All links measured" sat above cards that each said "to the coordinator:
+    not measured yet": the chip counts the links between machines (U42)."""
+    dom = pool.dom("/fleet/", "links between machines measured", "to the coordinator")
+    assert "all links measured" not in dom
+
+
 @pytest.mark.parametrize(("page", "claims"), [
     ("/ledger/", ["Nothing has settled yet", "Nothing earned yet", "0 FLOP"]),
     ("/chat/", ["Nothing is being served", "nothing is being served"]),
@@ -319,6 +326,7 @@ def test_an_empty_evening_reads_as_a_pool_at_rest(evening: DemoPool) -> None:
     fleet = evening.dom("/fleet/", "Nobody is attached right now", "1 run is resting", ms=40000)
     assert "Nobody is attached right now" in fleet and "1 run is resting" in fleet
     assert "No workers have joined" not in fleet
+    assert "links measured" not in fleet and "links between machines" not in fleet  # no link (U42)
     desk = evening.dom("/", "nobody is attached right now", f"{TRAINING} loss")
     assert "nobody is attached right now" in desk
     # And the run resting for the night keeps its curve on the Desk, ahead of

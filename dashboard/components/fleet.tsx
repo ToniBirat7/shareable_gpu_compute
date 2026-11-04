@@ -218,12 +218,16 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
       // last answer: said in the note, not with a block reading "cannot reach"
       // above the very cards it reached a moment ago.
       note={data ? (error ? "not answering; its last answer" : `${data.dispatchable} of ${data.count} dispatchable`) : undefined}
+      // Links between machines, which the probes measure. Not the link to the
+      // coordinator each card shows, which only a sync upload times: "all links
+      // measured" above cards reading "not measured yet" was both (U42). And
+      // none at all with fewer than two machines, where there is no link.
       right={
-        data && data.unmeasured_links > 0 ? (
-          <Chip tone="warn">{data.unmeasured_links} links unmeasured</Chip>
-        ) : data ? (
-          <Chip tone="good">all links measured</Chip>
-        ) : null
+        !data || data.workers.length < 2 ? null : data.unmeasured_links > 0 ? (
+          <Chip tone="warn">{data.unmeasured_links} links between machines unmeasured</Chip>
+        ) : (
+          <Chip tone="good">links between machines measured</Chip>
+        )
       }
       bodyClass="p-4"
       footer={

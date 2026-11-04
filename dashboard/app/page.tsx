@@ -186,7 +186,7 @@ export default function Desk() {
           {fleet && (
             <Card title="Links">
               <Row
-                label="Measured"
+                label="Measured between machines"
                 value={
                   fleet.unmeasured_links === 0
                     ? "all"
