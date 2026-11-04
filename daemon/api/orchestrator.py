@@ -3696,14 +3696,17 @@ def _corpus_builder(job: Job, scratch: Path) -> list[str] | None:
     """
     if not job.dataset or not str(json.loads(job.dataset).get("source", "")).startswith("file:"):
         return None
-    # A job's `model_name` is used verbatim as a path under `models/`; here it
-    # is a name or it is not looked up.
-    if Path(job.model_name).name != job.model_name:
+    # A name, or a Hub id `org/name`; anything else is not looked up.
+    parts = Path(job.model_name).parts
+    if not 1 <= len(parts) <= 2 or Path(job.model_name).is_absolute() or ".." in parts:
         return None
     home = Path(os.environ.get("DSCP_HOME") or Path.home() / ".dscp")
-    # Where a worker on this machine keeps its models, said the way it says it.
+    # Where a worker on this machine keeps its models, said the way it says it,
+    # and looked up as it looks: a Hub id's own folder, or the copy kept under
+    # its basename (U19, `local_model_dir` in worker/src/main.rs).
     models = Path(os.environ.get("DSCP_MODEL_DIR") or home / "models").expanduser()
-    model_dir = models / job.model_name
+    exact = models / job.model_name
+    model_dir = exact if exact.exists() else models / parts[-1]
     if not any((model_dir / f).exists() for f in ("tokenizer.json", "tokenizer_config.json")):
         return None
     python = _python_with_transformers(home)

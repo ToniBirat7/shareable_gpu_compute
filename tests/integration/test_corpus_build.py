@@ -177,8 +177,14 @@ def test_what_this_machine_cannot_build_is_left_to_a_worker(tmp_path, monkeypatc
     # Not an upload: the documents are not on this machine.
     assert api._corpus_builder(job(source="hf:HuggingFaceFW/fineweb-edu"), scratch) is None
     assert api._corpus_builder(job(source=""), scratch) is None
-    # A name that is a path is not looked up.
-    assert api._corpus_builder(job(model="org/SmolLM2-135M"), scratch) is None
+    # A Hub id finds the copy kept under its basename, as a worker does (U19).
+    command = api._corpus_builder(job(model="HuggingFaceTB/SmolLM2-135M"), scratch)
+    assert command is not None
+    assert command[command.index("--model-dir") + 1] == str(tmp_path / "models" / "SmolLM2-135M")
+    # A name that is a path out of `models/` is not looked up.
+    assert api._corpus_builder(job(model="../SmolLM2-135M"), scratch) is None
+    assert api._corpus_builder(job(model="a/b/SmolLM2-135M"), scratch) is None
+    assert api._corpus_builder(job(model="/SmolLM2-135M"), scratch) is None
     # No Python here that can tokenise.
     monkeypatch.setattr(api, "_python_with_transformers", lambda home: None)
     assert api._corpus_builder(job(), scratch) is None

@@ -903,6 +903,29 @@ fn models_dir() -> PathBuf {
     std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join("models"))
 }
 
+/// Where a job's model is on this machine, and so where it is fetched to.
+///
+/// `models/<name>`, or for a Hub id (`org/name`) a copy already at
+/// `models/<name>` without the organisation, which is how a model placed by
+/// hand or submitted by basename is kept (U19). Without the second, a machine
+/// holding the model fetched all of it again beside itself.
+fn local_model_dir(model_name: &str) -> PathBuf {
+    local_model_dir_in(&models_dir(), model_name)
+}
+
+fn local_model_dir_in(root: &std::path::Path, model_name: &str) -> PathBuf {
+    let exact = root.join(model_name);
+    if !exact.exists() {
+        if let Some((_, base)) = model_name.rsplit_once('/') {
+            let short = root.join(base);
+            if !base.is_empty() && short.exists() {
+                return short;
+            }
+        }
+    }
+    exact
+}
+
 /// Free and total gigabytes on the filesystem holding `path`.
 ///
 /// `df` rather than a crate: this is one number, on three platforms, and a
@@ -2800,7 +2823,7 @@ fn answer_challenge(
         return Err(format!("no trainer at {}", script.display()));
     }
 
-    let model_dir = models_dir().join(&ch.model_name);
+    let model_dir = local_model_dir(&ch.model_name);
     if !model_dir.exists() {
         // Not an error worth shouting about: a machine that has never held this
         // model has nothing to verify with, and fetching several gigabytes to
@@ -2995,7 +3018,7 @@ fn launch_eval(
             script.display()
         ));
     }
-    let model_dir = models_dir().join(&e.model_name);
+    let model_dir = local_model_dir(&e.model_name);
     if !model_dir.exists() {
         eprintln!("  no weights at {}; fetching", model_dir.display());
         fetch_model(&e.model_name, &model_dir)?;
@@ -3167,7 +3190,7 @@ fn trainer_command(
             script.display()
         ));
     }
-    let model_dir = models_dir().join(&a.model_name);
+    let model_dir = local_model_dir(&a.model_name);
     if !model_dir.exists() {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
@@ -4941,6 +4964,21 @@ fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hub_id_finds_the_copy_kept_under_its_basename() {
+        let root = std::env::temp_dir().join(format!("dscp-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Nothing here: the Hub id's own path, which is where it is fetched to.
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("HuggingFaceTB/SmolLM2-360M"));
+        std::fs::create_dir_all(root.join("SmolLM2-360M")).unwrap();
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("SmolLM2-360M"));
+        assert_eq!(local_model_dir_in(&root, "SmolLM2-360M"), root.join("SmolLM2-360M"));
+        // A copy under the Hub id's own path is the one used.
+        std::fs::create_dir_all(root.join("HuggingFaceTB/SmolLM2-360M")).unwrap();
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("HuggingFaceTB/SmolLM2-360M"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_coordinator_restarting_does_not_end_the_agent() {
