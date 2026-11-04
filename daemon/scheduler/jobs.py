@@ -1919,6 +1919,10 @@ class JobQueue:
                                 resume_step=at_step, was=a.resume_step,
                             )
                             a = dataclasses.replace(a, resume_step=at_step)
+                    # From here this group trains again, so its curves forget
+                    # what it trains over (T18).
+                    if a.resume_step >= 0 and job.progress.rewind_group(a.group_id, a.resume_step):
+                        self._persist(job, progress=True)
                     # Recorded because it makes the plan binding. A worker that
                     # has fetched this is already loading weights, which takes
                     # a cold minute and reports nothing, so re-planning the job

@@ -1214,8 +1214,18 @@ class Store:
             for kind, series_by_group in curves:
                 for gid, series in series_by_group.items():
                     key = (job.job_id, kind, gid)
-                    # A curve only grows at its end, or thins.
+                    # A curve only grows at its end, or thins, or is rewound
+                    # (T18), when what it trains again is deleted first.
                     last, stride = self._curves.get(key, (-1, 0))
+                    cut = getattr(series, "cut_from", None)
+                    if cut is not None:
+                        self._db.execute(
+                            "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
+                            "AND kind = ? AND step >= ?",
+                            (job.job_id, gid, kind, cut),
+                        )
+                        last = min(last, cut - 1)
+                        series.cut_from = None
                     self._db.executemany(
                         "INSERT OR REPLACE INTO losses "
                         "(job_id, group_id, step, loss, kind) VALUES (?,?,?,?,?)",

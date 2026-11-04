@@ -95,6 +95,9 @@ class LossSeries:
         self.stride = 1
         self.points: list[tuple[int, float]] = []
         self.last_step = -1
+        # The first step whose stored points a rewind voided and the store has
+        # not yet deleted, or None. The store appends only past what it wrote.
+        self.cut_from: int | None = None
 
     def add(self, step: int, loss: float) -> bool:
         """Record a step. Returns False for a step already seen.
@@ -111,6 +114,22 @@ class LossSeries:
             if len(self.points) > self.capacity:
                 self.stride *= 2
                 self.points = [p for p in self.points if p[0] % self.stride == 0]
+        return True
+
+    def rewind(self, step: int) -> bool:
+        """Forget every point from `step` on, which is trained again (T18).
+
+        A group handed a resume point trains from there: a rollback's weights
+        are not the ones that spiked, and a wake's run the steps after its
+        checkpoint again. `add` dropped every one of those as a resend, so the
+        curve kept the spike a rollback had undone. Returns whether anything
+        was forgotten.
+        """
+        if step > self.last_step:
+            return False
+        self.points = [p for p in self.points if p[0] < step]
+        self.last_step = step - 1
+        self.cut_from = step if self.cut_from is None else min(self.cut_from, step)
         return True
 
     def as_json(self) -> dict[str, Any]:
@@ -315,6 +334,15 @@ class JobProgress:
     # What a `generate` job produced, one entry per prompt, in prompt order.
     outputs: list[dict[str, Any]] = field(default_factory=list)
 
+    def rewind_group(self, group_id: int, step: int) -> bool:
+        """Both of a group's curves, from `step` on (`LossSeries.rewind`)."""
+        changed = False
+        for curves in (self.losses, self.eval_losses):
+            series = curves.get(group_id)
+            if series is not None and series.rewind(step):
+                changed = True
+        return changed
+
     def spikes_since(self, step: int, group_id: int | None = None) -> list[Spiked]:
         """Spikes at or after `step`, optionally for one group.
 
@@ -468,8 +496,11 @@ class JobProgress:
             # The done event carries the full-precision curve. Trust the
             # per-step events for the shape and this only for what they missed:
             # a supervisor that started late still gets a complete curve.
+            # At their own steps: a launch resumed at 100 sent its losses from
+            # index 0, which landed on steps the curve already had (T18).
+            first = int(event.get("first_step", 0) or 0)
             for i, v in enumerate(event.get("losses") or []):
-                self.losses.setdefault(sp.group_id, LossSeries()).add(i, float(v))
+                self.losses.setdefault(sp.group_id, LossSeries()).add(first + i, float(v))
             return True
         if kind == "generated":
             index = int(event.get("index", -1))

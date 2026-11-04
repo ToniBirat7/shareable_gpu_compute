@@ -3293,6 +3293,8 @@ def train(args, device: torch.device) -> int:
         # reading; this one gets compared against a reference curve, and six
         # decimals is not enough to tell an exact reproduction from a near one.
         losses=losses or None,
+        # The step `losses[0]` is of: this launch's first.
+        first_step=args.start_step,
         # Where the wall clock went (D38). None when the account is off.
         account=acct.report(wall),
     )
