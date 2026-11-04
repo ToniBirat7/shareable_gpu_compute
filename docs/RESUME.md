@@ -104,6 +104,7 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   On the branch since, not merged yet (the next validation's): I16 (`713d39c`, a served model put to sleep ends what it was answering at once, as a 503) and S17 (`46e1773`, the join link and the worker skip one list of virtual interfaces, `daemon/interfaces.json`).
   Researched and written into their rows: I17 (readiness is knowable; answering 503 at once is a choice against I3), I18 (a submit check needs transformers' per-architecture config defaults) and U19 (a Hub id as `model_name` is fetched into `models/<org>/<name>`, beside a basename copy a machine may already hold; the GOTCHAS entry is half stale).
   M4 (the never-set `migrating` health state) is wire or remove, like D20.
+  U20 is the owner's call too: the join page promises "No network or MAC addresses", and the coordinator holds each machine's dial address and interfaces (in memory, for peers to dial) and shows them on the open Fleet page; correct the promise, or show them to the operator only.
   Also the owner's calls: D20 (arithmetic verification has no producer: wire it or remove it) and S20's `status.json` (the app reads it from an agent that may run as another user, so it cannot simply be 0600).
   D23 was measured harmless (the stream's subscriber still goes at the next keepalive write); T17 was already fixed by `1b5a192`.
   `tests/unit/test_serve.py` is the first test of the serve loop without a GPU: two stages of a tiny model on the CPU over a socket pair, the test playing both supervisors.
