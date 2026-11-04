@@ -106,6 +106,16 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | U10 | `dashboard/components/invite.tsx:53` | "Copied" is shown when nothing was copied (no clipboard on plain HTTP) | Fixed 7663aca |
 | U11 | `desktop/src/pages/Pool.tsx:16` | The desktop and the web count running jobs differently | Fixed b75917a |
 | U12 | `dashboard/app/fleet/page.tsx:15` | A loading or unreachable pool is drawn as empty and healthy | Fixed cbc9834 |
+| U26 | `dashboard/components/jobs.tsx:969` | The Desk and the Jobs page open on the newest job, not the running one: a queued job hides the training curve under "Nothing training right now" | Open, reproduced on a demo pool (the UX review of 2026-11-04) |
+| U27 | `dashboard/app/join/page.tsx:37`, `scripts/install.sh:188` | Every invitation's install step fetches `install.sh` from GitHub, where the repository is private, and the script downloads the binary from GitHub releases, which a closed network cannot reach; the coordinator already serves its own signed release, `install.sh` included (`/api/v1/release/`) | Open, traced; installing over plain HTTP is the owner's call |
+| U28 | `dashboard/app/join/page.tsx:210` | The join page says the worker prints a pairing code; it prints one only when the desktop app asks (`pair.request`, `worker/src/main.rs:2502`), so a terminal user cannot reach `/me` | Open, traced; the owner's call: a `dscp pair` command, or `/me` taking the id `dscp identity` prints |
+| U29 | `dashboard/components/jobs.tsx:607` | Every multi-group job's artefact says the groups ran the same data redundantly and that nothing all-reduces (`redundant_groups` is always filled, `daemon/scheduler/jobs.py:1869`), beside the outer sync that averages them | Open, traced |
+| U30 | `dashboard/components/fleet.tsx:90` | The Fleet card drops the problems, version and storage `GET /workers` sends: a `disk-low` or `version-differs` machine looks healthy | Open, traced |
+| U31 | `dashboard/components/fleet.tsx:220` | Every evening the empty pool reads as "No workers have joined" with an invitation, and the Desk paints "Dispatchable 0" red (`dashboard/app/page.tsx:73`): D23's normal empty room drawn as a broken pool | Open, traced |
+| U32 | `dashboard/components/jobs.tsx:926` | "Verified" is explained three ways (here, `dashboard/app/ledger/page.tsx:74`, `dashboard/app/me/page.tsx:104`), and a failed spot-check (a `rejected` credit entry the TS type does not know) is drawn green | Open, traced |
+| U33 | `desktop/src/pages/Settings.tsx:50` | The app opens on *This machine*, reading "Starting" forever; Join is on page four, under a card asking for an enrolment secret the student cannot know, whose web link defaults to port 3000 | Open, traced; with S10 |
+| U34 | `desktop/src/pages/Machine.tsx:98` | "Stops within seconds. Your work always comes first." is promised with no condition, while the fullscreen guard is blind on Wayland outside Hyprland and sway (`worker/src/guard.rs:662`) and another program's GPU load is not watched while training (`:37`) | Open, traced; which desktops are blind is suspected |
+| U35 | `desktop/src-tauri/src/agent.rs:274` | D15's cache cap is never set: the app passes no `DSCP_MAX_CACHE_GB` and the worker has no default (`worker/src/main.rs:673`) | Open, traced; the default is the owner's call (D15: set from measurement) |
 
 ### Install and discovery
 
@@ -168,6 +178,12 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | U18 | `dashboard/app/me/page.tsx:36` | Blank pages while loading, or with no `?id` | Open, traced |
 | U19 | `dashboard/components/jobs.tsx:24` | Submit presets send a Hub id as `model_name`, which GOTCHAS says must be a basename | Open, traced. A Hub id works on a machine with no copy: `fetch_model` (`worker/src/main.rs:818`) fetches it into `models/<org>/<name>`, and a basename cannot be fetched at all (no `/`, unless `DSCP_MODEL_REPO`). The cost is on a machine already holding `models/<name>`: it fetches the whole model again beside it, and the coordinator's own corpus build is skipped (`Path(name).name != name`, `daemon/api/orchestrator.py:3584`). GOTCHAS' entry is half stale. Fix: one canonical form, or the worker also looks for `models/<basename>` before fetching |
 | U20 | `dashboard/app/join/page.tsx:289` | The consent text says no network addresses are kept; the Fleet page shows every `host:port` | Open, confirmed in code. The registry holds each machine's dial `host`, `port` and every advertised endpoint (address, kind, interface name) in memory, not in the store, and the open `GET /workers` serves them (`daemon/api/orchestrator.py:978`); peers need them to dial. Either the text says "the address other machines dial, while it is in the pool, shown on the Fleet page", or `host` and `endpoints` go only to the operator: the owner's call on what the consent promises |
+| U36 | `dashboard/app/ledger/page.tsx:41` | While loading, the ledger reads "Nothing has settled yet" with 0 FLOP (U12's class, on a page U12 missed) | Open, traced |
+| U37 | `dashboard/components/devices.tsx:57` | A refused device reads "Not connected, last seen ..." on `/me`, though the API says `refused` | Open, traced |
+| U38 | `dashboard/components/jobs.tsx:869` | A serving job's detail shows "No answers yet" forever: `serve` is not in the job JSON (`daemon/api/orchestrator.py:1509`) | Open, traced |
+| U39 | `dashboard/lib/orchestrator.ts:101` | A download is read whole into the tab (`r.blob()`), gigabytes for a 1-2B model, and the object URL is revoked right after the click | Open, suspected |
+| U40 | `desktop/src-tauri/src/agent.rs:189` | A failed join keeps only the text after `FAIL:`, dropping which addresses were tried and why each failed (`worker/src/pool.rs:764`); a hostname with no port is dialled on port 80 (`:568`) | Open, traced |
+| U41 | `desktop/src-tauri/src/agent.rs:109` | On Windows a crashed agent reads as alive for 75 s, spawns set no `CREATE_NO_WINDOW`, and the installer is per-machine (`desktop/src-tauri/tauri.conf.json:52`) against DISTRIBUTION's per-user layout | Open, traced; before any Windows release |
 | S9 | `worker/src/netif.rs:100` | WSL is not detected; its NAT is reported as a firewall | Open, suspected |
 | S10 | `desktop/src-tauri/src/agent.rs:49` | First launch starts the agent at `127.0.0.1:8000` and provisions gigabytes before any pool | Open, traced |
 | S11 | `worker/src/probe.rs:240` | A failed probe is dropped; planning never waits for a link measurement | Open, traced |
@@ -206,10 +222,11 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I19 | `dashboard/app/chat/page.tsx:146` | The length-limit note is overwritten; failed turns poison the conversation | Open, traced |
 | I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Fixed 756e252 (red in its test: 422 `detail` for `max_tokens: 16384`; now 400 `invalid_request_error` naming the param, in the shipped app) |
 | U21 | `dashboard/components/jobs.tsx:180` | Accessibility: unlabelled inputs, no `aria-current`, chart with no text alternative | Open, traced |
-| U22 | `dashboard/components/runs.tsx:274` | Step counts and loss precision differ between views | Open, traced |
-| U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Open, traced |
+| U22 | `dashboard/components/runs.tsx:274` | Step counts and loss precision differ between views | Open, traced. Also: the run page counts steps from the slowest stage and the Jobs page from the fastest (`dashboard/lib/orchestrator.ts:415`), and the ETA leaves out the barrier wait (`runs.tsx:110`) |
+| U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Open, traced. Also: the desktop shows raw `hibernating` and `rejected` chips (`desktop/src/pages/Pool.tsx:99`, `Machine.tsx:127`) where the web says "Resting, asleep since" |
 | U24 | `dashboard/components/runs.tsx:379` | The runs board fades in without bound and is never paged | Open, traced |
 | U25 | `dashboard/components/fleet.tsx:218` | Stale commands and unexplained units in the copy | Open, traced |
+| U42 | `dashboard/components/fleet.tsx:208` | "All links measured" sits above cards that each say "to the coordinator: not measured yet" (`:149`): the chip counts links between machines only | Open, seen on a demo pool |
 | M1 | `daemon/api/server.py`, `daemon/coordinator.py` | Two apps: most Python tests build the legacy one, so the shipped app's wiring is barely tested (how M9 hid) | Open |
 | W25, D23, M7 | `worker/src/main.rs`, `worker/src/client.rs`, `daemon/api/orchestrator.py`, `daemon/scheduler/jobs.py` | Modules of 3,000 to 5,000 lines with repeated helpers; split by service | Open |
 | M8 | `dashboard/lib/orchestrator.ts` | Unused types and exports used only in their own file | Open |
@@ -258,5 +275,6 @@ The reports list these in full; the headings are here so they are planned rather
 1. The open P0s, crashes first: U2, I1, U1, then D2 and D1, then the training-correctness P0s (T1, T2, T4, T5, T3).
 2. The shared-lock class together, since one test guards them all: D3/T10, D7, D6, D13.
 3. Security P1s: W2, D4, D9.
-4. Whatever blocks a real person's first hour on their own machine: S5, S6, S10, W6, U9, U12.
+4. Whatever blocks a real person's first hour on their own machine: S5, S6, S10, W6, U9, U12, then U27, U28, U33.
+   The UI rows from U26 on come from the UX review of 2026-11-04 (`docs/research/UX_2026-11-04.md`), whose plan orders them: the false screens first (U26, U29 to U32).
 5. Then the rest of P1 by area, then P2.
