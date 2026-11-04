@@ -608,6 +608,26 @@ pub struct HostFacts {
     /// D24. Part of the hardware fingerprint, and the one component of it that
     /// survives a reinstall of the operating system.
     pub gpu_uuid: String,
+    /// The NVIDIA driver, `(major, minor)`, when nvidia-smi says (S5).
+    pub driver: Option<(u32, u32)>,
+}
+
+/// The oldest NVIDIA driver CUDA 12 runs on. Below it a machine gets CPU torch.
+pub const MIN_DRIVER: (u32, u32) = (525, 60);
+
+/// `"525.105.17"` as `(525, 105)`. A version, not a number: read as a float,
+/// 525.105 is less than 525.60, and a driver newer than the floor was given
+/// CPU torch (S5).
+pub fn parse_driver(text: &str) -> Option<(u32, u32)> {
+    let mut it = text.trim().split('.');
+    let major = it.next()?.trim().parse().ok()?;
+    let minor = it.next().map_or(Some(0), |m| m.trim().parse().ok())?;
+    Some((major, minor))
+}
+
+/// `(525, 105)` as a person writes it.
+pub fn driver_words((major, minor): (u32, u32)) -> String {
+    format!("{major}.{minor:02}")
 }
 
 /// The card this worker uses, when a person chose one (`DSCP_GPU`): its index
@@ -735,7 +755,10 @@ pub fn confine_to_card() {
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
     let mut cmd = smi();
-    cmd.args(["--query-gpu=name,memory.free,memory.total,compute_cap,uuid", "--format=csv,noheader,nounits"]);
+    cmd.args([
+        "--query-gpu=name,memory.free,memory.total,compute_cap,uuid,driver_version",
+        "--format=csv,noheader,nounits",
+    ]);
     if let Ok(out) = output_within(cmd, PROBE_TIMEOUT) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -752,6 +775,7 @@ pub fn probe_host() -> HostFacts {
                     // rather than a guess: a fingerprint that varied with the
                     // driver version would identify a driver, not a laptop.
                     facts.gpu_uuid = f.get(4).map(|s| s.to_string()).unwrap_or_default();
+                    facts.driver = f.get(5).and_then(|v| parse_driver(v));
                 }
             }
         }
@@ -765,7 +789,23 @@ pub fn probe_host() -> HostFacts {
             facts.vram_free_gb = facts.vram_free_gb.min(cap);
         }
     }
+    offer_only_what_trains(&mut facts);
     facts
+}
+
+/// A card this machine's torch cannot use is offered as no memory at all (S5).
+///
+/// Below `MIN_DRIVER` provisioning installs CPU torch, and the card went on
+/// being advertised: the planner put GPU-sized stages on it and every job it
+/// took failed. The card stays named, and the total stays a fact about it.
+fn offer_only_what_trains(facts: &mut HostFacts) {
+    match facts.driver {
+        Some(v) if v < MIN_DRIVER => {
+            facts.vram_free_gb = 0.0;
+            status::raise(problems::say("driver-too-old", &[("version", &driver_words(v))]));
+        }
+        _ => status::clear("driver-too-old"),
+    }
 }
 
 /// Resolve a host to one address, in Rust, never through glibc.
@@ -3611,6 +3651,32 @@ mod corpus_tests {
         // is what tells the person at start.
         assert_eq!(index_of(Some("GPU-nope"), |_| None), 0);
         assert_eq!(index_of(Some("GPU-nope"), |_| Some("not a number".into())), 0);
+    }
+
+    #[test]
+    fn a_driver_is_a_version_and_one_too_old_offers_no_memory() {
+        // Read as a float, 525.105 was less than 525.60 (S5).
+        assert_eq!(parse_driver("525.105.17"), Some((525, 105)));
+        assert!(parse_driver("525.105.17").unwrap() >= MIN_DRIVER);
+        assert!(parse_driver("525.60.13").unwrap() >= MIN_DRIVER);
+        assert!(parse_driver("470.256.02").unwrap() < MIN_DRIVER);
+        assert_eq!(parse_driver("610"), Some((610, 0)));
+        assert_eq!(parse_driver("[N/A]"), None);
+        assert_eq!(driver_words((525, 60)), "525.60");
+
+        let card = |driver| HostFacts {
+            gpu_name: "NVIDIA GeForce GTX 1060".into(),
+            vram_free_gb: 6.0,
+            vram_total_gb: 6.0,
+            driver,
+            ..HostFacts::default()
+        };
+        let mut old = card(Some((470, 256)));
+        offer_only_what_trains(&mut old);
+        assert_eq!((old.vram_free_gb, old.vram_total_gb), (0.0, 6.0), "the card stays named, offering nothing");
+        let mut new = card(Some((535, 183)));
+        offer_only_what_trains(&mut new);
+        assert_eq!(new.vram_free_gb, 6.0);
     }
 
     #[test]

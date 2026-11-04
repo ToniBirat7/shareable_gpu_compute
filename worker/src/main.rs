@@ -176,18 +176,12 @@ fn python_path_in(runtime: &Path) -> PathBuf {
 // ─────────────────── CUDA wheel selection ───────────────────
 
 /// The NVIDIA driver version, as reported by the kernel module.
-fn driver_version() -> Option<f64> {
+fn driver_version() -> Option<(u32, u32)> {
     let out = client::smi().args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let first = s.lines().next()?.trim();
-    // "610.57.04" -> 610.57
-    let mut it = first.split('.');
-    let major = it.next()?;
-    let minor = it.next().unwrap_or("0");
-    format!("{major}.{minor}").parse().ok()
+    client::parse_driver(String::from_utf8_lossy(&out.stdout).lines().next()?)
 }
 
 /// Which PyTorch wheel index this machine can actually use.
@@ -222,6 +216,7 @@ fn torch_index() -> (String, String) {
         return (custom, "DSCP_TORCH_INDEX override".into());
     }
     let driver = driver_version();
+    let shown = driver.map(client::driver_words).unwrap_or_default();
     match (compute_capability(), driver) {
         // Blackwell and anything newer. cu128 is the first build carrying
         // sm_120, but cu129 is the first that also has the torch version this
@@ -229,25 +224,25 @@ fn torch_index() -> (String, String) {
         // reach 2.13.0. Picking cu128 would mean this machine ran a different
         // torch from every other one, and D14's question is only meaningful
         // when the operator implementations match.
-        (Some(cc), Some(v)) if cc >= 10.0 => (
+        (Some(cc), Some(_)) if cc >= 10.0 => (
             "https://download.pytorch.org/whl/cu129".into(),
-            format!("sm_{} needs cu129 for this torch version (driver {v})", (cc * 10.0).round() as u32),
+            format!("sm_{} needs cu129 for this torch version (driver {shown})", (cc * 10.0).round() as u32),
         ),
         // Everything from Turing through Hopper.
-        (Some(cc), Some(v)) if v >= 525.60 => (
+        (Some(cc), Some(v)) if v >= client::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
-            format!("sm_{} on driver {v} supports CUDA 12.x", (cc * 10.0).round() as u32),
+            format!("sm_{} on driver {shown} supports CUDA 12.x", (cc * 10.0).round() as u32),
         ),
-        (Some(_), Some(v)) => (
+        (Some(_), Some(_)) => (
             "https://download.pytorch.org/whl/cpu".into(),
-            format!("driver {v} is older than 525.60; update it to contribute GPU"),
+            format!("driver {shown} is older than 525.60; update it to contribute GPU"),
         ),
         // A driver but no readable capability. Refusing to guess would strand a
         // machine that is probably fine, so take the conservative build and say
         // the reasoning was incomplete.
-        (None, Some(v)) if v >= 525.60 => (
+        (None, Some(v)) if v >= client::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
-            format!("driver {v} supports CUDA 12.x; compute capability unreadable"),
+            format!("driver {shown} supports CUDA 12.x; compute capability unreadable"),
         ),
         _ => ("https://download.pytorch.org/whl/cpu".into(), "no NVIDIA driver detected".into()),
     }
@@ -627,7 +622,7 @@ fn doctor() -> Diagnosis {
             let s = String::from_utf8_lossy(&o.stdout);
             println!("  gpu              : {}", s.trim());
             if let Some(v) = driver_version() {
-                println!("  nvidia driver    : {v}");
+                println!("  nvidia driver    : {}", client::driver_words(v));
             }
             let (idx, why) = torch_index();
             println!("  wheel index      : {idx}\n\x20                     ({why})");
