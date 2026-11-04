@@ -66,6 +66,12 @@
     "sentence": "This machine is installing what it trains with, once: Python and PyTorch, a few GB. It joins the pool when that is done.",
     "remedy": ""
   },
+  "runtime-behind": {
+    "kind": "one-action",
+    "sentence": "This machine trains with {have}, and building the release's own failed, so it goes on with the one it has: {why}",
+    "remedy": "dscp provision",
+    "action": "restart-worker"
+  },
   "runtime-failed": {
     "kind": "one-action",
     "sentence": "This machine could not install what it trains with, so it has not joined the pool: {why}",

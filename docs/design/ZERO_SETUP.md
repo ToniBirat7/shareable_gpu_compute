@@ -203,6 +203,9 @@ The handover is not built: D37's `takeover` and `reclaim` move the pool.
   Steps, not a percentage: the minutes are pip's downloads, which nothing outside pip can measure.
   The pool's page cannot show it: the agent builds before it registers, so the coordinator does not know the machine yet.
   A stop during the build ends pip within a second and reads as stopped, not as `runtime-failed`.
+  **2026-11-05 (S12, S13)**: a failed build names its cause from pip's last lines and keeps all of pip's output in `logs/pip.log`.
+  The agent stays up and tries again after 10 min, doubling to 6 h, so `Restart=always` never rebuilds a runtime every 30 s.
+  A runtime off this release's torch or transformers pins is rebuilt beside the old one at start, and if that fails the old one keeps training under `runtime-behind`.
 - **`datasets` and everything a corpus build imports are in the runtime**, checked by the same self-check that imports `transformers` today.
   **Built 2026-10-08**: `datasets` 5.1.0 in every new runtime, and added in place by the agent to one built before (beside the cipher, on the same thread); a Hub dataset streamed from a fresh runtime in a container. Not in the self-check, so an older runtime is not rebuilt whole for it.
 - **The coordinator does not mirror wheels (decided 2026-10-11, the owner's word).**

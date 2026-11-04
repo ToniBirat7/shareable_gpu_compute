@@ -1255,8 +1255,10 @@ const PIP_ATTEMPTS: u32 = 4;
 /// The version is part of "provisioned". Importing successfully only says a
 /// torch is here, not that it is the one the pool agreed on.
 fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
-    let want_torch =
-        format!("import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__");
+    let want_torch = format!(
+        "import torch,transformers;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__;\
+         assert transformers.__version__=='{TRANSFORMERS_VERSION}',transformers.__version__"
+    );
     let probe = if want_gpu {
         format!("{want_torch};import transformers,bitsandbytes;assert torch.cuda.is_available()")
     } else {
@@ -1265,6 +1267,43 @@ fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
         format!("{want_torch};import transformers")
     };
     Command::new(py).args(["-c", probe.as_str()]).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// What a runtime has that the pins say it should not (S13), or None.
+///
+/// The agent rebuilt a runtime only when there was none, so a release that
+/// moved `TORCH_VERSION` left every machine that already had one on the old
+/// torch, and D14's arithmetic is only comparable when the operator
+/// implementations match. From the installed metadata, which imports nothing:
+/// this runs at every start, and importing torch takes seconds.
+fn runtime_stale(py: &Path) -> Option<String> {
+    let out = Command::new(py)
+        .args([
+            "-c",
+            "import importlib.metadata as m\nfor p in ('torch','transformers'):\n    \
+             try: print(p, m.version(p))\n    except Exception: print(p, '')",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    stale_against_pins(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn stale_against_pins(installed: &str) -> Option<String> {
+    let wanted = [("torch", TORCH_VERSION), ("transformers", TRANSFORMERS_VERSION)];
+    let off: Vec<String> = wanted
+        .iter()
+        .filter_map(|(name, pin)| {
+            let have = installed
+                .lines()
+                .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')))
+                .map(|v| v.trim().split('+').next().unwrap_or("").to_string())
+                .unwrap_or_default();
+            (have != *pin)
+                .then(|| format!("{name} {} (this release pins {pin})", if have.is_empty() { "none" } else { &have }))
+        })
+        .collect();
+    (!off.is_empty()).then(|| off.join(", "))
 }
 
 /// Whether this runtime can seal a link to another stage.
@@ -1544,8 +1583,12 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
         }
         let mut cmd = Command::new(py);
         cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
+        cmd.stderr(Stdio::piped());
         dies_with_us(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("pip failed to start: {e}"))?;
+        // S12: what pip said is the only account of why a build failed, so it
+        // is kept where a person reads, and its last lines name the cause.
+        let said = child.stderr.take().map(|err| thread::spawn(move || drain_pip(err, &pip_log())));
         // Polled rather than waited on: a PyTorch download is minutes, and a
         // stop asked for meanwhile has to be one, not a SIGKILL at systemd's 90 s.
         let status = loop {
@@ -1559,10 +1602,15 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
             }
             thread::sleep(Duration::from_millis(200));
         };
+        let tail = said.and_then(|t| t.join().ok()).unwrap_or_default();
         if status.success() {
             return Ok(());
         }
-        last = format!("pip exited {}", status.code().unwrap_or(-1));
+        let (cause, again) = pip_cause(&tail);
+        last = format!("pip exited {}: {cause}", status.code().unwrap_or(-1));
+        if !again {
+            return Err(format!("{last}; all of pip's output is in {}", pip_log().display()));
+        }
         if attempt < PIP_ATTEMPTS {
             // Linear, not exponential. The thing being waited out is a campus
             // access point or a saturated uplink, not a rate limit, and making
@@ -1582,7 +1630,75 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
             }
         }
     }
-    Err(format!("{last} after {PIP_ATTEMPTS} attempts"))
+    Err(format!("{last}, {PIP_ATTEMPTS} times; all of pip's output is in {}", pip_log().display()))
+}
+
+fn pip_log() -> PathBuf {
+    home().join("logs/pip.log")
+}
+
+/// Copy pip's stderr to the terminal and to `log`, and return its last lines.
+fn drain_pip(err: impl Read, log: &Path) -> Vec<String> {
+    let _ = log.parent().map(std::fs::create_dir_all);
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).ok();
+    let mut tail = std::collections::VecDeque::with_capacity(PIP_TAIL);
+    for line in BufReader::new(err).lines().map_while(Result::ok) {
+        eprintln!("{line}");
+        if let Some(f) = file.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+        if tail.len() == PIP_TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    tail.into()
+}
+
+const PIP_TAIL: usize = 40;
+
+/// What pip's last lines say went wrong, in words, and whether another
+/// attempt could go differently (S12). A full disk or a platform with no
+/// wheel fails the same way every time, and an attempt is minutes.
+fn pip_cause(tail: &[String]) -> (String, bool) {
+    let all = tail.join("\n");
+    let has = |needles: &[&str]| needles.iter().any(|n| all.contains(n));
+    if has(&["No space left on device", "Errno 28"]) {
+        return ("the disk filled up".into(), false);
+    }
+    // Before "no build": offline, pip retries, then says it found no version.
+    if has(&[
+        "ProxyError",
+        "NewConnectionError",
+        "Temporary failure in name resolution",
+        "Read timed out",
+        "ConnectionResetError",
+        "Connection broken",
+        "Max retries exceeded",
+        "SSLError",
+    ]) {
+        return ("the package index could not be reached, or a download broke off".into(), true);
+    }
+    if has(&["No matching distribution found", "is not a supported wheel", "Could not find a version"]) {
+        return ("the package index has no build of it for this machine".into(), false);
+    }
+    if has(&["Permission denied", "Errno 13"]) {
+        return ("it was refused permission to write its files".into(), false);
+    }
+    let last = tail
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("ERROR:"))
+        .or_else(|| tail.iter().rev().find(|l| !l.trim().is_empty()));
+    let said: String = last.map(|l| l.trim().chars().take(200).collect()).unwrap_or_else(|| "it said nothing".into());
+    (said, true)
+}
+
+/// How long an agent whose runtime build failed waits before trying again,
+/// by failures so far (S12). In the agent, so `Restart=always` never sees a
+/// failure to restart from: it rebuilt the runtime every 30 s, forever.
+fn build_backoff(failures: u32) -> Duration {
+    Duration::from_secs((600u64 << failures.saturating_sub(1).min(6)).min(6 * 3600))
 }
 
 /// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
@@ -2153,7 +2269,12 @@ fn agent() -> Result<(), String> {
     // app and `status` look, since it is minutes of downloading.
     // `DSCP_PROVISION=0` is a home whose runtime is somebody else's to place:
     // the tests, whose agents never train.
-    if !python_path().exists() && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
+    let stale = if python_path().exists() { runtime_stale(&python_path()) } else { None };
+    if let Some(why) = &stale {
+        println!("  runtime          : {why}; building the pinned one beside it");
+    }
+    let mut failures = 0;
+    while (!python_path().exists() || stale.is_some()) && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
         status::raise(problems::say("runtime-building", &[]));
         // pip writes nothing to the status for minutes, and the app takes an
         // agent that has not written for 75 s for a dead one.
@@ -2183,9 +2304,33 @@ fn agent() -> Result<(), String> {
                 status::update(|s| s.stopped = true);
                 return Ok(());
             }
-            status::raise(problems::say("runtime-failed", &[("why", &e)]));
-            return Err(e);
+            // A runtime that only lags the pins still trains: dropping out of
+            // the pool over a rebuild that could not finish, a full disk or a
+            // dropped download, would be worse than training on it (S13).
+            if let Some(have) = &stale {
+                status::raise(problems::say("runtime-behind", &[("have", have), ("why", &e)]));
+                break;
+            }
+            failures += 1;
+            let wait = build_backoff(failures);
+            error!("  runtime build failed ({e}); trying again in {} min", wait.as_secs() / 60);
+            let why = format!("{e}; it tries again in {} min", wait.as_secs() / 60);
+            status::raise(problems::say("runtime-failed", &[("why", &why)]));
+            for second in 1..=wait.as_secs() {
+                if shutting_down() {
+                    status::update(|s| s.stopped = true);
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_secs(1));
+                if second % 20 == 0 {
+                    status::touch();
+                }
+            }
+            continue;
         }
+        status::clear("runtime-failed");
+        status::clear("runtime-behind");
+        break;
     }
     if named && !wait_for(&base) {
         return Ok(());
@@ -5354,6 +5499,59 @@ mod tests {
         stop_when(quick.id(), "job", &gone, None, || false);
         assert!(quick.wait().unwrap().success());
         gone.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_runtime_off_the_pins_is_rebuilt() {
+        let both = format!("torch {TORCH_VERSION}+cu126\ntransformers {TRANSFORMERS_VERSION}\n");
+        assert_eq!(stale_against_pins(&both), None);
+        let old = format!("torch 2.12.1+cu126\ntransformers {TRANSFORMERS_VERSION}\n");
+        let why = stale_against_pins(&old).unwrap();
+        assert!(why.contains("torch 2.12.1") && why.contains(TORCH_VERSION), "{why}");
+        assert!(stale_against_pins("torch \ntransformers \n").unwrap().contains("torch none"));
+        // A runtime that cannot say is rebuilt rather than trusted.
+        assert!(stale_against_pins("").is_some());
+    }
+
+    #[test]
+    fn a_failed_build_says_why_and_is_kept() {
+        let lines = |s: &str| s.lines().map(String::from).collect::<Vec<_>>();
+        let (cause, again) = pip_cause(&lines(
+            "Collecting torch\nERROR: Could not install packages due to an OSError: [Errno 28] No space left on device",
+        ));
+        assert!(cause.contains("disk filled") && !again, "{cause}");
+        let (cause, again) = pip_cause(&lines(
+            "WARNING: Retrying (Retry(total=4)) after connection broken by \
+             'NewConnectionError(...)': /whl/cu126/torch/\nERROR: Could not find a version that satisfies",
+        ));
+        assert!(cause.contains("could not be reached") && again, "offline reads as no version found: {cause}");
+        let (cause, again) =
+            pip_cause(&lines("ERROR: Could not find a version that satisfies the requirement torch==9"));
+        assert!(cause.contains("no build") && !again, "{cause}");
+        let (cause, again) =
+            pip_cause(&lines("ERROR: Exception:\nrequests.exceptions.ReadTimeoutError: Read timed out."));
+        assert!(cause.contains("could not be reached") && again, "{cause}");
+        let (cause, again) = pip_cause(&lines("ERROR: something new\n  hint: whatever"));
+        assert_eq!((cause.as_str(), again), ("ERROR: something new", true));
+        assert_eq!(pip_cause(&[]).0, "it said nothing");
+
+        let root = std::env::temp_dir().join(format!("dscp-pip-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let log = root.join("logs/pip.log");
+        let said: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let tail = drain_pip(said.as_bytes(), &log);
+        assert_eq!(tail.len(), PIP_TAIL);
+        assert_eq!(tail.last().unwrap(), "line 99");
+        drain_pip("again\n".as_bytes(), &log);
+        let kept = std::fs::read_to_string(&log).unwrap();
+        assert!(kept.starts_with("line 0\n") && kept.ends_with("line 99\nagain\n"), "appended, not replaced");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_build_that_keeps_failing_is_tried_less_and_less_often() {
+        let mins: Vec<u64> = (1..=9).map(|n| build_backoff(n).as_secs() / 60).collect();
+        assert_eq!(mins, [10, 20, 40, 80, 160, 320, 360, 360, 360]);
     }
 
     #[test]
