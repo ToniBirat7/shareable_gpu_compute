@@ -18,6 +18,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
   const [atLogin, setAtLogin] = useState(false);
   const [note, setNote] = useState("");
   const [asked, setAsked] = useState(false);
+  const [pairFailed, setPairFailed] = useState("");
   const [pool, setPool] = useState<JoinedPool | null>(null);
 
   useEffect(() => {
@@ -125,10 +126,23 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
               </p>
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2"
                       disabled={!status?.fresh || asked}
-                      onClick={async () => { setAsked(true); await requestPairing(); setTimeout(() => { setAsked(false); onChange(); }, 2500); }}>
+                      onClick={async () => {
+                        setAsked(true);
+                        setPairFailed("");
+                        try {
+                          await requestPairing();
+                        } catch (e) {
+                          // Not "Asking the pool…" for good (U16).
+                          setAsked(false);
+                          setPairFailed(`Could not ask: ${e instanceof Error ? e.message : String(e)}`);
+                          return;
+                        }
+                        setTimeout(() => { setAsked(false); onChange(); }, 2500);
+                      }}>
                 <Link2 size={14} strokeWidth={2.2} /> {asked ? "Asking the pool…" : "Get a pairing code"}
               </button>
               {!status?.fresh && <p className="mt-2 text-[11px] text-[var(--ink-muted)]">Needs the worker running.</p>}
+              {pairFailed && <p role="alert" className="mt-2 text-[12px] text-[var(--crit)] [overflow-wrap:anywhere]">{pairFailed}</p>}
             </div>
           )}
         </Card>
@@ -195,7 +209,17 @@ function Pool({ pool, offered, onChange }: {
               </span>
               <button type="button" className="btn btn-ghost" onClick={() => setLeaving(false)}>Stay</button>
               <button type="button" className="btn btn-ghost"
-                      onClick={async () => { await leavePool().catch((e) => setError(String(e))); setLeaving(false); onChange(null); }}>
+                      onClick={async () => {
+                        setLeaving(false);
+                        try {
+                          await leavePool();
+                        } catch (e) {
+                          // Still in it: said, and not drawn as left (U16).
+                          setError(`Could not leave: ${e instanceof Error ? e.message : String(e)}`);
+                          return;
+                        }
+                        onChange(null);
+                      }}>
                 Leave
               </button>
             </div>

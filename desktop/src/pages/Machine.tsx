@@ -48,10 +48,15 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
 
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
-  const act = async (fn: () => Promise<unknown>) => {
+  // What the last press could not do, said where it was pressed (U16).
+  const [failed, setFailed] = useState("");
+  const act = async (what: string, fn: () => Promise<unknown>) => {
     setBusy(true);
+    setFailed("");
     try {
       await fn();
+    } catch (e) {
+      setFailed(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       // The agent answers within a couple of seconds; the button waits for
       // the status to say so rather than claiming it early.
@@ -69,12 +74,12 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
     </button>
   ) : !live ? (
     inApp && (
-      <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(startAgent)}>
+      <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act("Could not start the worker", startAgent)}>
         <Power size={15} strokeWidth={2.2} /> Start sharing
       </button>
     )
   ) : paused ? (
-    <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(() => setPaused(false))}>
+    <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act("Could not resume sharing", () => setPaused(false))}>
       <Play size={15} strokeWidth={2.2} /> Resume sharing
     </button>
   ) : choosing ? (
@@ -83,7 +88,7 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
       {([["For an hour", "hour"], ["Until tomorrow morning", "tomorrow"], ["Until I resume", undefined]] as const).map(
         ([label, span]) => (
           <button key={label} className="btn btn-ghost h-10 px-3" disabled={busy}
-                  onClick={() => { setChoosing(false); void act(() => setPaused(true, span)); }}>
+                  onClick={() => { setChoosing(false); void act("Could not pause sharing", () => setPaused(true, span)); }}>
             {label}
           </button>
         ),
@@ -125,6 +130,7 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
             ) : status?.problem ? (
               <p role="alert" className="mt-2 text-[13px] text-[var(--crit)]">{status.problem}</p>
             ) : null}
+            {failed && <p role="alert" className="mt-2 max-w-lg text-[13px] text-[var(--crit)] [overflow-wrap:anywhere]">{failed}</p>}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
             {action}
@@ -387,6 +393,7 @@ function FreeSpace({ local }: { local: LocalStatus }) {
   const [asking, setAsking] = useState(false);
   // When it was asked, by this window: until the agent answers after it.
   const [sent, setSent] = useState(0);
+  const [failed, setFailed] = useState("");
   const now = Date.now() / 1000;
   const answered = local.cleared && local.cleared.at >= sent ? local.cleared : null;
   const said = answered && now - answered.at < 600 ? answered : null;
@@ -398,6 +405,7 @@ function FreeSpace({ local }: { local: LocalStatus }) {
       <p role="status" className="min-w-0 flex-1 text-[12px] leading-snug text-[var(--ink-3)]">
         {asking ? "Delete the downloaded models and datasets? A run fetches them again when it needs them."
           : waiting ? "Asked the worker to free them."
+          : failed ? <span className="text-[var(--crit)] [overflow-wrap:anywhere]">Not asked: {failed}</span>
           : said?.error ? <span className="text-[var(--crit)]">Not freed: {said.error}</span>
           : said ? `Freed ${size(said.bytes)} ${ago(Math.max(0, now - said.at))}.`
           : busy ? "Downloads can be freed once the run using them ends."
@@ -409,8 +417,9 @@ function FreeSpace({ local }: { local: LocalStatus }) {
             <>
               <button className="btn btn-primary" onClick={() => {
                 setAsking(false);
+                setFailed("");
                 setSent(Math.floor(Date.now() / 1000));
-                void freeSpace();
+                freeSpace().catch((e) => { setSent(0); setFailed(e instanceof Error ? e.message : String(e)); });
               }}>
                 Yes, free {size(bytes)}
               </button>

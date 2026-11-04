@@ -339,6 +339,23 @@ def test_a_machine_in_no_pool_says_so_and_takes_you_to_join(desk: Desk) -> None:
         saved.unlink()
 
 
+def test_a_press_that_fails_says_why_where_it_was_pressed(desk: Desk) -> None:
+    """With the DSCP folder read-only, Pause did nothing and said nothing,
+    and pairing read "Asking the pool…" for good (U16). Each says what it
+    could not do, and which file."""
+    desk.agent()
+    desk.home.chmod(0o555)
+    try:
+        dom = desk.page("This machine", "Pause sharing", press=("Pause sharing", "For an hour"))
+        failed = re.search(r'role="alert"[^>]*>(Could not pause sharing: [^<]*)<', dom)
+        assert failed is not None and str(desk.home / "paused") in failed.group(1), failed
+        dom = desk.page("Settings", "Get a pairing code", press=("Get a pairing code",))
+        assert re.search(r'role="alert"[^>]*>Could not ask: [^<]*pair\.request', dom)
+        assert "Asking the pool" not in dom
+    finally:
+        desk.home.chmod(0o755)
+
+
 def test_the_worker_can_be_read_without_a_terminal(desk: Desk) -> None:
     """When the worker misbehaved, what it said was in agent.log, a file a
     student with the app does not know of, and Quit did not say whether it

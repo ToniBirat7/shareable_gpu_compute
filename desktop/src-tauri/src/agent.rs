@@ -182,13 +182,24 @@ pub fn paused() -> bool {
 fn write_pause(file: &Path, on: bool, until: Option<u64>) -> Result<(), String> {
     if on {
         let body = until.map(|u| serde_json::json!({ "until": u }).to_string()).unwrap_or_default();
-        std::fs::write(file, body).map_err(|e| e.to_string())
+        write_file(file, body.as_bytes())
     } else {
         match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unwritable(file, e)),
             _ => Ok(()),
         }
     }
+}
+
+/// A file this app leaves the agent, written; failing, a sentence that says
+/// which file. The bare error read "Permission denied (os error 13)", with
+/// nothing to say it was this machine's DSCP folder (U16).
+fn write_file(file: &Path, body: &[u8]) -> Result<(), String> {
+    std::fs::write(file, body).map_err(|e| unwritable(file, e))
+}
+
+fn unwritable(file: &Path, e: std::io::Error) -> String {
+    format!("{} could not be written: {e}", file.display())
 }
 
 /// Pause sharing, until `until` or until resumed; or resume.
@@ -240,12 +251,12 @@ where
 }
 
 pub fn request_pairing() -> Result<(), String> {
-    std::fs::write(home().join("pair.request"), b"").map_err(|e| e.to_string())
+    write_file(&home().join("pair.request"), b"")
 }
 
 /// Ask the agent to empty its downloads (`storage::answer_clear` in the worker).
 pub fn request_clear() -> Result<(), String> {
-    std::fs::write(home().join("clear.request"), b"").map_err(|e| e.to_string())
+    write_file(&home().join("clear.request"), b"")
 }
 
 /// The lines of its own output this app shows of the agent it runs (F21).
@@ -832,6 +843,23 @@ mod tests {
         assert_eq!(s.orchestrator, "http://pool:8000");
         assert!(s.manage_agent);
         assert_eq!(default_web("http://pool:47615/"), "http://pool:47615");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pause_that_cannot_be_written_says_which_file() {
+        // A read-only or vanished DSCP folder read "Permission denied (os
+        // error 13)", or nothing at all (U16).
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let file = dir.join("paused");
+        let said = write_pause(&file, true, None).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(said.starts_with(&format!("{} could not be written: ", file.display())), "{said}");
     }
 
     #[test]

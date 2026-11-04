@@ -309,6 +309,12 @@ fn ended_note(v: &Value) -> Option<(String, String)> {
     Some((key, said))
 }
 
+/// What the tray could not do, said: it has no window to say it in (U16).
+fn tell(app: &AppHandle, said: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title("DSCP").body(said).show();
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
     // A pause that ends by itself, or one until resumed (F17). Only one of
@@ -338,10 +344,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             id @ ("pause-hour" | "pause-tomorrow" | "pause-on") => {
                 let span = id.trim_start_matches("pause-");
-                let _ = agent::set_paused(true, agent::pause_end(span, chrono::Local::now()));
+                if let Err(e) = agent::set_paused(true, agent::pause_end(span, chrono::Local::now())) {
+                    tell(app, &format!("Could not pause sharing: {e}"));
+                }
             }
             "resume" => {
-                let _ = agent::set_paused(false, None);
+                if let Err(e) = agent::set_paused(false, None) {
+                    tell(app, &format!("Could not resume sharing: {e}"));
+                }
             }
             "open" => show_main(app),
             "quit" => app.exit(0),

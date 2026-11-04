@@ -116,7 +116,7 @@ function devBridge(): Plugin {
           }
           send(404, { error: "no such dev route" });
         } catch (e) {
-          send(500, { error: String(e) });
+          send(500, { error: e instanceof Error ? e.message : String(e) });
         }
       });
     },
