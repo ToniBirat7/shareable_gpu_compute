@@ -1112,6 +1112,9 @@ The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/ad
     GET .../sync/{n}, GET .../resume     -> x-dscp-sha256: <digest of the whole file>
                                             and 206 for the rest when asked by Range
 
+`GET .../resume?node_id=` from a machine the plan names is that stage's part of the checkpoint: its own blocks, every tensor of no block, and the file's metadata (T12).
+Cut again at every ask into the same bytes, so the digest holds across a Range.
+
 A body is written beside its destination under a name made from the digest and takes the destination's name only once it has hashed, so a merge or an outer step never reads a file that is short or altered.
 One part is kept per destination: a part for other bytes is removed when a new upload starts.
 Asking what is held takes the part away from a request still writing it, so two connections never append to one file.

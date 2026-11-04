@@ -65,7 +65,7 @@ from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
-from daemon.models.diloco import SyncError
+from daemon.models.diloco import SyncError, stage_part_to
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.net.endpoints import (
@@ -2241,6 +2241,31 @@ def _held(request: Request, dest: Path) -> int | None:
     return part.stat().st_size if part.exists() else 0
 
 
+_digests: dict[tuple[str, int, int], str] = {}
+_digests_lock = threading.Lock()
+
+
+def _file_digest(path: Path) -> str:
+    """`_sha256_of`, once per version of a file (T12).
+
+    Keyed by path, size and change time rather than written beside the file:
+    the store rotates checkpoints and would leave a note behind, and a file
+    replaced in place has a new change time. A whole checkpoint is the model,
+    and it was read once for every stage that asked and again for every range.
+    """
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    with _digests_lock:
+        if key in _digests:
+            return _digests[key]
+    digest = _sha256_of(path)
+    with _digests_lock:
+        if len(_digests) >= 64:
+            _digests.clear()
+        _digests[key] = digest
+    return digest
+
+
 def _sha256_of(path: Path, digest: Any = None) -> str:
     digest = digest or hashlib.sha256()
     with path.open("rb") as handle:
@@ -2941,18 +2966,33 @@ def download_resume(
     on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
         or _jobs.resume_checkpoint_path(job, kind, step)
     if on_disk is not None and on_disk[0].exists():
-        return FileResponse(
-            on_disk[0],
-            media_type="application/octet-stream",
-            headers={
-                "content-disposition":
-                    f'attachment; filename="resume.{kind}.safetensors"',
-                "x-dscp-step": str(on_disk[1]),
-                # Worked out per request and not kept beside the file: the store
-                # rotates checkpoints and would leave the note behind.
-                "x-dscp-sha256": _sha256_of(on_disk[0]),
-            },
-        )
+        headers = {
+            "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',
+            "x-dscp-step": str(on_disk[1]),
+        }
+        # T12: a stage is sent its own blocks and the tensors of none, not the
+        # whole model and its moments - at 1-2B and P=3, 2 GB of weights and
+        # as much again of moments to every stage, over a relay an hour. One
+        # file a request, as the sync slice's, and the same bytes each time
+        # for the same point, so a cut fetch continues by range.
+        held = _jobs.held_by(job, node_id) if node_id else None
+        if held is not None:
+            part = _shard_dir(job_id) / f"resume-{node_id}-{kind}-{uuid.uuid4().hex[:8]}.safetensors"
+            try:
+                cut = stage_part_to(on_disk[0], part, held[0], held[1])
+            except (OSError, MergeError, SyncError) as exc:
+                # The store rotated it while it was read: the whole file, as before.
+                log.warning("resume part not cut", job_id=job_id, node_id=node_id, error=str(exc))
+                cut = None
+            if cut is not None:
+                headers["x-dscp-sha256"] = _sha256_of(part)
+                return FileResponse(
+                    part, media_type="application/octet-stream", headers=headers,
+                    background=BackgroundTask(lambda: part.unlink(missing_ok=True)),
+                )
+            part.unlink(missing_ok=True)
+        headers["x-dscp-sha256"] = _file_digest(on_disk[0])
+        return FileResponse(on_disk[0], media_type="application/octet-stream", headers=headers)
     try:
         blob, at = _jobs.resume_checkpoint(job, kind, step)
     except AdapterError as exc:

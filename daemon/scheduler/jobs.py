@@ -3241,6 +3241,11 @@ class JobQueue:
         return frozen
 
     @guarded
+    def held_by(self, job: Job, node_id: str) -> tuple[int, int, bool, bool] | None:
+        """`_held_by` under the lock: what `node_id` holds in the plan now."""
+        return self._held_by(job, node_id)
+
+    @guarded
     def own_moments_path(
         self, job: Job, node_id: str, at_most: int | None = None
     ) -> tuple[Path, int] | None:

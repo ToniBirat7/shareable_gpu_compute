@@ -974,6 +974,70 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     }, "provenance is a file name, not the machine that trained it"
 
 
+async def test_a_stage_resumes_from_its_own_part_of_the_checkpoint(client, tmp_path):
+    """`/resume` sent every stage the whole model and its moments (T12): at
+    1-2B and P=3, gigabytes a stage that were thrown away on arrival. A stage
+    gets its own blocks, by the same bytes at every ask so a cut fetch goes on
+    by range, and a machine the plan does not name still gets the whole."""
+    import hashlib
+
+    from daemon.api.orchestrator import get_queue
+    from daemon.models.merger import read_header
+    from daemon.scheduler.jobs import settle_freezes
+
+    job = await planned_job(client, tmp_path)
+    groups = stages_by_group(job)
+    if len(groups) < 2:
+        pytest.skip("this pool planned one group")
+    q = get_queue()
+    live = q.get(job["job_id"])
+    assert live is not None
+    for node, layers in [s for g in groups.values() for s in g]:
+        q.record_progress(live, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 20, "loss": 1.5},
+        ])
+        r = await client.post(
+            f"/api/v1/jobs/{job['job_id']}/adapter",
+            params={"node_id": node, "step": 20}, content=weights(layers, 1.0),
+        )
+        assert r.status_code == 200, r.text
+    assert q.freeze_checkpoint(live, at=5.0) == 20
+    settle_freezes(q)
+    url = f"/api/v1/jobs/{job['job_id']}/resume"
+    whole = await client.get(url)
+    assert whole.status_code == 200
+    every = {k for k in json.loads(whole.content[8:8 + int.from_bytes(whole.content[:8], "little")])
+             if k != "__metadata__"}
+
+    stage = next(g for g in groups.values() if len(g) > 1)
+    for node, layers in stage:
+        got = await client.get(url, params={"node_id": node, "step": 20})
+        assert got.status_code == 200, got.text
+        assert got.headers["x-dscp-step"] == "20"
+        assert got.headers["x-dscp-sha256"] == hashlib.sha256(got.content).hexdigest()
+        n = int.from_bytes(got.content[:8], "little")
+        names = {k for k in json.loads(got.content[8:8 + n]) if k != "__metadata__"}
+        assert names == {key(i, ab) for i in layers for ab in ("A", "B")}, (node, sorted(names))
+        assert names < every and len(got.content) < len(whole.content)
+        rest = await client.get(url, params={"node_id": node, "step": 20},
+                                headers={"range": "bytes=100-"})
+        assert rest.status_code == 206 and rest.content == got.content[100:]
+        assert rest.headers["x-dscp-sha256"] == got.headers["x-dscp-sha256"]
+    # The served parts are removed once sent; the checkpoint is not.
+    from daemon.api.orchestrator import _shard_dir
+
+    assert not list(_shard_dir(job["job_id"]).glob("resume-*"))
+    store = q.store
+    assert store is not None
+    row = next(iter(store._db.execute(
+        "SELECT path FROM resume WHERE job_id = ? AND kind = 'adapter'", (job["job_id"],))))
+    assert len(read_header(Path(row["path"]))[0]) == len(every)
+
+    stranger = await client.get(url, params={"node_id": "not-in-the-plan"})
+    assert stranger.content == whole.content
+
+
 async def test_a_frozen_checkpoint_holds_the_weights_of_the_step_it_is_labelled(client, tmp_path):
     """Group 0 has a checkpoint at 39 only; the other groups at 39 and 59. The
     freeze labelled its file 59 (the best any group reached) and filled it from
