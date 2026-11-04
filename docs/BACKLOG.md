@@ -176,7 +176,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | S14 | `worker/src/main.rs:1543` | Runtime wheels are not hash-locked; transitive versions float | Open, traced |
 | S15 | `scripts/install.sh:231` | With OpenSSL older than 3 the only remedy offered is `DSCP_INSECURE=1` | Open, traced |
 | S16 | `worker/src/discovery.rs:33` | mDNS is IPv6-only, and replies can be dropped by default-deny firewalls | Open, suspected |
-| S17 | `daemon/models/pool.py:64` | The join link's interface skip list has drifted from Rust's | Open, traced |
+| S17 | `daemon/models/pool.py:64` | The join link's interface skip list has drifted from Rust's | Fixed 46e1773 (red in its test: with VirtualBox, LXD, podman and Kubernetes bridges up, the LAN address fell off the six; both now read `daemon/interfaces.json`) |
 | S18 | `desktop/src-tauri/windows/hooks.nsh:13` | The Windows rule lacks the UDP ports; a curl-installed coordinator opens nothing | Open, traced |
 | S19 | `worker/src/client.rs:1414` | A machine behind NAT is told a firewall is closing its port | Open, traced |
 | M4 | `daemon/node/failure.py` | The "migrating" health state can never occur (`set_migrating` has no caller) | Open, traced |
