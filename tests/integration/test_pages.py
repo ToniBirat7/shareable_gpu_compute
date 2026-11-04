@@ -577,3 +577,14 @@ def test_a_job_has_an_address(pool: DemoPool) -> None:
     assert f'href="/runs/view/?job={served}"' in jobs
     run = pool.dom(f"/runs/view/?job={served}", "Conversations at once")
     assert f'href="/jobs/?job={served}"' in run
+
+
+def test_a_served_model_and_an_adapter_say_how_to_ask_for_them(pool: DemoPool) -> None:
+    """The serving card named /v1/chat/completions but not the address a
+    client points at nor the model to ask for, and the adapter card never said
+    it could be asked for at all, as `base:job` (F11, F28)."""
+    served, trained = pool.jobs["served"]["job_id"], pool.jobs["train"]["job_id"]
+    serving = pool.dom(f"/jobs/?job={served}", "Ask for it as")
+    assert f"{pool.url}/v1" in serving and f">{SERVED}<" in serving
+    adapter = pool.dom(f"/jobs/?job={trained}", "Ask for it as")
+    assert f">{TRAINING}:{trained}<" in adapter

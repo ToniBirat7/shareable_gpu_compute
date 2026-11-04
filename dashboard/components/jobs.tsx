@@ -6,11 +6,12 @@ import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
+import { Copyable } from "@/components/copy";
 import { useNodeColor } from "@/components/fleet";
 import { useOwner } from "@/components/operator";
 import { runState, served } from "@/lib/words";
 import {
-  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, openaiBase,
   stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
@@ -548,6 +549,13 @@ function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> })
         {served(serve)}. Answers go to whoever asked, through Chat or{" "}
         <span className="num">/v1/chat/completions</span>, and none are kept on the job.
       </p>
+      {/* What another program needs: the address and the name. The card named
+          the endpoint and neither of these (F11). Through /v1 it takes a key,
+          which the owner makes with `dscp coordinator key add`. */}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Copyable label="Base URL" text={openaiBase()} />
+        <Copyable label="Ask for it as" text={job.model_name} />
+      </div>
       {job.state === "running" ? (
         <Link href="/chat" className="btn mt-3">Open Chat</Link>
       ) : (
@@ -669,6 +677,17 @@ function AdapterCard({ job }: { job: Job }) {
             <SaveButton url={`${V1}/jobs/${job.job_id}/adapter/config`} name={config} />
           </div>
           <Row label="Uploaded" value={`${compact(a.bytes)}B from ${a.uploaded.length} stages`} />
+          {/* A trained adapter is served on top of its base, by name, wherever
+              a model called that is loaded; nothing on the card said so (F28). */}
+          {!full && (
+            <div>
+              <Copyable label="Ask for it as" text={`${job.model_name}:${job.job_id}`} />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                In Chat or through /v1, whenever a model named{" "}
+                <span className="num">{job.model_name}</span> is being served.
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         <>

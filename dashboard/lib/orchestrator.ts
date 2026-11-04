@@ -23,6 +23,13 @@ export const BASE =
   (process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN === "1" ? "" : "/api/daemon");
 export const V1 = `${BASE}/api/v1`;
 
+/** The address an OpenAI client points its base URL at: this coordinator's
+ *  /v1, whole, since that is what a person pastes into another program. */
+export function openaiBase(): string {
+  const root = BASE.startsWith("http") || typeof window === "undefined" ? BASE : window.location.origin + BASE;
+  return `${root}/v1`;
+}
+
 // ── the pool owner's token ───────────────────────────────────────────────────
 //
 // Submitting, cancelling, the ledger and a job's artefact need the operator
