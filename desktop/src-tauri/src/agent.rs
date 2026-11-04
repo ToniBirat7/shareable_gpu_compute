@@ -72,13 +72,30 @@ pub fn load_settings() -> Settings {
     std::fs::read(settings_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// Readable by this user only: it holds the enrolment secret, and written with
+/// the default mode any other user of a lab machine could read it (S20).
 pub fn save_settings(s: &Settings) -> Result<(), String> {
-    let path = settings_file();
-    std::fs::create_dir_all(home()).map_err(|e| e.to_string())?;
+    save_settings_at(&settings_file(), s)
+}
+
+fn save_settings_at(path: &Path, s: &Settings) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut f, &body).map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
@@ -290,9 +307,12 @@ impl Agent {
     /// Stop the agent this app started. SIGTERM on Unix or a file on Windows
     /// lets it stop its trainer and tell the orchestrator it is going.
     /// On Windows, kill only if it has not exited after 20 seconds.
+    ///
+    /// Taken out of its slot and the lock let go before the wait: held through
+    /// it, every status poll's `managed` waited too, on the main thread, and the
+    /// window and the tray froze for as long as the agent took to go (U15).
     pub fn stop(&self) {
-        let Ok(mut slot) = self.child.lock() else { return };
-        let Some(mut child) = slot.take() else { return };
+        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else { return };
         #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -398,6 +418,49 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_holding_the_secret_are_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("desktop.json");
+        save_settings_at(&path, &Settings { enrolment_secret: "s3cret".into(), ..Settings::default() }).unwrap();
+        // And again, over the file the first one left.
+        save_settings_at(&path, &Settings { enrolment_secret: "s3cret".into(), ..Settings::default() }).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        let back: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(back.enrolment_secret, "s3cret");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asking_about_the_agent_while_it_stops_does_not_wait_for_it() {
+        // `stop` held the child's lock through its 20 s wait, and every status
+        // poll asks `managed`, from the main thread: Save or Leave while the
+        // agent was slow to go froze the window and the tray (U15).
+        let child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        let pid = child.id();
+        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)) });
+        std::thread::sleep(Duration::from_millis(200));
+        let stopping = {
+            let agent = std::sync::Arc::clone(&agent);
+            std::thread::spawn(move || agent.stop())
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        let managed = agent.managed();
+        let waited = asked.elapsed();
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        stopping.join().unwrap();
+        assert!(waited < Duration::from_secs(1), "waited {waited:?} for the stop");
+        assert!(!managed, "an agent being stopped is not one to start beside");
+    }
 
     #[test]
     fn a_status_that_is_not_an_object_is_no_status() {

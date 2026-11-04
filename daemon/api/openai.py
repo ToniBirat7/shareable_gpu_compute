@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -102,10 +102,22 @@ class ChatBody(BaseModel):
     logprobs: bool | None = None
 
 
-def _error(status: int, message: str, kind: str, code: str | None = None) -> JSONResponse:
+def _error(status: int, message: str, kind: str, code: str | None = None,
+           param: str | None = None) -> JSONResponse:
     return JSONResponse(status_code=status, content={
-        "error": {"message": message, "type": kind, "param": None, "code": code},
+        "error": {"message": message, "type": kind, "param": param, "code": code},
     })
+
+
+def unreadable(errors: Sequence[Any]) -> JSONResponse:
+    """A request to `/v1` its models refused, answered as OpenAI answers one:
+    a 400 whose `error` names the field. FastAPI's own 422 `detail` is not
+    what an OpenAI client parses, so the chat page showed only the status
+    (I20)."""
+    first = errors[0] if errors else {}
+    param = ".".join(str(p) for p in first.get("loc", ()) if p != "body") or None
+    said = str(first.get("msg", "the request could not be read"))
+    return _error(400, f"{param}: {said}" if param else said, "invalid_request_error", param=param)
 
 
 def _who(request: Request) -> Person | JSONResponse:

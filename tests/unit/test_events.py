@@ -271,3 +271,48 @@ async def test_a_publish_before_anybody_subscribed_is_not_an_error():
     hub = events.EventHub()
     await asyncio.to_thread(hub.publish, "cluster", {"registered": 0})
     assert hub.subscribers == 0
+
+
+def test_a_state_published_while_a_report_lands_reads_the_stages_whole():
+    """`_publish_state` read the stages without the lock its callers do not
+    hold, while a report adds to them under it: "dictionary changed size
+    during iteration" out of a cancel or a tick (D19)."""
+    import threading
+    import time
+
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+    from daemon.scheduler.progress import StageProgress
+
+    job = SimpleNamespace(
+        job_id="j", state=JobState.RUNNING, model_name="m", steps=10, plan=None,
+        restarts=0, reason="", progress=SimpleNamespace(stages={}),
+    )
+    for i in range(20_000):
+        job.progress.stages[f"n{i}"] = StageProgress(f"n{i}", 0, 0, step=i)
+    stop = threading.Event()
+
+    def reports():
+        i = 0
+        while not stop.is_set():
+            with orchestrator._registry.lock:
+                job.progress.stages[f"x{i}"] = StageProgress(f"x{i}", 0, 0, step=1)
+                time.sleep(0.0001)      # a report is more than one statement long
+                job.progress.stages.pop(f"x{i}")
+            i += 1
+
+    import sys
+
+    # Threads take turns every 5 ms, longer than one read of the stages takes;
+    # a loaded machine gives a report its turn in the middle of one.
+    was = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    t = threading.Thread(target=reports)
+    t.start()
+    try:
+        for _ in range(300):
+            orchestrator._publish_state(job)
+    finally:
+        stop.set()
+        t.join()
+        sys.setswitchinterval(was)

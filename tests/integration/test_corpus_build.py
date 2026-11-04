@@ -207,3 +207,29 @@ async def test_a_claim_that_has_lapsed_is_forgotten(client, monkeypatch):
         r = await client.get(URL.replace(KEY, f"{i:032x}"), params={"node_id": "lab0"})
         assert r.json()["state"] == "build"
     assert len(api._corpus_claims) <= 1
+
+
+@pytest.mark.parametrize("says_its_name", [False, True])
+async def test_a_build_here_that_hangs_does_not_hold_the_corpus_for_good(
+    client, monkeypatch, says_its_name,
+):
+    """The coordinator's own builder had no deadline. Hung before it said its
+    corpus, every unclaimed corpus answered "wait"; hung after, its claim never
+    lapsed and nobody could build that corpus at all (D22)."""
+    from daemon.api import orchestrator as api
+
+    monkeypatch.setattr(api, "CORPUS_NAME_S", 0.5)
+    monkeypatch.setattr(api, "CORPUS_BUILD_S", 1.5)
+    hang = ("import json, time; "
+            + (f"print(json.dumps({{'key': '{KEY}'}}), flush=True); " if says_its_name else "")
+            + "time.sleep(120)")
+    monkeypatch.setattr(api, "_corpus_builder", lambda job, scratch: [sys.executable, "-c", hang])
+    assert api._build_corpus_here(SimpleNamespace(job_id="job1"))  # type: ignore[arg-type]
+    assert (await asked(client, "lab0")).json()["state"] == "wait"
+    for _ in range(100):
+        r = await asked(client, "lab0")
+        if r.json()["state"] == "build":
+            break
+        await asyncio.sleep(0.05)
+    assert r.json()["state"] == "build", "the hung build still holds the corpus"
+    assert api._corpus_pending == 0

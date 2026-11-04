@@ -788,7 +788,8 @@ pub fn resolve_all(host: &str) -> Vec<IpAddr> {
 /// says, which on a laptop is usually 127.0.0.1.
 pub fn local_address_towards(orchestrator: &str) -> String {
     let Some(ip) = pool_ip(orchestrator) else { return String::new() };
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+    let any = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    if let Ok(sock) = UdpSocket::bind(any) {
         if sock.connect((ip, 9)).is_ok() {
             if let Ok(addr) = sock.local_addr() {
                 return addr.ip().to_string();
@@ -800,16 +801,14 @@ pub fn local_address_towards(orchestrator: &str) -> String {
 
 /// The address the orchestrator's URL names.
 pub fn pool_ip(orchestrator: &str) -> Option<IpAddr> {
-    let target = orchestrator
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("");
-    resolve(target)
+    let authority =
+        orchestrator.trim_start_matches("http://").trim_start_matches("https://").split('/').next().unwrap_or("");
+    // An IPv6 host is bracketed, and holds the colons a port is split at (S24).
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    resolve(host)
 }
 
 /// One spot-check the orchestrator wants run (#33).
@@ -3653,5 +3652,24 @@ mod corpus_tests {
         let posted: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
         assert_eq!(posted["node_id"], "lab0");
         assert_eq!(posted["reason"], "model loading failed");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::{local_address_towards, pool_ip};
+    use std::net::IpAddr;
+
+    #[test]
+    fn a_pool_at_an_ipv6_address_is_found_and_routed_to() {
+        // An IPv6 host is bracketed in a URL, and splitting at the first colon
+        // left "[", which names nothing: the reach check and the address this
+        // machine advertises were both empty for such a pool (S24).
+        let ip: IpAddr = "::1".parse().unwrap();
+        assert_eq!(pool_ip("http://[::1]:8000"), Some(ip));
+        assert_eq!(pool_ip("https://[::1]/api/v1"), Some(ip));
+        assert_eq!(pool_ip("http://127.0.0.1:8000/"), Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(local_address_towards("http://[::1]:8000"), "::1");
+        assert_eq!(local_address_towards("http://127.0.0.1:8000"), "127.0.0.1");
     }
 }

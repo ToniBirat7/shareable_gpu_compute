@@ -1604,6 +1604,19 @@ async def test_metrics_counts_jobs_workers_and_credits(client):
 
 
 @pytest.mark.anyio
+async def test_a_label_that_needs_escaping_does_not_break_the_scrape(client, monkeypatch):
+    """Label values went out as they were, so one quote or newline in a node's
+    name made the whole exposition unparseable to the scraper (D21)."""
+    from daemon.api import orchestrator
+
+    monkeypatch.setattr(orchestrator._jobs, "balances",
+                        lambda: [{"node_id": 'lab"0\\x\nfake 1', "balance": 2.0}])
+    text = (await client.get("/api/v1/metrics/prometheus")).text
+    assert 'dscp_credits_node{node_id="lab\\"0\\\\x\\nfake 1"} 2.0' in text, text
+    assert "\nfake 1" not in text
+
+
+@pytest.mark.anyio
 async def test_metrics_prometheus_exposes_the_same_numbers(client):
     for i in range(4):
         await enrol(client, f"lab{i}", tier=1)

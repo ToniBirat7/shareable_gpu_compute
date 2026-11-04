@@ -202,6 +202,12 @@ def _text_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+# More layers than any published model has (the largest have about 130), and
+# few enough that walking them costs nothing: `profile_config` builds a list a
+# layer, and a pasted `1e9` ran the coordinator out of memory (D21).
+MAX_LAYERS = 1024
+
+
 def _require(cfg: dict[str, Any], key: str) -> int:
     v = cfg.get(key)
     if not isinstance(v, int):
@@ -330,6 +336,8 @@ def profile_config(
     wb = DTYPE_BYTES[dtype]
 
     layers = _require(cfg, "num_hidden_layers")
+    if isinstance(cfg.get("num_hidden_layers"), bool) or not 0 < layers <= MAX_LAYERS:
+        raise ProfileError(f"num_hidden_layers is {layers!r}; a model has 1 to {MAX_LAYERS}")
     hidden = _require(cfg, "hidden_size")
     heads = _require(cfg, "num_attention_heads")
     vocab = _require(cfg, "vocab_size")

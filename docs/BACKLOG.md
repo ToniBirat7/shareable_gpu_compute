@@ -161,8 +161,8 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I12 | `daemon/models/generate.py:282` | The streamed text is re-decoded from the start on every token | Fixed `6db581f`, red in its test (2,003,000 ids decoded for 2,000 tokens) and compared on a real tokenizer |
 | I13 | `daemon/models/generate.py:163` | Decoding forces a GPU-to-host sync in every attention layer | Fixed `6e009e0`, pinned by a test (reads counted: 8 a pass on six layers, now 0); the speed on a card not measured |
 | I15 | `worker/src/main.rs:4240` | One progress POST per token can hit the machine rate limit, and tokens are then dropped | Fixed `7c0446a`, pinned by a test; the 429s themselves not reproduced (no GPU tonight) |
-| U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Open, traced |
-| U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Open, traced |
+| U13 | `desktop/src/parts.tsx:57` | The desktop's poll timers multiply with every event that arrives during a fetch | Fixed `f3ffd79`, reproduced against the old pattern in Node (6 fetches at once, 4 loops left; now 1 and 1) |
+| U15 | `desktop/src-tauri/src/main.rs:101` | Save and Leave block the window for up to 20 s | Fixed `99e2051`, red in its test (a status asked during a stop waited 19.8 s; now 0) |
 | U16 | `desktop/src/pages/Machine.tsx:34` | Desktop actions fail without saying so | Open, traced |
 | U17 | `dashboard/app/chat/page.tsx:69` | The chat's model list is never refreshed by the stream, and errors are mislabelled | Open, traced |
 | U18 | `dashboard/app/me/page.tsx:36` | Blank pages while loading, or with no `?id` | Open, traced |
@@ -185,24 +185,24 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| S20 | `desktop/src-tauri/src/agent.rs:75`, `worker/src/status.rs:117` | `desktop.json` (the enrolment secret) and `status.json` are world-readable | Open, traced |
+| S20 | `desktop/src-tauri/src/agent.rs:75`, `worker/src/status.rs:117` | `desktop.json` (the enrolment secret) and `status.json` are world-readable | `desktop.json` fixed 0b34320 (0600 through a new temp file; its test asserts the mode); `status.json` is the owner's call: the app reads it from an agent that may run as another user (a service), so 0600 would hide a running agent and start a second one on the same GPU, and it holds the pairing code |
 | S21 | `worker/src/probe.rs:74` | The probe proof has no nonce, so one recorded hello replays forever | Open, traced |
 | S23 | `worker/src/release.rs:362` | The signed list names no version, so any older signed release is a valid align target; the release smoke test cannot fail | Open, traced |
 | S22 | `scripts/install.sh:292` | The installed binary is never run; `mv` across filesystems; "latest" from the rate-limited API | Open, traced |
-| S24 | `worker/src/client.rs:721` | `pool_ip` splits an IPv6 URL at the first colon | Open, traced |
-| D19 | `daemon/api/orchestrator.py:3615` | Reads and writes that reach past the shared lock | Open, suspected races |
+| S24 | `worker/src/client.rs:721` | `pool_ip` splits an IPv6 URL at the first colon | Fixed 053fe42 (red in its test: `None` for `http://[::1]:8000`; `local_address_towards` also bound an IPv4 socket only) |
+| D19 | `daemon/api/orchestrator.py:3615` | Reads and writes that reach past the shared lock | Fixed `f85f347`, the `_publish_state` race red in its test |
 | D20 | `daemon/api/orchestrator.py:2683` | Arithmetic verification has no producer: nothing passes `--commit-every` | Open, traced |
-| D21 | `daemon/api/orchestrator.py:4610` | Prometheus labels are not escaped; `num_hidden_layers` has no upper bound | Open, traced |
-| D22 | `daemon/api/orchestrator.py:3471` | A hung corpus build blocks that corpus forever | Open, suspected |
-| D23 | `daemon/api/events.py:197` | `request.is_disconnected()` never says yes behind the app's HTTP middleware (it reads inside a task group, in a scope already cancelled); the event stream ends at its next keepalive write instead, so nothing is lost but the check is dead | Open, traced (found with I9) |
-| T17 | `worker/trainer.py:2800` | The in-interval position uses the relative step | Open, traced |
+| D21 | `daemon/api/orchestrator.py:4610` | Prometheus labels are not escaped; `num_hidden_layers` has no upper bound | Fixed `374b7cf`, red in its tests |
+| D22 | `daemon/api/orchestrator.py:3471` | A hung corpus build blocks that corpus forever | Fixed `fd20ccd`, both hangs red in its test |
+| D23 | `daemon/api/events.py:197` | `request.is_disconnected()` never says yes behind the app's HTTP middleware (it reads inside a task group, in a scope already cancelled); the event stream ends at its next keepalive write instead, so nothing is lost but the check is dead | Open, harmless: measured under uvicorn, the subscriber goes at the next keepalive write after the client leaves; only the check is dead (found with I9) |
+| T17 | `worker/trainer.py:2800` | The in-interval position uses the relative step | Fixed `1b5a192` (with T6: the position is taken from the absolute step) |
 | T18 | `daemon/scheduler/jobs.py:2333` | Resume steps mean two things, and curves keep pre-rollback values | Open, traced |
 | T19 | `worker/trainer.py:2645` | The spike detector's warmup restarts at every launch | Open, traced |
 | I16 | `daemon/scheduler/serving.py:145` | Requests on a re-planned stage wait out their timeout | Open, traced |
-| I17 | `daemon/api/openai.py:129` | `/v1/models` lists placements that cannot answer yet | Open, traced |
-| I18 | `daemon/models/generate.py:49` | Sliding-window models are refused only after every stage has loaded | Open, traced |
+| I17 | `daemon/api/openai.py:129` | `/v1/models` lists placements that cannot answer yet | Open, traced. Readiness is knowable: a first stage asks `GET /jobs/{id}/requests` only once its trainer is idle, so "asked since this placement" (cleared by `Serving.replaced`) is ready. A `status` per model in `/v1/models` is safe; answering 503 at once while not ready is a choice against I3, which keeps queued requests waiting through a re-placement for the new first stage |
+| I18 | `daemon/models/generate.py:49` | Sliding-window models are refused only after every stage has loaded | Open, traced. A submit check cannot read the raw `config.json` as `check_generatable` reads the built config: transformers 5.8.1 fills class defaults the file may omit (Mistral `sliding_window` 4096; Qwen2 and Qwen3 `use_sliding_window` False, with `layer_types` from `max_window_layers`; Gemma3 a pattern of 6), so it needs those defaults per architecture or a config built with transformers. Exact and cheaper: the trainer runs the same check on `AutoConfig` before it loads any weight |
 | I19 | `dashboard/app/chat/page.tsx:146` | The length-limit note is overwritten; failed turns poison the conversation | Open, traced |
-| I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Open, traced |
+| I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Fixed 756e252 (red in its test: 422 `detail` for `max_tokens: 16384`; now 400 `invalid_request_error` naming the param, in the shipped app) |
 | U21 | `dashboard/components/jobs.tsx:180` | Accessibility: unlabelled inputs, no `aria-current`, chart with no text alternative | Open, traced |
 | U22 | `dashboard/components/runs.tsx:274` | Step counts and loss precision differ between views | Open, traced |
 | U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Open, traced |

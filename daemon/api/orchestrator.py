@@ -725,11 +725,8 @@ def worker_heartbeat(body: HeartbeatBody, request: Request) -> dict[str, Any]:
     # With the stream open a page asks only every 30 s (U4).
     if _face(body.node_id) != before:
         _publish_cluster(f"{body.node_id} changed")
-    return {
-        "node_id": body.node_id,
-        "health": _registry.detector.status(body.node_id).value,
-        "yield_reason": _registry.detector.yield_reason(body.node_id),
-    }
+    health, why = _registry.health_of(body.node_id)
+    return {"node_id": body.node_id, "health": health.value, "yield_reason": why}
 
 
 def _known_peer(node_id: str) -> None:
@@ -1024,10 +1021,7 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
             lora_mode = "attention" if (targets and targets.issubset(attn_targets)) else "all-linear"
         except Exception as exc:
             log.warning("cannot read adapter config for eval", job_id=eval_job.job_id, error=str(exc))
-            eval_job.evaluator = None
-            eval_job.eval_candidates = []
-            eval_job.eval_unavailable = f"cannot read adapter config: {exc}"
-            _jobs._persist(eval_job)
+            _jobs.eval_unavailable(eval_job, f"cannot read adapter config: {exc}")
             eval_job = None
 
         if eval_job is not None:
@@ -3105,6 +3099,13 @@ def list_datasets(request: Request) -> dict[str, Any]:
 # claim with it only through this, so it bounds how long a job waits on a
 # builder that is gone; the next asker inherits the build.
 CORPUS_CLAIM_S = 1800.0
+# How long a build here may take to say which corpus it builds, and to build
+# it; past either it is stopped. With no deadline, one hung before it said its
+# name had every corpus nobody held answered "wait", and one hung after held a
+# claim that never lapses (D22). Six hours is past any corpus a coordinator
+# builds from one dataset.
+CORPUS_NAME_S = 300.0
+CORPUS_BUILD_S = 6 * 3600.0
 
 _CORPUS_NAME = re.compile(r"[0-9a-f]{32}\.bin")
 _corpus_claims: dict[str, tuple[str, float]] = {}
@@ -3629,6 +3630,7 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
     """
     global _corpus_pending
     name, pending, error = "", True, ""
+    stops: list[threading.Timer] = []
     try:
         scratch.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
@@ -3636,6 +3638,13 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
             # `daemon` is imported from where this process got it.
             cwd=str(Path(__file__).resolve().parents[2]),
         )
+        stops = [
+            threading.Timer(CORPUS_NAME_S, lambda: None if name else proc.kill()),
+            threading.Timer(CORPUS_BUILD_S, proc.kill),
+        ]
+        for stop in stops:
+            stop.daemon = True
+            stop.start()
         assert proc.stdout is not None
         for line in proc.stdout:
             try:
@@ -3681,6 +3690,8 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
     except OSError as exc:
         log.warning("corpus build here failed", job_id=job_id, corpus=name, why=str(exc))
     finally:
+        for stop in stops:
+            stop.cancel()
         with _corpus_lock:
             if pending:
                 _corpus_pending -= 1
@@ -3805,8 +3816,14 @@ def _publish_progress(job: Job, node_id: str) -> None:
 
 
 def _publish_state(job: Job) -> None:
-    """A transition. Rare, and the one a participant surface reacts to."""
-    events.hub().publish("job_state", {**_job_event(job), "reason": job.reason})
+    """A transition. Rare, and the one a participant surface reacts to.
+
+    Read under the lock, as `_publish_progress` reads: its callers hold none,
+    and the stages it walks are the map a report adds to (D19).
+    """
+    with _registry.lock:
+        payload = {**_job_event(job), "reason": job.reason}
+    events.hub().publish("job_state", payload)
 
 
 def _publish_cluster(why: str) -> None:
@@ -3852,8 +3869,8 @@ def _after_tick(report: Any) -> None:
 
 def _face(node_id: str) -> tuple[str, str, list[dict[str, str]]]:
     """What the pool's pages show of one machine, to say when it changes."""
-    return (_registry.detector.status(node_id).value,
-            _registry.detector.yield_reason(node_id), _registry.problems_of(node_id))
+    health, why = _registry.health_of(node_id)
+    return health.value, why, _registry.problems_of(node_id)
 
 
 def _publish_tick(report: Any) -> None:
@@ -4480,9 +4497,10 @@ def get_device(device_id: str) -> dict[str, Any]:
             j for j in _jobs.all()
             if j.state in (JobState.RUNNING, JobState.DRAINING) and node in j.progress.stages
         ), None)
+        health, why = _registry.health_of(node)
         live = {
-            "health": _registry.detector.status(node).value,
-            "yield_reason": _registry.detector.yield_reason(node),
+            "health": health.value,
+            "yield_reason": why,
             "job_id": holding.job_id if holding else None,
         }
     out["live"] = live
@@ -4783,6 +4801,12 @@ def metrics() -> dict[str, Any]:
     }
 
 
+def _label(value: str) -> str:
+    """A label value as the text format quotes it. Sent as it was, one quote or
+    newline in a node's name made the whole scrape unparseable (D21)."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 @router.get("/metrics/prometheus")
 def metrics_prometheus() -> Response:
     """The same numbers in the text exposition format, for a scrape."""
@@ -4793,7 +4817,7 @@ def metrics_prometheus() -> Response:
         if not any(line.startswith(f"# HELP {name} ") for line in lines):
             lines.append(f"# HELP {name} {help_text}")
             lines.append(f"# TYPE {name} gauge")
-        tags = "".join(f'{k}="{v}",' for k, v in labels.items()).rstrip(",")
+        tags = ",".join(f'{k}="{_label(v)}"' for k, v in labels.items())
         lines.append(f"{name}{{{tags}}} {value}" if tags else f"{name} {value}")
 
     for state, count in m["jobs"].items():

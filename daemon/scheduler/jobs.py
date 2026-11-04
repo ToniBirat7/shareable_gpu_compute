@@ -1521,6 +1521,15 @@ class JobQueue:
         return job
 
     @guarded
+    def eval_unavailable(self, job: Job, why: str) -> None:
+        """No machine can evaluate `job`, and `why`. Under the lock and through
+        `_persist`, which the route that found out did by hand outside it (D19)."""
+        job.evaluator = None
+        job.eval_candidates = []
+        job.eval_unavailable = why
+        self._persist(job)
+
+    @guarded
     def eval_assignment_for(self, node_id: str) -> Job | None:
         """The job for which node_id is currently the designated evaluator."""
         for job in reversed(list(self._jobs.values())):
