@@ -73,16 +73,24 @@
   --warn: #d9a218;  --warn-soft: #2b2309;
   --crit: #f2637e;  --crit-soft: #2f1119;
 
-  /* Stage identity. A pipeline of four to six stages needs as many hues that
-     stay distinct at the width of a 3px bar segment. */
-  --cat-1: #4cc2ff;
-  --cat-2: #f0a14a;
-  --cat-3: #a78bfa;
-  --cat-4: #3fbf7f;
-  --cat-5: #f2637e;
-  --cat-6: #d9a218;
-  --cat-7: #2dd4bf;
-  --cat-8: #93a5f7;
+  /* Machine identity, one colour per machine (nodeColors), and a run's groups.
+     Five of these were the status colours' exact hexes, so a laptop was drawn
+     in the error red, and the worst pair was 2.1 apart to a colour-blind eye
+     (U44). The same hue families, re-stepped per theme: every one at least
+     OKLab dE 10 from every status token, inside the chart band, at 3:1 on both
+     card surfaces, and in an order whose neighbours stay apart (worst
+     neighbouring pair dE 14.2 colour-blind, 16.9 normal; the dataviz
+     validator, both themes). Any two can still meet in a pool, and some pairs
+     are close: a machine's name is always beside its colour, which is what
+     makes that legal. Blue, gold, teal, orange, violet, rose, indigo, green. */
+  --cat-1: #0a75a2;
+  --cat-2: #966712;
+  --cat-3: #09a4a3;
+  --cat-4: #d47122;
+  --cat-5: #7172c8;
+  --cat-6: #ac4c6f;
+  --cat-7: #6e4cee;
+  --cat-8: #4a9750;
 
   --grid: rgba(230, 237, 243, 0.028);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.7);
@@ -124,14 +132,14 @@
   --warn: #8a6410;  --warn-soft: #f8eed6;
   --crit: #be1b45;  --crit-soft: #fbe0e7;
 
-  --cat-1: #0b76c4;
-  --cat-2: #b4610a;
-  --cat-3: #6d40d6;
-  --cat-4: #12744c;
-  --cat-5: #be1b45;
-  --cat-6: #8a6410;
-  --cat-7: #0d8f83;
-  --cat-8: #4054c4;
+  --cat-1: #2d518e;
+  --cat-2: #a78905;
+  --cat-3: #0e9b89;
+  --cat-4: #823b15;
+  --cat-5: #6e03b7;
+  --cat-6: #d36d85;
+  --cat-7: #4e13d4;
+  --cat-8: #419551;
 
   --grid: rgba(18, 23, 29, 0.035);
   --shadow-card: 0 1px 2px rgba(18, 23, 29, 0.05), 0 6px 18px -10px rgba(18, 23, 29, 0.16);
