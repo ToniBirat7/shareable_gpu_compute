@@ -92,7 +92,7 @@
   "job-needs-lab": {
     "kind": "cannot-run",
     "sentence": "No Tier 1 machine is online, and every job is sized against one so that it can outlast the laptops.",
-    "remedy": "Start the worker on a lab machine, or make a machine Tier 1 on the Fleet page."
+    "remedy": "Start the worker on an anchor, or make a machine an anchor on the Fleet page."
   },
   "job-too-large": {
     "kind": "cannot-run",

@@ -1882,7 +1882,7 @@ async def test_a_public_job_keeps_the_whole_pool(client):
     assert body["dataset_privacy"] == "public" and body["tier1_only"] is False
     # No volunteer was excluded, which is the observable difference. Which
     # machines the solver then picks is D6's business and tested there.
-    assert not [w for w in body["warnings"] if "volunteer" in w], body["warnings"]
+    assert not [w for w in body["warnings"] if "excluded" in w], body["warnings"]
 
 
 @pytest.mark.anyio
@@ -1917,7 +1917,7 @@ async def test_an_operator_can_keep_a_public_job_on_the_lab_machines(client):
     body = r.json()
     assert body["dataset_privacy"] == "public" and body["tier1_only"] is True
     assert all(s["node_id"].startswith("lab") for s in body["progress"]["stages"])
-    assert any("volunteer" in w for w in body["warnings"]), body["warnings"]
+    assert any("contributor(s) excluded" in w for w in body["warnings"]), body["warnings"]
 
 
 @pytest.mark.anyio
