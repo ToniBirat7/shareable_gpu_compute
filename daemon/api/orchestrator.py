@@ -4137,7 +4137,7 @@ async def stream_events(request: Request) -> StreamingResponse:
     connection that is working perfectly.
     """
     return StreamingResponse(
-        events.hub().stream(request.is_disconnected),
+        events.hub().stream(),
         media_type="text/event-stream",
         headers={
             "cache-control": "no-cache",
