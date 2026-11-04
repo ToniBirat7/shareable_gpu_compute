@@ -267,6 +267,25 @@ def test_a_model_is_fetched_and_verified(hub, tmp_path):
     assert fetch.stored_manifest(root / "tiny")
 
 
+def test_a_fetch_says_its_size_before_its_first_byte(hub, tmp_path, monkeypatch):
+    """The app draws a model's download from the folder it fills, which cannot
+    say what it will come to; the fetcher knows from the manifest before it
+    starts (F22)."""
+    server = hub(FILES)
+    total = tmp_path / "fetch.size"
+    sizes: list[str] = []
+    real = fetch._download
+
+    def watched(*args, **kwargs):
+        sizes.append(total.read_text(encoding="utf-8"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fetch, "_download", watched)
+    fetch.fetch("org/tiny", tmp_path / "cache", total_file=total)
+    assert sizes and set(sizes) == {str(len(WEIGHTS) + 23)}
+    assert server.served
+
+
 def test_fetching_twice_downloads_nothing(hub, tmp_path):
     server = hub(FILES)
     root = tmp_path / "cache"

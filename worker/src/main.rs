@@ -862,20 +862,28 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     if let Ok(cap) = std::env::var("DSCP_MAX_CACHE_GB") {
         cmd.arg("--cap-gb").arg(cap);
     }
+    // What the folder will come to, which the fetcher knows from the Hub's
+    // manifest before its first byte, so the app can draw a bar (F22).
+    let total_file = home().join("fetch.size");
+    let _ = std::fs::remove_file(&total_file);
+    cmd.arg("--total-file").arg(&total_file);
+    let total =
+        || std::fs::read_to_string(&total_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).filter(|&n| n > 0);
     // Inherited, not captured: an 8 GB download is minutes of silence
     // otherwise, and the one thing an operator wants during it is progress.
     let mut child = cmd.spawn().map_err(|e| format!("cannot run the fetcher: {e}"))?;
     // And for the app, measured from the folder (F22): the fetcher prints for
-    // a person, and says the size only once it is done.
+    // a person.
     let measured = std::cell::Cell::new(None::<Instant>);
     let exit = wait_unless(&mut child, || {
         if measured.get().is_none_or(|at| at.elapsed() >= FETCH_MEASURE_EVERY) {
             measured.set(Some(Instant::now()));
-            status::fetching("model", storage::size(model_dir), None);
+            status::fetching("model", storage::size(model_dir), total());
         }
         shutting_down()
     });
     status::fetched();
+    let _ = std::fs::remove_file(&total_file);
     if !exit?.success() {
         return Err(format!("fetching {repo} failed; see the output above"));
     }

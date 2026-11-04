@@ -54,7 +54,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | `yielded`, `yield_reason` | the guard's verdict; `paused` is the owner's |
 | `job` | model, mode, group, stage of total, layers, start time; null when idle |
 | `last_job` | the job before, once one has ended: id, model, mode, the `steps` this machine ran of it, how its part `ended` (`finished`, `cancelled`, `failed`, `stepped-aside`, `stopped`), start and end; carried across a restart of the agent (F19) |
-| `fetching` | `{kind, model, bytes, total}` while the job in hand waits on a download: `model` measured from its folder every 2 s, with `total` null (the fetcher says no size until it is done), or `dataset` from the transfer every second, with the pool's size; null otherwise (F22) |
+| `fetching` | `{kind, model, bytes, total}` while the job in hand waits on a download: `model` measured from its folder every 2 s, with `total` the size the fetcher writes to `fetch.size` before its first byte (null until then), or `dataset` from the transfer every second, with the pool's size; null otherwise (F22) |
 | `cleared` | `{bytes, error, at}`, the answer to the last `clear.request` (F22) |
 | `gpu_name`, `vram_total_gb`, `vram_free_gb` | the card, as the agent measured it at start (with `DSCP_VRAM_LIMIT_GB` applied) |
 | `interfaces` | what the agent advertises (D28) |
