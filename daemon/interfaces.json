@@ -1,0 +1,4 @@
+{
+  "_why": "Interface name prefixes that are virtual whatever the OS says: Docker bridges and veth pairs report as Ethernet, and advertising them sends a peer dialling into a network it cannot reach. One list for the worker (worker/src/netif.rs) and the join link (daemon/models/pool.py), which had drifted apart (S17).",
+  "virtual": ["docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "cni", "flannel", "lxc", "lxd", "podman", "cali", "vnet", "kube", "tap"]
+}

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import json
 import os
 import secrets
 import time
@@ -60,8 +61,10 @@ INVITE_MAX_TTL_S = 7 * 24 * 3600.0
 # for a few machines sharing a NAT. 32^8 at ten tries a minute is not.
 CODE_GROUPS = 2
 
-# Interfaces whose addresses no other machine can dial.
-_LOCAL_ONLY = ("lo", "docker", "br-", "veth", "virbr", "cni", "flannel")
+# Interfaces whose addresses no other machine can dial: loopback, and the
+# virtual ones the worker skips too, from the list both read (S17).
+_LOCAL_ONLY = ("lo", *json.loads(
+    (Path(__file__).parent.parent / "interfaces.json").read_text(encoding="utf-8"))["virtual"])
 
 # What a nonce may be. Hex and bounded, so the bytes this key signs are always
 # `PREFIX:hex` and never something a caller composed.
