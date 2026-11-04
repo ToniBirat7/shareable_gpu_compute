@@ -71,6 +71,11 @@ def mirror_file(
     """
     auth.verify_worker(request)
     repo = f"{org}/{model}"
+    # First: it is what refuses a repository id or a name that is not one.
+    try:
+        path = mirror.local_file(repo, filename)
+    except mirror.MirrorError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # `main`, or the commit its listing named (T13b). The mirror holds one copy
     # of a model, so any other revision is one it cannot serve: refused rather
     # than answered with the bytes of another, which a config file, checked by
@@ -81,10 +86,6 @@ def mirror_file(
             status_code=404,
             detail=f"this mirror holds {repo} at {held[:12]}, not at {revision[:12]}",
         )
-    try:
-        path = mirror.local_file(repo, filename)
-    except mirror.MirrorError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not path.exists():
         started = mirror.warm_in_background(repo)
