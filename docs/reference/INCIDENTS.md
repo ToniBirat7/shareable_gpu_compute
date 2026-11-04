@@ -17,7 +17,7 @@ The dispatcher spared node-a while the step was open, then condemned it once qui
 Two shields, one in the caller and one in `_room`, answered the same silence differently, and the D23 rule (the pool's absence is not a verdict on the job) fell between them.
 The netns pilot never met it: there every machine's goodbye arrives.
 Guarded by `test_a_room_that_empties_while_the_step_waits_on_a_silent_group_sleeps` (D24): with nobody in the pool answering, `_room` waits out the deadline and then puts the job to sleep.
-Whether the week continues from the 4460 resume point is the owner's call.
+On the owner's word the next morning: hotfix 0.12.9 (0.12.8 with D24 and an operator route, `POST /api/v1/jobs/{id}/revive`, that puts a job rejected for an empty pool back to sleep at its frozen resume point), validated, signed and installed on both machines; the job revived at 10:17 NPT and resumed from 4460 within two minutes.
 
 ## The verdict, read two days early: checkpoints left behind, and a row that could not tell (2026-11-03)
 
