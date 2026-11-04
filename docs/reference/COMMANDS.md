@@ -16,6 +16,7 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
 - Coordinator from the binary (D36): `dscp-worker coordinator` (port 47615; `invite`, `key`, `refuse`, `admit`, `link`, `secrets`, `backup`, `snapshot`, `takeover` = a standby in the pool's place, `reclaim` = the maker takes it back, D37; `upgrade` = signed release in, unit restarted, no drain), `service install --coordinator`;
   a machine joins with `dscp-worker join <link>` (writes `$DSCP_HOME/pool.json`, no secret), then `agent` or `service install`.
+  `dscp-worker discover --json` says which pool the network leads to (name, four words, id) and sends nothing; `join <code> --pool <id>` is the yes given without a terminal, as the desktop app does (S4).
   E2E for both `./tests/integration/test_coordinator.sh`; finding a pool with no address, `test_join_dns.sh` (DNS) and `test_join_cable.sh` (a cable and mDNS, two namespaces, no root). The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
 - Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
   for the two-pass order that puts the desktop `.deb` under the same signature)

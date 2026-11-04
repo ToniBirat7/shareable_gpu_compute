@@ -143,11 +143,15 @@ class SlotCache:
         self.values: dict[int, Any] = {}
         self._slot: int | None = None
         self._at: Any = None
+        self._offset = 0
 
-    def aim(self, slot: int | None = None, at: Any = None, width: int | None = None) -> None:
-        """Where the next pass writes: a whole prompt into `slot`, or one
-        position per row at `at`, reading back `width` positions."""
-        self._slot, self._at, self._width = slot, at, width
+    def aim(
+        self, slot: int | None = None, at: Any = None, width: int | None = None, offset: int = 0,
+    ) -> None:
+        """Where the next pass writes: a prompt, or a chunk of one from
+        `offset`, into `slot`; or one position per row at `at`, reading back
+        `width` positions."""
+        self._slot, self._at, self._width, self._offset = slot, at, width, offset
 
     def update(
         self, key_states: Any, value_states: Any, layer_idx: int, cache_kwargs: Any = None,
@@ -161,10 +165,11 @@ class SlotCache:
             self.values[layer_idx] = value_states.new_zeros(shape)
         values = self.values[layer_idx]
         if self._slot is not None:
-            b, q = self._slot, key_states.shape[2]
-            keys[b, :, :q] = key_states[0]
-            values[b, :, :q] = value_states[0]
-            return keys[b:b + 1, :, :q], values[b:b + 1, :, :q]
+            b, lo = self._slot, self._offset
+            hi = lo + key_states.shape[2]
+            keys[b, :, lo:hi] = key_states[0]
+            values[b, :, lo:hi] = value_states[0]
+            return keys[b:b + 1, :, :hi], values[b:b + 1, :, :hi]
         import torch
 
         n = key_states.shape[0]
@@ -177,12 +182,13 @@ class SlotCache:
 
 def slots_forward(
     model: Any, layers: Any, start: int, end: int, hidden: Any, cache: SlotCache,
-    slot: int | None = None, at: Any = None, top: int | None = None,
+    slot: int | None = None, at: Any = None, top: int | None = None, offset: int = 0,
 ) -> Any:
     """Run `[start, end)` for many conversations, each at its own length.
 
-    Two shapes of pass. A prefill is one conversation's whole prompt,
-    `(1, q, hidden)`, written into `slot` from position 0. A step is one token
+    Two shapes of pass. A prefill is one conversation's prompt, `(1, q,
+    hidden)`, written into `slot` from position `offset`: 0 for a whole prompt,
+    and where the last chunk ended for the next (I8b). A step is one token
     for each of the rows `[0, n)`, `(n, 1, hidden)`, where `at[i]` is the
     position row `i` is writing: it attends to its own `[0, at[i]]` and to
     nothing after, which is the mask a single conversation never needed and a
@@ -202,11 +208,20 @@ def slots_forward(
     width: int | None = None
     if slot is not None:
         q = hidden.shape[1]
-        if q > cache.context:
-            raise GenerateError(f"a prompt of {q} tokens does not fit a context of {cache.context}")
-        cache_position = torch.arange(q, device=hidden.device)
+        if offset + q > cache.context:
+            raise GenerateError(
+                f"a prompt of {offset + q} tokens does not fit a context of {cache.context}")
+        cache_position = torch.arange(offset, offset + q, device=hidden.device)
         position_ids = cache_position.unsqueeze(0)
-        if q > 1:
+        if offset:
+            # A later chunk: each of its positions sees the row up to itself,
+            # what the chunks before it wrote included. The builder transformers
+            # has assumes nothing came before, so the mask is made here, as a
+            # step's is.
+            beyond = torch.arange(offset + q, device=hidden.device)[None, :] > cache_position[:, None]
+            mask = torch.zeros((1, 1, q, offset + q), dtype=hidden.dtype, device=hidden.device)
+            mask = mask.masked_fill(beyond[None, None], torch.finfo(hidden.dtype).min)
+        elif q > 1:
             mask, _ = _causal_mask(inner, hidden, cache_position, position_ids)
     else:
         if hidden.shape[1] != 1:
@@ -223,7 +238,7 @@ def slots_forward(
     pos_emb: Any = None
     if hasattr(inner, "rotary_emb"):
         pos_emb, _ = _rotary(inner, hidden, position_ids)
-    cache.aim(slot=slot, at=at, width=width)
+    cache.aim(slot=slot, at=at, width=width, offset=offset)
     kwargs = {
         "attention_mask": mask,
         "position_ids": position_ids,

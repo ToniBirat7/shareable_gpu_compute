@@ -159,10 +159,10 @@ class Pool:
                 os.replace(part, waiting)
             time.sleep(0.005)
 
-    def ask(self, rid: str, adapter: str = "") -> None:
+    def ask(self, rid: str, adapter: str = "", content: str = "hi") -> None:
         with self.lock:
             self.queue.append({
-                "id": rid, "messages": [{"role": "user", "content": "hi"}],
+                "id": rid, "messages": [{"role": "user", "content": content}],
                 "max_tokens": 6, "temperature": 0.0,
                 **({"adapter": {"id": adapter, "alpha": 8}} if adapter else {}),
             })
@@ -178,6 +178,11 @@ class Pool:
                 return None
             time.sleep(0.01)
         return None
+
+    def said(self, rid: str) -> str:
+        with self.lock:
+            return "".join(str(e.get("text", "")) for e in self.events
+                           if e.get("event") == "token" and e.get("request") == rid)
 
     def wanted(self, stage: int) -> bool:
         with self.lock:
@@ -273,4 +278,23 @@ def test_a_later_stage_still_fetching_refuses_the_row_and_the_retry_is_answered(
     p.ask("r2", adapter="ad1")
     again = p.answer("r2")
     assert again is not None and not again.get("error"), (again, p.errors)
+    assert not p.errors
+
+
+def test_a_prompt_longer_than_a_chunk_is_answered_as_it_is_whole(pool, monkeypatch):
+    """A prompt's prefill was one frame, so the longest prompt a pipeline could
+    take was what one frame holds (16,384 tokens at hidden 8192), whatever
+    context the placement was sized for (I8b). Now it goes down in chunks, and
+    the answer is the one the whole prompt gets."""
+    p = pool({})
+    prompt = "the quick brown fox jumps over"
+    p.ask("whole", content=prompt)
+    whole = p.answer("whole")
+    assert whole is not None and not whole.get("error"), (whole, p.errors)
+    monkeypatch.setattr(trainer, "PREFILL_CHUNK", 4)
+    p.ask("chunked", content=prompt)
+    chunked = p.answer("chunked")
+    assert chunked is not None and not chunked.get("error"), (chunked, p.errors)
+    assert chunked["prompt_tokens"] == whole["prompt_tokens"] > 4 * 3
+    assert p.said("chunked") == p.said("whole") != ""
     assert not p.errors

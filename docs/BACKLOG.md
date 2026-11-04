@@ -91,7 +91,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I6 | `daemon/models/attach.py:141` | Attaching an adapter to an nf4 base fails a shape check on the packed weights | Fixed b03cf20 |
 | I7 | `daemon/api/openai.py:77,143` | `response_format`, `logit_bias` and image parts are silently ignored | Fixed 3cec31e |
 | I8 | `worker/trainer.py:3279` | A long prompt's prefill is one frame; above 256 MB it raises `FrameTooLarge` and fails the job | Fixed 8ac2563 (refused at submission) |
-| I8b | `worker/trainer.py:3279` | Prefill is one frame, so a served model's context is capped by the wire (16,384 tokens at hidden 8192); chunked prefill would lift it | Open |
+| I8b | `worker/trainer.py:3279` | Prefill is one frame, so a served model's context is capped by the wire (16,384 tokens at hidden 8192); chunked prefill would lift it | Fixed 4af0042 |
 
 ### Web and desktop
 
@@ -121,8 +121,8 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 | ID | Where | Defect | Status |
 |---|---|---|---|
-| S3 | `worker/src/pool.rs:741` | The cable rung finds the coordinator, but joining over a bare cable can never complete | Open, traced |
-| S4 | `desktop/src-tauri/src/agent.rs:158` | The desktop app cannot discover a pool; it needs a link or a typed address | Open, traced |
+| S3 | `worker/src/pool.rs:741` | The cable rung finds the coordinator, but joining over a bare cable can never complete | Fixed 5fc0a6c |
+| S4 | `desktop/src-tauri/src/agent.rs:158` | The desktop app cannot discover a pool; it needs a link or a typed address | Fixed b60614b |
 | S5 | `worker/src/main.rs:241` | An NVIDIA driver older than 525.60 gets CPU torch silently, still advertises its card, and fails every job | Fixed: below 525.60 the card is offered as no memory and `driver-too-old` says so, with the version; and the driver is compared as `(major, minor)`, because read as a float 525.105 was below 525.60 and a newer driver got CPU torch |
 | S6 | `worker/src/main.rs:640` | AMD, Intel and Apple GPUs are not detected; such machines register, idle and are never told why | Fixed: a machine with no card nvidia-smi can read is told why, from the PCI vendor of each display device: `gpu-unsupported` names AMD, Intel or Apple, and `driver-missing` an NVIDIA card with no driver; an NVIDIA card beside an integrated GPU is not told anything. Detecting and using those GPUs is v2 (Apple Silicon first) |
 | S7 | `worker/src/main.rs:1309` | Windows and macOS blockers: Linux CPython, `bin/python3`, no `HOME`, `df`, Linux-only battery | Open, Sprint R |
@@ -224,7 +224,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I20 | `daemon/coordinator.py:395` | Validation errors on `/v1` are not in OpenAI's error shape | Fixed 756e252 (red in its test: 422 `detail` for `max_tokens: 16384`; now 400 `invalid_request_error` naming the param, in the shipped app) |
 | U21 | `dashboard/components/jobs.tsx:180` | Accessibility: unlabelled inputs, no `aria-current`, chart with no text alternative | Fixed on claude/backlog-2: the labels were fixed by F26; the rail and the selected job say `aria-current`, the loss chart has a name and the curve in words, the arrow keys move its tooltip, and the tooltip names each line. `test_pages.py`, axe on every page |
 | U22 | `dashboard/components/runs.tsx:274` | Step counts and loss precision differ between views | Fixed on claude/backlog-2: every view counts a run from its slowest stage and steps from 1 (the chart, a machine's own step and the app's "19 of 20" counted from 0), a loss is shown to three places everywhere (`lossText`), and time left includes each stage's measured wait at the outer-sync barriers. `test_pages.py` |
-| U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Refresh rules fixed 06a03f3: imported from `dashboard/lib/refresh.ts`. Open: no frontend tests for the desktop. Also: the desktop shows raw `hibernating` and `rejected` chips (`desktop/src/pages/Pool.tsx:99`, `Machine.tsx:127`) where the web says "Resting, asleep since". The chips are fixed on the branch (F23): both apps take a run's state and a machine's tier from `dashboard/lib/words.ts` |
+| U23 | `desktop/src/parts.tsx:13` | The desktop re-declares the dashboard's refresh rules and copy; no frontend tests | Fixed: refresh rules 06a03f3, imported from `dashboard/lib/refresh.ts`; copy, run states and tiers from `dashboard/lib/words.ts` (F23); the pages are read in a browser by `tests/integration/test_desktop_pages.py` (16 tests, the Join flow 4fe20cb) |
 | U24 | `dashboard/components/runs.tsx:379` | The runs board fades in without bound and is never paged | Fixed on claude/backlog-2: the fade went with the console redesign (13d55ee); the board shows every open run and the six that ended last, newest first, with a button for six more. `test_pages.py` |
 | U25 | `dashboard/components/fleet.tsx:218` | Stale commands and unexplained units in the copy | Fixed on the branch: `dscp coordinator` for the remedy, "suspicion" with what moves it for phi, "moved at the last sync, per weight (RMS)" for drift, the rail's interval for its tick count, Balanced for "yes", credits on the ledger's columns, the system's theme when none is chosen, groups in number order; the Desk's loss card was U26. Red in `test_pages.py`; the theme checked in Chromium both ways |
 | U42 | `dashboard/components/fleet.tsx:208` | "All links measured" sits above cards that each say "to the coordinator: not measured yet" (`:149`): the chip counts links between machines only | Fixed `16044eb`, and the chip is gone with fewer than two machines; red in `test_pages.py` |

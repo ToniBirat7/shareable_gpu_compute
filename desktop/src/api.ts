@@ -136,11 +136,21 @@ export const getPool = (): Promise<JoinedPool | null> =>
 export const hasPool = (): Promise<boolean> =>
   inApp ? invoke<boolean>("has_pool") : dev<boolean>("has-pool");
 
-/** Join from a pasted link, or a code and the coordinator's address. */
-export const joinPool = (link: string, at: string): Promise<JoinedPool> =>
+/** Join from a pasted link, or a code and the coordinator's address, or a
+ *  code and the pool the person said yes to (`pool`, from `discoverPool`). */
+export const joinPool = (link: string, at: string, pool = ""): Promise<JoinedPool> =>
   inApp
-    ? invoke<JoinedPool>("join_pool", { link, at })
-    : dev<JoinedPool>(`join?link=${encodeURIComponent(link)}&at=${encodeURIComponent(at)}`);
+    ? invoke<JoinedPool>("join_pool", { link, at, pool })
+    : dev<JoinedPool>(`join?link=${encodeURIComponent(link)}&at=${encodeURIComponent(at)}&pool=${encodeURIComponent(pool)}`);
+
+/** What this network leads to (`dscp discover`, S4): a pool proven by its key,
+ *  shown by its name and four words, or why nothing was found. */
+export type Discovered =
+  | { found: true; source: string; pool_id: string; name: string; words: string }
+  | { found: false; why: string };
+
+export const discoverPool = (): Promise<Discovered> =>
+  inApp ? invoke<Discovered>("discover_pool") : dev<Discovered>("discover");
 
 /** A `dscp://` join link the app was opened with, once; null when there is none. */
 export const takeOffered = (): Promise<string | null> =>

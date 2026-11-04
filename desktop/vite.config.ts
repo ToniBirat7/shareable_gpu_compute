@@ -101,13 +101,17 @@ function devBridge(): Plugin {
             devPool = null;
             return send(200, {});
           }
+          if (url.pathname === "/discover") {
+            return send(200, { found: true, source: "the cable", pool_id: "40bca4eaf9d2b097ff8dbaa4d61767ed",
+                               name: "Physics Lab", words: "paper water dusk ouch" });
+          }
           if (url.pathname === "/join") {
             const link = url.searchParams.get("link") ?? "";
-            if (!link.includes("dscp1,") && !url.searchParams.get("at")) {
+            if (!link.includes("dscp1,") && !url.searchParams.get("at") && !url.searchParams.get("pool")) {
               return send(400, { error: "That is not a join link or a code. Paste the whole link, or type the code and the coordinator's address." });
             }
             devPool = { pool_id: "40bca4eaf9d2b097ff8dbaa4d61767ed", name: "Physics Lab",
-                        bases: [orchestrator], node_id: os.hostname(), tier: 2 };
+                        bases: [orchestrator || "http://192.168.10.5:47615"], node_id: os.hostname(), tier: 2 };
             return send(200, devPool);
           }
           if (url.pathname.startsWith("/api/")) {

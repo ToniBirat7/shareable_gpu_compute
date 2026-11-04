@@ -2,7 +2,7 @@
 //! still proves the pool key and asks the person before sending an invitation.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -23,11 +23,38 @@ const PROBE_WAIT: Duration = Duration::from_millis(350);
 /// needs its interface, and a URL cannot carry one (WHATWG drops the zone), so
 /// `pool::http` resolves this reserved name to the scoped address instead.
 pub const FIRST_CONTACT_HOST: &str = "first-contact.dscp.invalid";
-static FOUND: OnceLock<SocketAddr> = OnceLock::new();
+/// The scoped address `FIRST_CONTACT_HOST` stands for: what the last rung
+/// found, or the cable an agent reached a link-local coordinator through (S3).
+static FOUND: RwLock<Option<SocketAddr>> = RwLock::new(None);
 
 /// The scoped address the last rung found, for `pool::http`.
 pub fn found() -> Option<SocketAddr> {
-    FOUND.get().copied()
+    FOUND.read().ok().and_then(|f| *f)
+}
+
+/// Dial `FIRST_CONTACT_HOST` at `addr` from now on, in every client built after.
+pub fn set_found(addr: SocketAddr) {
+    if let Ok(mut f) = FOUND.write() {
+        *f = Some(addr);
+    }
+}
+
+/// `builder`, resolving `FIRST_CONTACT_HOST` to the scoped address when there
+/// is one. Every client that talks to the pool is built through this, so a
+/// coordinator reached over a cable alone is reached by all of them.
+pub fn resolving(builder: reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder {
+    match found() {
+        Some(addr) => builder.resolve(FIRST_CONTACT_HOST, addr),
+        None => builder,
+    }
+}
+
+/// The scoped address `host` stands for on `port`, when it is the first-contact
+/// name and something was found: a `SocketAddr` keeps the zone an `IpAddr` loses.
+pub fn scoped(host: &str, port: u16) -> Option<SocketAddr> {
+    let mut addr = (host == FIRST_CONTACT_HOST).then(found).flatten()?;
+    addr.set_port(port);
+    Some(addr)
 }
 
 fn query_socket() -> Option<UdpSocket> {
@@ -60,7 +87,7 @@ fn probe(
         match socket.recv_from(&mut buf) {
             Ok((n, SocketAddr::V6(from))) if from.ip().is_unicast_link_local() => {
                 let Some(port) = port_in_reply(&buf[..n]) else { continue };
-                let _ = FOUND.set(SocketAddr::V6(SocketAddrV6::new(*from.ip(), port, 0, from.scope_id())));
+                set_found(SocketAddr::V6(SocketAddrV6::new(*from.ip(), port, 0, from.scope_id())));
                 return Some(format!("{FIRST_CONTACT_HOST}:{port}"));
             }
             Ok(_) => {}

@@ -142,13 +142,20 @@ fn has_pool() -> bool {
 /// The worker does it (`dscp join`); the agent this app runs is then restarted
 /// so that it is in the pool just joined and not the one before.
 #[tauri::command(async)]
-fn join_pool(link: String, at: String, agent: State<Agent>) -> Result<Value, String> {
-    let pool = agent::join(&link, &at)?;
+fn join_pool(link: String, at: String, pool: Option<String>, agent: State<Agent>) -> Result<Value, String> {
+    let pool = agent::join(&link, &at, pool.as_deref().unwrap_or(""))?;
     let settings = agent::load_settings();
     if settings.manage_agent {
         agent.restart(&settings)?;
     }
     Ok(pool)
+}
+
+/// What this network leads to, for a code typed with no address (S4). Off
+/// the main thread: the ladder's rungs take a second or two.
+#[tauri::command(async)]
+fn discover_pool() -> Result<Value, String> {
+    agent::discover()
 }
 
 #[tauri::command(async)]
@@ -439,6 +446,7 @@ fn main() {
             get_pool,
             has_pool,
             join_pool,
+            discover_pool,
             leave_pool,
             take_offered,
         ])

@@ -2206,6 +2206,9 @@ fn answers(base: &str) -> bool {
         return true;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Some(at) = discovery::scoped(host, port) {
+        return TcpStream::connect_timeout(&at, Duration::from_secs(3)).is_ok();
+    }
     // Through hickory, never std: the static release core-dumped here on the
     // first pool named by hostname (`Cargo.toml`, the reqwest line).
     client::resolve_all(host)
@@ -5153,6 +5156,8 @@ fn main() {
         "agent" => agent(),
         // Join a pool from the link or code its owner handed over (D36).
         "join" => pool::join(&std::env::args().skip(2).collect::<Vec<_>>()),
+        // The pool this network leads to, proven, for the desktop app to show (S4).
+        "discover" => pool::discover(&std::env::args().skip(2).collect::<Vec<_>>()),
         // Go to a stand-in a person put there, which nobody voted for (D37).
         "follow" => pool::follow(&home(), &std::env::args().skip(2).collect::<Vec<_>>()),
         // This machine as the pool's coordinator (D36): the orchestrator and
@@ -5176,7 +5181,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status [--json]|storage [--json]|upgrade [version]>"
+                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|discover [--json]|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status [--json]|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }

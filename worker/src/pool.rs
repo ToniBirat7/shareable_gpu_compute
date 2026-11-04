@@ -22,7 +22,7 @@
 //! `daemon/models/pool.py` and reproduced here; `tests/unit/test_pool.py` pins
 //! the same vectors the tests below check.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -119,6 +119,13 @@ pub fn record_tier(home: &Path, tier: u8) {
 
 /// A whole link, its fragment alone, or a `dscp://` form of it.
 pub fn parse_link(raw: &str) -> Result<Link, String> {
+    parse_link_with(raw, true)
+}
+
+/// `parse_link`, where a link with no address is whole when `need_addrs` is
+/// false: one claimed from a coordinator found over a bare cable, which has
+/// no address but the link-local one a link leaves out (S3).
+fn parse_link_with(raw: &str, need_addrs: bool) -> Result<Link, String> {
     let at = raw.find(LINK_PREFIX).ok_or("that is not a join link")?;
     let mut pool_id = None;
     let mut port = None;
@@ -141,7 +148,7 @@ pub fn parse_link(raw: &str) -> Result<Link, String> {
         }
     }
     match (pool_id, port, token) {
-        (Some(pool_id), Some(port), Some(token)) if pool_id.len() == 32 && !addrs.is_empty() => {
+        (Some(pool_id), Some(port), Some(token)) if pool_id.len() == 32 && (!addrs.is_empty() || !need_addrs) => {
             Ok(Link { pool_id, port, addrs, token, sealed })
         }
         _ => Err("that join link is incomplete; copy the whole of it".into()),
@@ -243,20 +250,54 @@ pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), St
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
-    let mut builder = reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT);
-    if let Some(addr) = crate::discovery::found() {
-        builder = builder.resolve(crate::discovery::FIRST_CONTACT_HOST, addr);
-    }
-    builder.build().map_err(|e| format!("cannot build an HTTP client: {e}"))
+    crate::discovery::resolving(reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT))
+        .build()
+        .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
 /// A client whose TLS accepts pool `pool_id`'s key and no other.
 fn pinned(pool_id: &str) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(DIAL_TIMEOUT)
+    crate::discovery::resolving(reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT))
         .use_preconfigured_tls(crate::pin::config(pool_id)?)
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
+}
+
+/// The ways to dial a base this machine keeps: itself, or, for a link-local
+/// address, which a URL cannot scope, the first-contact name through each
+/// local cable (S3). A pool found over a bare cable is known by one of those.
+fn dials(base: &str) -> Vec<(String, Option<SocketAddr>)> {
+    let link_local = base.split_once("://").and_then(|(scheme, rest)| {
+        let (ip, port) = rest.strip_prefix('[')?.split_once("]:")?;
+        let ip: Ipv6Addr = ip.parse().ok()?;
+        let port: u16 = port.trim_end_matches('/').parse().ok()?;
+        ip.is_unicast_link_local().then_some((scheme, ip, port))
+    });
+    let Some((scheme, ip, port)) = link_local else { return vec![(base.to_string(), None)] };
+    let named = format!("{scheme}://{}:{port}", crate::discovery::FIRST_CONTACT_HOST);
+    zones()
+        .into_iter()
+        .map(|zone| (named.clone(), Some(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, zone)))))
+        .collect()
+}
+
+#[cfg(not(test))]
+fn zones() -> Vec<u32> {
+    crate::netif::zones_from(&crate::netif::locals()).into_iter().map(|(zone, _)| zone).collect()
+}
+
+/// Two cables, whatever this machine has.
+#[cfg(test)]
+fn zones() -> Vec<u32> {
+    vec![3, 7]
+}
+
+/// A pinned client for one of `dials`' answers: scoped there first, when it is one.
+fn pinned_for(pool_id: &str, scoped: Option<SocketAddr>) -> Result<reqwest::blocking::Client, String> {
+    if let Some(addr) = scoped {
+        crate::discovery::set_found(addr);
+    }
+    pinned(pool_id)
 }
 
 /// A machine's JSON answer, read to at most `release::SMALL_MAX`. Asked of any
@@ -282,15 +323,21 @@ fn sealed_port(http: &reqwest::blocking::Client, base: &str) -> Option<u16> {
 /// Every address in `bases` over TLS, the one that proves itself first, or
 /// nothing if none does: a pool that says it is sealed and is not is left as
 /// it was found.
-fn seal(http: &reqwest::blocking::Client, bases: &[String], port: u16, pool_id: &str) -> Vec<String> {
+fn seal(http: &reqwest::blocking::Client, bases: &[String], port: u16, pool_id: &str) -> (Vec<String>, String) {
     let mut all: Vec<String> = bases.iter().filter_map(|b| sealed_base(b, port)).collect();
-    match all.iter().position(|b| prove(http, b, pool_id).is_ok()) {
-        Some(at) => {
-            all.swap(0, at);
-            all
+    for at in 0..all.len() {
+        for (dial, scoped) in dials(&all[at]) {
+            let proved = match scoped {
+                None => prove(http, &dial, pool_id).is_ok(),
+                Some(_) => pinned_for(pool_id, scoped).is_ok_and(|h| prove(&h, &dial, pool_id).is_ok()),
+            };
+            if proved {
+                all.swap(0, at);
+                return (all, dial);
+            }
         }
-        None => Vec::new(),
     }
+    (Vec::new(), String::new())
 }
 
 /// Ask whoever is at `base` to prove it is pool `pool_id`. Its name on success.
@@ -347,9 +394,12 @@ fn root_cause(e: &dyn std::error::Error) -> String {
 /// machine that joined before its pool did is moved over the first time it
 /// sees the pool say so, and does not go back.
 pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
-    let http = pinned(&joined.pool_id)?;
+    let plain = pinned(&joined.pool_id)?;
     let mut tried = Vec::new();
-    for base in if joined.sealed.is_empty() { &joined.bases } else { &joined.sealed } {
+    let kept = if joined.sealed.is_empty() { &joined.bases } else { &joined.sealed };
+    for (base, scoped) in kept.iter().flat_map(|b| dials(b)) {
+        let base = &base;
+        let http = if scoped.is_some() { pinned_for(&joined.pool_id, scoped)? } else { plain.clone() };
         match prove(&http, base, &joined.pool_id) {
             // The machine that made the pool, back after another stood in
             // for it and this machine followed that one: it is the old
@@ -377,14 +427,14 @@ pub fn reachable(home: &Path, joined: &Joined) -> Result<String, String> {
                     }
                     return Ok(base.clone());
                 };
-                let sealed = seal(&http, &joined.bases, port, &joined.pool_id);
-                let Some(first) = sealed.first().cloned() else {
+                let (sealed, first) = seal(&http, &joined.bases, port, &joined.pool_id);
+                if sealed.is_empty() {
                     println!("  the pool says it answers sealed on port {port} and does not; staying on {base}");
                     if term > joined.term {
                         let _ = save(home, &current);
                     }
                     return Ok(base.clone());
-                };
+                }
                 let _ = save(home, &Joined { sealed, ..current });
                 crate::client::pin_to(&joined.pool_id);
                 return Ok(first);
@@ -669,7 +719,40 @@ fn bracketed_host(host: &str) -> String {
 /// key of the pool it says it is, and the person must recognise that pool by
 /// its name and words. Only then does the code, which carries authority, go to
 /// it. A wrong answer from the network costs a refusal, never an invitation.
-fn found_by_network(at: &str, source: &str) -> Result<(), String> {
+///
+/// `said_yes` is a person's yes given before this ran: the id of the pool
+/// they recognised by its words, which the desktop app found with `dscp
+/// discover` and showed them (S4). It is that pool or nothing.
+fn found_by_network(at: &str, source: &str, said_yes: Option<&str>) -> Result<(), String> {
+    let (pool_id, name) = proven(at, source)?;
+    let words = words(&pool_id);
+    if let Some(id) = said_yes {
+        return if id == pool_id {
+            Ok(())
+        } else {
+            Err(format!(
+                "{source} found the pool {name} ({words}) at {at}, which is not the one you said yes to. \
+                 Ask for the link instead."
+            ))
+        };
+    }
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return Err(format!(
+            "{source} found the pool {name} ({words}) at {at}, and joining a pool found that way \
+             needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
+             or the code with --at {at}."
+        ));
+    }
+    if confirmed(&name, &words, source, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+        Ok(())
+    } else {
+        Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
+    }
+}
+
+/// Which pool answers at `at`, proven by its key: its id and its name.
+fn proven(at: &str, source: &str) -> Result<(String, String), String> {
     #[derive(Deserialize)]
     struct Pool {
         pool_id: String,
@@ -684,19 +767,62 @@ fn found_by_network(at: &str, source: &str) -> Result<(), String> {
             small_json(r).ok_or_else(|| format!("the coordinator found by {source} ({at}) did not answer as one"))
         })?;
     let name = prove(&http, &base, &pool.pool_id)?;
-    let words = words(&pool.pool_id);
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Err(format!(
-            "{source} found the pool {name} ({words}) at {at}, and joining a pool found that way \
-             needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
-             or the code with --at {at}."
-        ));
+    Ok((pool.pool_id, name))
+}
+
+/// The network's rungs of the ladder, in order: campus DNS, the cable, mDNS.
+/// Where the first that answers found a coordinator, and by which rung.
+fn by_network() -> Option<(String, &'static str)> {
+    if let Some(at) = from_dns() {
+        return Some((at, "campus DNS"));
     }
-    if confirmed(&name, &words, source, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
-        Ok(())
-    } else {
-        Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
+    if let Some(at) = crate::discovery::cable() {
+        return Some((at, "the cable"));
+    }
+    crate::discovery::mdns().map(|at| (at, "mDNS"))
+}
+
+/// Why no rung found anything, every one of them named.
+fn nobody_found() -> String {
+    let wired = !crate::netif::zones_from(&crate::netif::locals()).is_empty();
+    let cable = if wired { "no coordinator answered" } else { "no wired interface" };
+    format!(
+        "no coordinator was found (link: not supplied; known coordinator: none; \
+         campus DNS: no {SRV_NAME} record; cable: {cable}; \
+         mDNS: no _dscp._tcp.local answer). A firewall on the coordinator's machine that \
+         blocks UDP {PORT} and 5353 hides it from the cable and mDNS. Give this machine the \
+         join link or use --at with the coordinator's address.",
+        PORT = crate::coordinator::PORT,
+    )
+}
+
+/// `dscp discover [--json]`: the pool this network leads to, proven by its
+/// key, with the name and words a person checks against their code (S4).
+/// Sends nothing that carries authority: the app shows what it says, and
+/// joins with `--pool` only on the person's yes.
+pub fn discover(args: &[String]) -> Result<(), String> {
+    let json = args.iter().any(|a| a == "--json");
+    let found = by_network()
+        .ok_or_else(nobody_found)
+        .and_then(|(at, source)| proven(&at, source).map(|(pool_id, name)| (source, pool_id, name)));
+    match (found, json) {
+        (Ok((source, pool_id, name)), true) => {
+            let words = words(&pool_id);
+            println!(
+                "{}",
+                serde_json::json!({"found": true, "source": source, "pool_id": pool_id, "name": name, "words": words})
+            );
+            Ok(())
+        }
+        (Ok((source, pool_id, name)), false) => {
+            println!("{source} found the pool {name} ({}), id {pool_id}", words(&pool_id));
+            Ok(())
+        }
+        (Err(why), true) => {
+            println!("{}", serde_json::json!({"found": false, "why": why}));
+            Ok(())
+        }
+        (Err(why), false) => Err(why),
     }
 }
 
@@ -715,19 +841,21 @@ fn confirmed(
     input.read_line(&mut line).is_ok() && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> [--at <coordinator's address>]\n       \
-                     [--name <what to call this machine>]";
+const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> [--at <coordinator's address> | \
+                     --pool <the pool id `dscp discover` found>]\n       [--name <what to call this machine>]";
 
 /// `dscp join`: find the pool, check it is the pool, enrol this machine's key.
 pub fn join(args: &[String]) -> Result<(), String> {
     let mut given = None;
     let mut at = None;
     let mut name = None;
+    let mut confirmed = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--at" => at = it.next().cloned(),
             "--name" => name = it.next().cloned(),
+            "--pool" => confirmed = it.next().cloned(),
             _ if given.is_none() => given = Some(a.clone()),
             _ => return Err(USAGE.into()),
         }
@@ -742,33 +870,17 @@ pub fn join(args: &[String]) -> Result<(), String> {
             Some(at) => at,
             // Try the known coordinator, campus DNS, cable and mDNS in order.
             None => {
-                let at = if let Some(at) = known_coordinator(&home) {
+                if let Some(at) = known_coordinator(&home) {
                     at
-                } else if let Some(at) = from_dns() {
-                    found_by_network(&at, "campus DNS")?;
-                    at
-                } else if let Some(at) = crate::discovery::cable() {
-                    found_by_network(&at, "the cable")?;
-                    at
-                } else if let Some(at) = crate::discovery::mdns() {
-                    found_by_network(&at, "mDNS")?;
+                } else if let Some((at, source)) = by_network() {
+                    found_by_network(&at, source, confirmed.as_deref())?;
                     at
                 } else {
-                    let wired = !crate::netif::zones_from(&crate::netif::locals()).is_empty();
-                    let cable = if wired { "no coordinator answered" } else { "no wired interface" };
-                    return Err(format!(
-                        "no coordinator was found (link: not supplied; known coordinator: none; \
-                         campus DNS: no {SRV_NAME} record; cable: {cable}; \
-                         mDNS: no _dscp._tcp.local answer). A firewall on the coordinator's machine that \
-                         blocks UDP {PORT} and 5353 hides it from the cable and mDNS. Give this machine the \
-                         join link or use --at with the coordinator's address.",
-                        PORT = crate::coordinator::PORT,
-                    ));
-                };
-                at
+                    return Err(nobody_found());
+                }
             }
         };
-        parse_link(&claim(&given, &at)?)?
+        parse_link_with(&claim(&given, &at)?, crate::discovery::found().is_none())?
     };
 
     println!("=== joining a pool ===");
@@ -778,8 +890,20 @@ pub fn join(args: &[String]) -> Result<(), String> {
     let http = pinned(&link.pool_id)?;
     let mut found = None;
     let mut tried = Vec::new();
-    for addr in &link.addrs {
-        let plain = base_of(addr, link.port);
+    // Where it was found first, when a rung found it: over a bare cable that
+    // is the only address there is, and the link leaves link-local ones out
+    // (S3). Dialled by the first-contact name, kept as the bare address, which
+    // the agent scopes again through its cables.
+    let mut plains: Vec<(String, String)> = crate::discovery::found()
+        .map(|at| {
+            let named = format!("http://{}:{}", crate::discovery::FIRST_CONTACT_HOST, at.port());
+            (named, base_of(&at.ip().to_string(), at.port()))
+        })
+        .into_iter()
+        .collect();
+    plains.extend(link.addrs.iter().map(|a| (base_of(a, link.port), base_of(a, link.port))));
+    for (plain, kept) in &plains {
+        let plain = plain.clone();
         let base = match link.sealed {
             Some(port) => sealed_base(&plain, port).unwrap_or(plain),
             None => plain,
@@ -787,7 +911,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
         match prove(&http, &base, &link.pool_id) {
             Ok(pool_name) => {
                 println!("  {base}: it is the pool in the link");
-                found = Some((base, pool_name));
+                found = Some((base, pool_name, kept.clone()));
                 break;
             }
             Err(why) => {
@@ -796,7 +920,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    let (base, pool_name) = found.ok_or_else(|| unanswered(&tried))?;
+    let (base, pool_name, first) = found.ok_or_else(|| unanswered(&tried))?;
 
     let me = identity::Identity::load_or_create(&home)?;
     let facts = crate::client::probe_host();
@@ -843,14 +967,8 @@ pub fn join(args: &[String]) -> Result<(), String> {
     // The address that worked first, then the rest: a laptop that moves from
     // the cable to Wi-Fi finds its coordinator on another of them.
     let is_sealed = base.starts_with("https://");
-    let first = link
-        .addrs
-        .iter()
-        .map(|a| base_of(a, link.port))
-        .find(|b| link.sealed.and_then(|p| sealed_base(b, p)).as_deref() == Some(base.as_str()))
-        .unwrap_or_else(|| base.clone());
     let mut bases = vec![first];
-    for other in link.addrs.iter().map(|a| base_of(a, link.port)) {
+    for (_, other) in plains {
         if !bases.contains(&other) {
             bases.push(other);
         }
@@ -892,6 +1010,27 @@ pub fn join(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_local_base_is_dialled_by_name_through_every_cable() {
+        let got = dials("https://[fe80::a]:47616");
+        let want = |zone| {
+            (
+                "https://first-contact.dscp.invalid:47616".to_string(),
+                Some(SocketAddr::V6(SocketAddrV6::new("fe80::a".parse().unwrap(), 47616, 0, zone))),
+            )
+        };
+        assert_eq!(got, vec![want(3), want(7)]);
+        assert_eq!(dials("http://[2001:db8::1]:47615"), vec![("http://[2001:db8::1]:47615".to_string(), None)]);
+        assert_eq!(dials("http://10.0.0.5:47615"), vec![("http://10.0.0.5:47615".to_string(), None)]);
+    }
+
+    #[test]
+    fn a_claimed_link_with_no_address_is_whole_only_after_a_rung_found_one() {
+        let raw = format!("{LINK_PREFIX}p={POOL_ID},o=47615,t=tok");
+        assert!(parse_link(&raw).is_err());
+        assert!(parse_link_with(&raw, false).is_ok_and(|l| l.addrs.is_empty()));
+    }
 
     // The same vectors as `tests/unit/test_pool.py`: a seed of 0..32, the pool
     // id it hashes to, a nonce and the signature over it.

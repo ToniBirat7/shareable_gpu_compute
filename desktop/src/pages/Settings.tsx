@@ -5,8 +5,8 @@ import { Card } from "@dash/components/ui";
 import { aTier } from "@dash/lib/words";
 
 import {
-  agentLog, autostart, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing, restartAgent,
-  saveSettings, type JoinedPool, type LocalStatus, type Settings as S,
+  agentLog, autostart, discoverPool, getPool, getSettings, inApp, joinPool, leavePool, openUrl, requestPairing,
+  restartAgent, saveSettings, type Discovered, type JoinedPool, type LocalStatus, type Settings as S,
 } from "../api";
 import { Frame } from "../parts";
 
@@ -154,8 +154,10 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
 /** The pool this machine is in, or the one field that puts it in one (D36).
  *
  *  A link carries everything: where the coordinator is, which pool it must
- *  prove to be, and an invitation. A code needs the coordinator's address
- *  beside it, so the second field appears only when what was typed is a code.
+ *  prove to be, and an invitation. A code alone is taken to the pool this
+ *  network leads to, once the person has seen its four words and said they
+ *  are the ones beside their code (S4); the address field, which appears
+ *  only for a code, is for a pool the network does not lead to.
  */
 function Pool({ pool, offered, onChange }: {
   pool: JoinedPool | null; offered: string; onChange: (p: JoinedPool | null) => void;
@@ -169,17 +171,37 @@ function Pool({ pool, offered, onChange }: {
   const [error, setError] = useState("");
   const [leaving, setLeaving] = useState(false);
 
+  // The pool the network led to, shown for the person's yes; never joined by itself.
+  const [found, setFound] = useState<Extract<Discovered, { found: true }> | null>(null);
+
   const typed = link.trim();
   const isCode = typed !== "" && !typed.includes("dscp1,");
-  const ready = typed !== "" && (!isCode || at.trim() !== "");
+  const looking = isCode && at.trim() === "";
+  const ready = typed !== "";
 
-  const join = async () => {
+  const join = async (pool = "") => {
     setBusy(true);
     setError("");
     try {
-      onChange(await joinPool(typed, isCode ? at.trim() : ""));
+      onChange(await joinPool(typed, isCode ? at.trim() : "", pool));
       setLink("");
       setAt("");
+      setFound(null);
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const look = async () => {
+    setBusy(true);
+    setError("");
+    setFound(null);
+    try {
+      const said = await discoverPool();
+      if (said.found) setFound(said);
+      else setError(`No pool was found on this network. ${said.why}`);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -240,25 +262,49 @@ function Pool({ pool, offered, onChange }: {
   return (
     <Card className="col-span-5" title="Join a pool"
           note="Paste the link you were sent, or type the code. Nothing else needs setting.">
-      <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void join(); }}>
+      <form className="flex flex-wrap items-end gap-3"
+            onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void (looking ? look() : join()); }}>
         <label className="block min-w-[280px] flex-1">
           <span className="overline block">Join link or code</span>
           <input className="field mt-1.5 w-full" value={link} spellCheck={false} autoComplete="off"
                  aria-invalid={!!error} aria-describedby={error ? "join-error" : undefined}
-                 onChange={(e) => { setLink(e.target.value); setError(""); }}
+                 onChange={(e) => { setLink(e.target.value); setError(""); setFound(null); }}
                  placeholder="http://.../join#dscp1,...   or   GPU-7X2K-M4QP" />
         </label>
         {isCode && (
           <label className="block w-[220px]">
-            <span className="overline block">Coordinator's address</span>
+            <span className="overline block">Address, if not found</span>
             <input className="field mt-1.5 w-full" value={at} spellCheck={false} autoComplete="off"
-                   onChange={(e) => { setAt(e.target.value); setError(""); }} placeholder="192.168.10.5" />
+                   onChange={(e) => { setAt(e.target.value); setError(""); setFound(null); }}
+                   placeholder="192.168.10.5" />
           </label>
         )}
-        <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-          {busy ? "Joining…" : "Join"}
+        <button type="submit" className="btn btn-primary" disabled={!ready || busy || (looking && !!found)}>
+          {busy ? (looking && !found ? "Looking…" : "Joining…") : looking ? "Find the pool" : "Join"}
         </button>
       </form>
+      {found && looking && (
+        <div className="mt-3 rounded-[var(--radius-tile)] border border-[var(--line)] bg-[var(--surface-2)] p-3"
+             role="group" aria-labelledby="found-pool">
+          <p id="found-pool" className="text-[13px] leading-relaxed text-[var(--ink-2)]">
+            {found.source.charAt(0).toUpperCase() + found.source.slice(1)} found the pool{" "}
+            <span className="font-semibold text-[var(--ink)]">{found.name || "with no name"}</span>. Its four words:
+          </p>
+          <p className="display mt-1.5 text-[20px] text-[var(--ink)]">{found.words}</p>
+          <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
+            Are they the words shown beside your code? Join only if they are the same.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void join(found.pool_id)}>
+              {busy ? "Joining…" : "Yes, join it"}
+            </button>
+            <button type="button" className="btn btn-ghost" disabled={busy}
+                    onClick={() => { setFound(null); setError("Not joined. Ask for the link instead, or type the coordinator's address."); }}>
+              No, they differ
+            </button>
+          </div>
+        </div>
+      )}
       {from && (
         <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Opened from a link, for the coordinator at <span className="font-semibold text-[var(--ink)]">{from}</span>.

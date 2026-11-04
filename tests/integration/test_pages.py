@@ -80,6 +80,27 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def browse(work: Path, url: str, args: list[str], timeout: int) -> str:
+    """What `dom.mjs` prints of `url`, from a Chromium with a profile of its own in `work`.
+
+    A Chromium child that dies with the browser leaves an empty folder in
+    TMPDIR now and then, 900 a run of this file before `dom.mjs` turned its
+    fetches off. Only empty ones made since this launch are removed: rmdir
+    cannot remove anything that holds a file, in a shared /tmp or anywhere.
+    """
+    assert BROWSER is not None
+    began = time.time()
+    with tempfile.TemporaryDirectory(dir=work) as profile:
+        out = subprocess.run(
+            ["node", str(DOM), BROWSER, profile, url, *args], capture_output=True, timeout=timeout, check=True,
+        )
+    for left in Path(tempfile.gettempdir()).glob("org.chromium.Chromium.chromium_chrome_url_fetcher_.*"):
+        with contextlib.suppress(OSError):
+            if left.stat().st_mtime >= began - 1:
+                left.rmdir()
+    return out.stdout.decode()
+
+
 class DemoPool:
     """A coordinator on a free port with the demo pool in it, heartbeating."""
 
@@ -288,21 +309,7 @@ class DemoPool:
         assert BROWSER is not None
         args = [str(ms)] + ([str(width), expr] if width or expr or script else [])
         args += [str(script)] if script else []
-        began = time.time()
-        with tempfile.TemporaryDirectory(dir=self.work) as profile:
-            out = subprocess.run(
-                ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), *args],
-                capture_output=True, timeout=60, check=True,
-            )
-        # A Chromium child that dies with the browser leaves an empty folder in
-        # TMPDIR now and then, 900 a run of this file before `dom.mjs` turned
-        # its fetches off. Only empty ones made since this launch: rmdir cannot
-        # remove anything that holds a file, in a shared /tmp or anywhere.
-        for left in Path(tempfile.gettempdir()).glob("org.chromium.Chromium.chromium_chrome_url_fetcher_.*"):
-            with contextlib.suppress(OSError):
-                if left.stat().st_mtime >= began - 1:
-                    left.rmdir()
-        return out.stdout.decode()
+        return browse(self.work, self.url + path, ["\n".join(texts), *args], timeout=60)
 
     def measure(self, path: str, expr: str, *texts: str, width: int = PHONE,
                 script: Path | None = None) -> Any:
