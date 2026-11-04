@@ -139,6 +139,11 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   pytest 2326, page tests 50.
   Daemon changes for tonight's validation, beside the earlier ones: the job timeline, `submitted_at` and `submitter`, `GET` and `DELETE /invites`, `POST /jobs/plan`, `idle_reason`, the plural reasons.
   The desktop's Phase D (F17 to F20, F22) is a second agent's work on `claude/desk`, rebased onto the branch when it reports.
+  It reported and was merged by fast-forward (`6863595` to `82113a2`): a pause that ends (F17), one table of states for the tray and the window (F18), the end of a run seen, with recent runs and one notification (F19), why no work comes (F20), downloads drawn and Free N GB (F22); worker cargo 230, the desktop crate 25, `test_desktop_pages.py` 10.
+  After it: a guard's reasons in one file for the web, the window and the tray (`2464258`), Free N GB inside the storage card (`c9f86f5`), a model's download with a total (`cddadc2`: the fetcher writes its size to `--total-file` before its first byte).
+  Then F9 (an Evaluation card on the job and the run pages) and the queue's state filter (`32465a1`), F12 (keys made, shown once and taken back from Chat, `e72346c`), F11 (a served model's `serve` carries `answering` and `waiting`, `34610aa`) and F28's first-run card on a pool that never had a job (`fdfc207`).
+  F6 and the job timeline answer the UX review's questions 4 and 6 as recommended (invitations listable, revocable, with a lifetime; the record of what happened kept by the coordinator); they are on the branch only, and come out before the merge if the owner says no.
+  More daemon changes for tonight's validation: `fetch.py --total-file`, `serve.answering` and `serve.waiting`.
 
 ### Phase 2: after the verdict
 
