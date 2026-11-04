@@ -2285,8 +2285,21 @@ class JobQueue:
             sched = Schedule(count=job.corpus_windows, seed=job.corpus_seed)
             self._schedules[job.job_id] = sched
         per_step = max(1, job.microbatches * job.batch)
-        lo = max(0, resume_step) * per_step
-        hi = min(job.corpus_windows, lo + skip_steps * per_step)
+        led = self.ledger_for(job)
+        held = [x for x in led.outstanding.values() if x.group_id == group_id] if led else []
+        if held:
+            # Leased (D25), the trainer reads its lease from where the resume
+            # falls in it and skips no further than its end (T6b).
+            into = (
+                rates.updates_before(max(0, resume_step) % job.sync_every,
+                                     job.group_rates.get(group_id, 1.0)) * per_step
+                if job.sync_every > 0 else max(0, resume_step) * per_step
+            )
+            lo = min(held[0].end, held[0].start + into)
+            hi = min(held[0].end, lo + skip_steps * per_step)
+        else:
+            lo = max(0, resume_step) * per_step
+            hi = min(job.corpus_windows, lo + skip_steps * per_step)
         if hi <= lo:
             return
         sched.skip(Span(lo, hi))
@@ -2429,6 +2442,18 @@ class JobQueue:
         return led
 
     @guarded
+    def _forget_skip(self, job: Job, group_id: int) -> None:
+        """Drop a group's rollback skip as its lease goes (T6b).
+
+        Leased, the skip is an offset into the lease it was set in, and it was
+        never cleared: every later resume of the group, a morning's wake or a
+        recovery hours on, stepped past the head of whatever lease it then
+        held. Unleased, positions are the run's own and the skip stays.
+        """
+        if job.group_skip.pop(group_id, None) is not None:
+            self._persist(job)
+
+    @guarded
     def lease_for(
         self, job: Job, group_id: int, node_id: str, at: float | None = None
     ) -> Lease | None:
@@ -2477,6 +2502,7 @@ class JobQueue:
             return []
         released = led.release_group(group_id)
         if released:
+            self._forget_skip(job, group_id)
             self._save_ledger(job, led)
             log.info(
                 "corpus positions returned",
@@ -2519,6 +2545,7 @@ class JobQueue:
         ]
         for lease in reclaimed:
             led.release(lease)
+            self._forget_skip(job, lease.group_id)
         if not reclaimed:
             return []
         self._save_ledger(job, led)
@@ -2551,6 +2578,9 @@ class JobQueue:
             # the ledger and in every log line as a lease nobody holds, which is
             # the one thing a ledger exists to make impossible to believe.
             node_id = held[0].node_id if held else self._stage_node(job, gid)
+            # A rollback's skip is counted in the lease it was set in (T6b): in
+            # the next one it would step past windows nobody spiked on.
+            self._forget_skip(job, gid)
             for old_lease in held:
                 try:
                     led.complete(old_lease)

@@ -1172,6 +1172,17 @@ def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> 
     return step * per_step
 
 
+def skipped_into_lease(into: int, skip: int, width: int) -> int:
+    """Where a rewound stage reads from: `into` its lease, `skip` positions on,
+    and never past the lease's end (T6b).
+
+    A rollback's skip is counted in the lease it was set in, and a lease is one
+    interval: 200 steps of skip against a 20-step lease wrapped it ten times and
+    read the positions of epoch e+10, ten passes over the same windows.
+    """
+    return into + min(max(0, skip), max(0, width - into))
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1276,11 +1287,14 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # not 0: a stage woken mid-interval, or a one-group run woken at all, read
     # the head of its lease again and never reached its end (T6).
     if leased:
-        offset = into_lease(
-            args.start_step, int(getattr(args, "sync_every", 0) or 0),
-            float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+        offset = skipped_into_lease(
+            into_lease(
+                args.start_step, int(getattr(args, "sync_every", 0) or 0),
+                float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+            ),
+            int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch,
+            width_of_span,
         )
-        offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
     else:
         offset = args.start_step * args.microbatches * batch
         offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch

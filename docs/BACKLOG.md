@@ -53,7 +53,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | ID | Where | Defect | Status |
 |---|---|---|---|
 | T6 | `worker/trainer.py:1244` | A leased stage restarts at position 0 of its lease: a one-group pre-train re-reads the head of the corpus at every wake | Fixed 1b5a192 (scenarios 1 and 2) |
-| T6b | `worker/trainer.py:1287` | A rollback's skip is an offset inside the lease: 200 steps against a 20-step lease wraps it ten times, reads epoch e+10's positions, and `group_skip` is never cleared (T6 scenario 3) | Open, traced |
+| T6b | `worker/trainer.py:1287` | A rollback's skip is an offset inside the lease: 200 steps against a 20-step lease wraps it ten times, reads epoch e+10's positions, and `group_skip` is never cleared (T6 scenario 3) | Fixed, red in `tests/unit/test_rollback.py` first: the trainer skips no further than its lease's end (`skipped_into_lease`), the skip goes when the group's lease is renewed, released or reclaimed (`_forget_skip`), and the windows retired are the lease's. Unleased runs keep the skip, whose positions are the run's own |
 | T7 | `worker/trainer.py:1612` | A microbatch whose windows are all prompt has a NaN loss by design, which triggers a rollback (and T1) | Fixed 75602de |
 | T8 | `worker/trainer.py:759,857` | With transformers 5.8.1 the streaming loader cannot load `mixtral`, `qwen2_moe` or `qwen3_moe` (fused expert keys) | Open, traced against the installed library |
 | T9 | `worker/src/main.rs:3040` | No job can set lr, weight decay, LoRA rank, alpha or dropout: every run is lr 1e-3, no warmup, no decay | Open, traced |

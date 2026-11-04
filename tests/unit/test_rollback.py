@@ -642,3 +642,48 @@ def test_a_checkpoint_whose_file_is_gone_is_absent_not_empty(tmp_path):
 
     with pytest.raises(AdapterError):
         q.resume_checkpoint(job)
+
+
+def _leased(monkeypatch):
+    """A job with a corpus and a lease for each of its groups (D25)."""
+    q = JobQueue(pool())
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    group = job.progress.stages[node].group_id
+    _rewindable(monkeypatch, 10)
+    q.note_corpus(job, {"windows": 100_000, "seed": 5})
+    if job.sync_every <= 0:
+        job.sync_every = 20
+    lease = q.lease_for(job, group, node, at=300.0)
+    assert lease is not None
+    return q, job, node, group, lease
+
+
+def test_a_leased_rollback_retires_windows_inside_its_lease_only(monkeypatch):
+    """The trainer skips no further than its lease's end, so the windows
+    recorded as skipped are the lease's, not the run's from step 0 (T6b)."""
+    q, job, node, group, lease = _leased(monkeypatch)
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=5000)
+
+    sched = q._schedules[job.job_id]
+    assert 0 < sched.done() <= lease.end - lease.start
+
+
+def test_a_leased_rollback_s_skip_goes_with_its_lease(monkeypatch):
+    """A skip is an offset into the lease it was set in, and it was never
+    cleared: every later resume stepped past the head of whatever lease the
+    group then held (T6b)."""
+    q, job, node, group, lease = _leased(monkeypatch)
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    assert job.group_skip == {group: 50}
+
+    q.renew_leases_for_completed_groups(job, [group], at=400.0)
+    assert group not in job.group_skip
+
+    _spike(q, job, node, 45)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    assert job.group_skip == {group: 50}
+    q.release_lease(job, group)
+    assert group not in job.group_skip

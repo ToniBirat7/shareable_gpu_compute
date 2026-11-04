@@ -2576,3 +2576,14 @@ def test_a_checkpoint_lands_where_a_resume_looks_for_its_moments():
     assert due(0, 40, 20, 0) == [19]
     assert due(0, 40, 0, 10) == []
 
+
+
+def test_a_rollback_s_skip_stops_at_the_end_of_its_lease():
+    """200 steps of skip against a 20-step lease wrapped it ten times and read
+    epoch e+10's positions (T6b)."""
+    skip = trainer.skipped_into_lease
+    # Eighty positions a lease, twenty into it.
+    assert skip(20, 16, 80) == 36
+    assert skip(20, 800, 80) == 80
+    assert skip(80, 40, 80) == 80
+    assert skip(20, 0, 80) == 20
