@@ -2415,6 +2415,10 @@ fn agent() -> Result<(), String> {
         s.connected = true;
         s.last_contact = status::now();
     });
+    // Before the first assignment, so no stage of this machine is running.
+    for job in sweep_ended(&home().join("adapters"), |job| c.job_state(job)) {
+        println!("  cleared          : what {job} left here (it ended while this machine was off)");
+    }
     // Always on while the worker is: a peer probes whenever *it* is idle, which
     // is not a moment this machine chooses.
     let listening = match probe::serve(probe_port(), node_id.clone()) {
@@ -3134,6 +3138,47 @@ fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, over: bool) {
     for path in gone {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// The jobs with files in `dir` that `clear_stage_files` would take, each with
+/// the stages it has files of. A job with only a resume copy has none.
+fn jobs_with_files(dir: &Path) -> std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> {
+    let mut held: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((job, rest)) = name.split_once("-stage") {
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            if let (Ok(stage), true) = (rest[..digits].parse(), rest[digits..].starts_with('.')) {
+                held.entry(job.to_string()).or_default().insert(stage);
+            }
+        } else if let Some((job, _)) = name.split_once("-resume.") {
+            held.entry(job.to_string()).or_default();
+        }
+    }
+    held
+}
+
+/// Clear what jobs that have ended left in `dir`, and say which (W15b).
+///
+/// A stage hears that its job is over in the reply to its progress, so a
+/// cancel that lands while the machine is off is never heard, and that job's
+/// weights, moments and newest global weights stayed for good: gigabytes a
+/// stage at 1-2B. `state_of` is the pool's word; a job it does not answer
+/// for, or does not know, keeps its files, since they may be another pool's.
+fn sweep_ended(dir: &Path, state_of: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut swept = Vec::new();
+    for (job, stages) in jobs_with_files(dir) {
+        let over = state_of(&job).is_some_and(|s| ["done", "failed", "cancelled", "rejected"].contains(&s.as_str()));
+        if !over {
+            continue;
+        }
+        // Stage 0 for a job with only a resume copy: the call takes those too.
+        for stage in stages.iter().copied().chain(stages.is_empty().then_some(0)) {
+            clear_stage_files(dir, &job, stage, true);
+        }
+        swept.push(job);
+    }
+    swept
 }
 
 /// Run post-training evaluation on a finished model.
@@ -5406,6 +5451,54 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100), "waited {:?}", started.elapsed());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_a_job_that_ended_while_this_machine_was_off_left_is_cleared() {
+        let dir = std::env::temp_dir().join(format!("dscp-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "gone-stage1.global-4.safetensors",
+            "gone-stage1.rng.json",
+            "gone-stage3.optim.safetensors",
+            "gone-eval.json",
+            "solo-resume.safetensors",
+            "live-stage0.global-2.safetensors",
+            "live-stage0.rng.json",
+            "other-stage2.rng.json",
+            "gone-stage1x.safetensors",
+        ];
+        for n in names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let asked = std::cell::RefCell::new(Vec::new());
+        let swept = sweep_ended(&dir, |job| {
+            asked.borrow_mut().push(job.to_string());
+            match job {
+                "gone" => Some("cancelled".into()),
+                "solo" => Some("failed".into()),
+                "live" => Some("running".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(swept, ["gone", "solo"]);
+        // Asked once a job, and never for what is not a stage's file.
+        assert_eq!(*asked.borrow(), ["gone", "live", "other", "solo"]);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "gone-eval.json",
+                "gone-stage1x.safetensors",
+                "live-stage0.global-2.safetensors",
+                "live-stage0.rng.json",
+                "other-stage2.rng.json",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

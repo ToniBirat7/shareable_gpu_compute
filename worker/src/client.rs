@@ -1798,6 +1798,17 @@ impl Client {
         })
     }
 
+    /// A job's state as the pool holds it, or None when it does not answer
+    /// or does not know the job. `GET /jobs/{id}` is open and changes nothing,
+    /// where an empty progress batch would read as this machine's stage alive.
+    pub fn job_state(&self, job_id: &str) -> Option<String> {
+        let resp = self.http().get(self.url(&format!("/jobs/{job_id}?outputs=false"))).send().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
+    }
+
     /// The next request for the model this stage is serving, if one came.
     ///
     /// Held open by the coordinator until there is one or its wait runs out,
