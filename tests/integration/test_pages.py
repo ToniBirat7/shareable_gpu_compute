@@ -410,10 +410,10 @@ def test_a_visitor_is_not_offered_what_only_the_owner_may_do(tmp_path: Path) -> 
     browser held the owner's token (F3)."""
     token = secrets.token_urlsafe(24)
     with DemoPool(tmp_path, operator_token=token, seed=False) as pool:
-        visitor = pool.dom("/jobs/", "Only the pool's owner can do this", "Plan this job")
-        assert _disabled(visitor, "Plan this job") and "sign out" not in visitor
-        owner = pool.dom(f"/jobs/#operator={token}", "sign out", "Plan this job")
-        assert "sign out" in owner and not _disabled(owner, "Plan this job")
+        visitor = pool.dom("/jobs/", "Only the pool's owner can do this", "Submit this job")
+        assert _disabled(visitor, "Submit this job") and "sign out" not in visitor
+        owner = pool.dom(f"/jobs/#operator={token}", "sign out", "Submit this job")
+        assert "sign out" in owner and not _disabled(owner, "Submit this job")
 
 
 @pytest.mark.parametrize(("page", "claims"), [
@@ -649,14 +649,46 @@ def test_a_config_that_is_not_json_is_said_under_it(pool: DemoPool) -> None:
         ".set.call(area, '{\"model_type\": ');"
         " area.dispatchEvent(new Event('input', {bubbles: true}));"
         " await new Promise((r) => setTimeout(r, 100));"
-        " [...document.querySelectorAll('button')].find((b) => b.textContent === 'Plan this job').click();"
+        " [...document.querySelectorAll('button')].find((b) => b.textContent === 'Submit this job').click();"
         " await new Promise((r) => setTimeout(r, 300));"
         " return [document.activeElement === area,"
         " document.getElementById(area.getAttribute('aria-describedby')).textContent];"
-        "})()"), "Plan this job")
+        "})()"), "Submit this job")
     assert focused
     assert said.startswith("This is not JSON"), said
     assert "paste the file" in said
+
+
+def test_a_job_is_previewed_before_it_is_made(pool: DemoPool) -> None:
+    """Whether a job fitted, on which machines and at what cost was learnt by
+    submitting it, and one that did not fit stayed on everyone's list as a
+    rejected job (F8). The preview makes nothing, and it goes as soon as the
+    form says something else, since it no longer describes what would be
+    sent."""
+    before = pool.api.get("/jobs").json()["count"]
+    said, memory, edited = pool.measure("/jobs/", (
+        "(async () => {"
+        " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+        " const set = (el, v) => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
+        ".set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true})); };"
+        " const area = document.querySelector('textarea[aria-describedby]');"
+        " for (let i = 0; i < 200 && !Object.keys(area).some((k) => k.startsWith('__reactProps')); i++)"
+        " await sleep(50);"
+        f" set(area, {json.dumps(CONFIG.read_text())});"
+        " await sleep(100);"
+        " [...document.querySelectorAll('button')].find((b) => b.textContent === 'Preview').click();"
+        " const told = () => [...document.querySelectorAll('p[role=status]')]"
+        ".map((p) => p.textContent).find((t) => t.startsWith('It '));"
+        " for (let i = 0; i < 200 && !told(); i++) await sleep(50);"
+        " const said = told();"
+        " const memory = document.body.innerText.includes('Memory each machine needs');"
+        " set(document.querySelector('input[placeholder=\"node id\"]'), 'someone-else');"
+        " await sleep(100);"
+        " return [said, memory, document.body.innerText.includes('Memory each machine needs')];"
+        "})()"), "Preview")
+    assert said.startswith("It fits now: "), said
+    assert memory and not edited
+    assert pool.api.get("/jobs").json()["count"] == before
 
 
 AXE = ROOT / "dashboard" / "node_modules" / "axe-core" / "axe.min.js"

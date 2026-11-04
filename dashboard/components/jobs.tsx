@@ -5,13 +5,13 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
-import { ProblemList } from "@/components/problems";
+import { ProblemList, type Problem } from "@/components/problems";
 import { Copyable } from "@/components/copy";
 import { useNodeColor } from "@/components/fleet";
 import { useOwner } from "@/components/operator";
 import { at, byWhom, eventWord, runState, served, submitted } from "@/lib/words";
 import {
-  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, openaiBase,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, gb, isGone, openaiBase,
   stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
@@ -91,6 +91,64 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
   );
 }
 
+/** What `POST /jobs/plan` answers: what submitting would do now, none of it done (F8). */
+type Preview = {
+  fits: boolean;
+  reason: string;
+  problem: Problem | null;
+  credits: number | null;
+  warnings: string[];
+  plan: NonNullable<Job["plan"]> | null;
+};
+
+function count(n: number, noun: string): string {
+  return `${n} ${n === 1 ? noun : `${noun}s`}`;
+}
+
+/** The preview in one sentence, for the status line a screen reader hears. */
+function previewSays(told: Preview): string {
+  if (!told.fits || !told.plan) return "It would not be planned now";
+  const cost = told.credits === null ? "" : `, for about ${Number(told.credits.toPrecision(2))} credits`;
+  return `It fits now: ${count(told.plan.groups, "group")} of ${count(told.plan.stages_per_group, "machine")}${cost}`;
+}
+
+/** The split a job would get, what each machine would hold, and what the
+ *  planner warned of; or why it would be refused. A refusal used to be learnt
+ *  by submitting, and left a rejected job on the list for everyone to read. */
+function PlanPreview({ told }: { told: Preview }) {
+  if (!told.fits || !told.plan) {
+    return told.problem ? (
+      <ProblemList problems={[told.problem]} />
+    ) : (
+      <p className="text-[13px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{told.reason}</p>
+    );
+  }
+  const plan = told.plan;
+  const stages = plan.assignments.flatMap((g) => g.stages);
+  const layers = Math.max(...stages.map((s) => s.layers[1]));
+  return (
+    <div className="space-y-3">
+      <PlanBar groups={plan.assignments} layers={layers} />
+      <div>
+        <div className="overline">Memory each machine needs</div>
+        {stages.map((s) => (
+          <Row key={s.node_id} label={s.node_id} value={gb(s.bytes_required / 1e9)} />
+        ))}
+      </div>
+      {told.warnings.length > 0 && (
+        <ul className="space-y-1">
+          {told.warnings.map((w) => (
+            <li key={w} className="text-[12px] leading-relaxed text-[var(--warn)] [overflow-wrap:anywhere]">{w}</li>
+          ))}
+        </ul>
+      )}
+      <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
+        Nothing was made. The pool can change before you submit, and the submission&apos;s answer is the one that counts.
+      </p>
+    </div>
+  );
+}
+
 /** What the form said, and what about: the model, the config, or the job. */
 type Said = { bad: boolean; text: string; at: "model" | "config" | "job" };
 
@@ -125,6 +183,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   const [context, setContext] = useState(2048);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Said | null>(null);
+  const [preview, setPreview] = useState<{ sent: string; told: Preview } | null>(null);
   const modelField = useRef<HTMLInputElement>(null);
   const configField = useRef<HTMLTextAreaElement>(null);
 
@@ -157,37 +216,76 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
     }
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    // Read before anything is sent. The parser's own words ("Unexpected token
-    // } in JSON at position 812") were the whole message, under the button.
+  /** The body the preview and the submission both send, or the parser's
+   *  complaint. */
+  function payload(): { sent: string } | { bad: string } {
+    if (!cfg.trim()) return { bad: "Load the config from the Hub, or paste it here." };
     let config: unknown;
     try {
       config = JSON.parse(cfg);
     } catch (err) {
-      setMsg({
-        bad: true, at: "config",
-        text: `This is not JSON (${err instanceof Error ? err.message : err}). Load it from the Hub, or paste the file as it is.`,
-      });
-      configField.current?.focus();
-      return;
+      // The parser's own words ("Unexpected token } in JSON at position
+      // 812") were the whole message, under the button.
+      return {
+        bad: `This is not JSON (${err instanceof Error ? err.message : err}). Load it from the Hub, or paste the file as it is.`,
+      };
     }
+    return {
+      sent: JSON.stringify({
+        model_name: model.trim() || "unnamed",
+        config,
+        dtype,
+        pinned_first_k: pinK,
+        submitter_id: submitter.trim() || null,
+        ...(task === "serve"
+          ? { mode: "generate", serve: true, batch: slots, seq_len: context }
+          : {}),
+      }),
+    };
+  }
+
+  /** Read before anything is sent, and say so under the config. */
+  function ready(): string | null {
+    const built = payload();
+    if ("sent" in built) return built.sent;
+    setMsg({ bad: true, at: "config", text: built.bad });
+    configField.current?.focus();
+    return null;
+  }
+
+  async function look() {
+    const sent = ready();
+    if (sent === null) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch(`${V1}/jobs/plan`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: sent,
+      });
+      const told = await r.json();
+      if (r.status === 401) throw new Error(OWNER_ONLY);
+      if (!r.ok) throw new Error(typeof told?.detail === "string" ? told.detail : `refused with ${r.status}`);
+      setPreview({ sent, told });
+    } catch (e) {
+      setMsg({ bad: true, at: "job", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const sent = ready();
+    if (sent === null) return;
     setBusy(true);
     setMsg(null);
     try {
       const r = await fetch(`${V1}/jobs`, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify({
-          model_name: model.trim() || "unnamed",
-          config,
-          dtype,
-          pinned_first_k: pinK,
-          submitter_id: submitter.trim() || null,
-          ...(task === "serve"
-            ? { mode: "generate", serve: true, batch: slots, seq_len: context }
-            : {}),
-        }),
+        body: sent,
       });
       const body = await r.json();
       if (r.status === 401) throw new Error(OWNER_ONLY);
@@ -197,6 +295,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         throw new Error(body?.detail?.job?.reason ?? body?.detail ?? `rejected with ${r.status}`);
       }
       onSubmitted?.(body.job_id);
+      setPreview(null);
       // At once, not at the next poll: the detail beside this form shows the
       // job just picked, and until the list holds it there is nothing to show
       // (U7).
@@ -213,6 +312,11 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       setBusy(false);
     }
   }
+
+  // A preview of other settings is not a preview of these: it is shown only
+  // while the form still says what was previewed.
+  const current = preview ? payload() : null;
+  const fresh = preview && current && "sent" in current && current.sent === preview.sent ? preview.told : null;
 
   return (
     <Card
@@ -345,12 +449,23 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           </div>
         )}
 
-        <button type="submit" disabled={busy || owner === false} className="btn btn-primary w-full">
-          {busy ? "Working…" : task === "serve" ? "Serve this model" : "Plan this job"}
-        </button>
+        <div className="grid grid-cols-[auto_1fr] gap-2">
+          <button type="button" onClick={() => void look()} disabled={busy || owner === false} className="btn btn-ghost">
+            Preview
+          </button>
+          <button type="submit" disabled={busy || owner === false} className="btn btn-primary">
+            {busy ? "Working…" : task === "serve" ? "Serve this model" : "Submit this job"}
+          </button>
+        </div>
         {owner === false && (
           <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
         )}
+
+        <p role="status" className={`text-[13px] leading-relaxed empty:!mt-0 ${
+          fresh && !fresh.fits ? "text-[var(--crit)]" : "text-[var(--ink)]"}`}>
+          {fresh ? previewSays(fresh) : ""}
+        </p>
+        {fresh && <PlanPreview told={fresh} />}
 
         <SaidUnder id={`${f}-job-said`} said={msg} at="job" />
       </form>
