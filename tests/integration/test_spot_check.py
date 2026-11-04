@@ -185,8 +185,9 @@ async def test_a_claim_backed_by_a_checkpoint_is_challenged(client, tmp_path):
 
     job = await planned(client, tmp_path)
     node = some_stage(job)
-    # A frozen checkpoint at step 20, as a recovery would leave.
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    # A frozen checkpoint, as a recovery would leave: written when step 19
+    # was done, so it holds the weights step 20 ran on (T18).
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     await client.post(
         f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
         json=claim_for(activation(), step=20),
@@ -200,8 +201,32 @@ async def test_a_claim_backed_by_a_checkpoint_is_challenged(client, tmp_path):
     # And it says which weights to load, rather than leaving a verifier to use
     # "the current adapter", which is a different model from the one that
     # produced the claim.
-    assert one["weights_at"] == 20
+    assert one["weights_at"] == 19
     assert one["layers"] == [0, 12]
+
+
+@pytest.mark.parametrize("frozen, step", [
+    (19, 25),   # the weights moved five times since the checkpoint
+    (20, 20),   # the checkpoint after step 20 is not what step 20 ran on
+])
+async def test_a_claim_is_challenged_only_against_the_weights_it_ran_on(
+    client, tmp_path, frozen, step,
+):
+    """D20. A checkpoint before the claimed step is not the weights the claim
+    was made with unless it is the step just before: recomputed on any other,
+    an honest stage's activation differs, the check fails, and its credit is
+    refused. Not challenged is not evidence; a wrong challenge condemns."""
+    from daemon.api.orchestrator import get_store
+
+    job = await planned(client, tmp_path)
+    node = some_stage(job)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=frozen, at=1.0)
+    await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
+        json=claim_for(activation(), step=step),
+    )
+    got = (await client.get(f"/api/v1/jobs/{job['job_id']}/challenges")).json()
+    assert got["challenges"] == [], got
 
 
 async def test_a_challenge_carries_indices_and_not_values(client, tmp_path):
@@ -212,7 +237,7 @@ async def test_a_challenge_carries_indices_and_not_values(client, tmp_path):
 
     job = await planned(client, tmp_path)
     node = some_stage(job)
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     body = claim_for(activation(), step=20)
     await client.post(
         f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
@@ -236,7 +261,7 @@ async def test_a_challenge_sends_a_parsed_dataset_or_nothing(client, tmp_path):
 
     job = await planned(client, tmp_path)
     node = some_stage(job)
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     await client.post(
         f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
         json=claim_for(activation(), step=20),
@@ -282,7 +307,7 @@ async def test_sampling_is_stable_for_a_seed(client, tmp_path):
     from daemon.api.orchestrator import get_store
 
     job = await planned(client, tmp_path)
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     for node in sorted(s["node_id"] for s in job["progress"]["stages"]):
         for mb in range(3):
             await client.post(
@@ -308,7 +333,7 @@ async def test_an_honest_recomputation_passes(client, tmp_path):
     job = await planned(client, tmp_path)
     node = some_stage(job)
     other = sorted(s["node_id"] for s in job["progress"]["stages"])[1]
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     flat = activation()
     await client.post(
         f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
@@ -328,7 +353,7 @@ async def test_a_dishonest_claim_is_caught(client, tmp_path):
 
     job = await planned(client, tmp_path)
     node = some_stage(job)
-    get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
     await client.post(
         f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},
         json=claim_for(activation(seed=1), step=20),
@@ -377,7 +402,7 @@ async def test_a_stage_cannot_rule_on_its_own_commitment(client, tmp_path):
         }, headers={"authorization": "Bearer operator-only"})).json()
 
         node = some_stage(job)
-        get_store().put_resume(job["job_id"], b"\x00" * 8, step=20, at=1.0)
+        get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
         flat = activation()
         await client.post(
             f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node},

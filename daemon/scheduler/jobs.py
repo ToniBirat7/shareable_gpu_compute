@@ -3569,25 +3569,27 @@ class JobQueue:
 
     @guarded
     def _checkpoint_at(self, job: Job, step: int) -> int:
-        """The last step at or before `step` whose weights the pool still holds.
+        """The weights `step` ran on, by the step the pool holds them under, or -1.
 
-        An outer sync boundary or a stored checkpoint. A commitment made *during*
-        the step immediately after one is verifiable against it, because the
-        weights do not change again until that step ends.
+        Only those, exactly (D20): recomputed on any other weights an honest
+        stage's activation differs, the check fails and its credit is refused.
+        An outer sync's step is the next to run, so the boundary at `step` is
+        what `step` ran on; a frozen checkpoint's is the last step done (T18),
+        so the one at `step - 1` is. One further back is a model the weights
+        have moved on from, and a claim with neither is not challenged.
+
+        The frozen step is read without its file, which is the whole model for
+        a full-weight job, once per unchecked commitment and under the lock.
         """
         if self.store is None:
             return -1
-        best = -1
-        if job.sync_every > 0:
+        if job.sync_every > 0 and step > 0 and step % job.sync_every == 0:
             state = self.store.sync_meta(job.job_id)
-            if state is not None and int(state["outer_step"]) > 0:
-                at = int(state["outer_step"]) * job.sync_every
-                if at <= step:
-                    best = max(best, at)
-        frozen = self.store.get_resume(job.job_id, "adapter")
-        if frozen is not None and frozen[1] <= step:
-            best = max(best, frozen[1])
-        return best
+            if state is not None and int(state["outer_step"]) * job.sync_every == step:
+                return step
+        if self.store.resume_step(job.job_id, "adapter") == step - 1:
+            return step - 1
+        return -1
 
     @guarded
     def record_verdict(
