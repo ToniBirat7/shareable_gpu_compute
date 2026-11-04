@@ -49,15 +49,18 @@ def mirror_manifest(org: str, model: str, request: Request) -> dict[str, Any]:
     except FetchError as exc:
         # 502 rather than 404: the mirror is fine, the thing behind it is not,
         # and those send an operator to different places.
+        said = f"{repo} is not in this mirror and could not be fetched: {exc}"
+        # With the catalogue's entry where there is one, so a worker behind
+        # the mirror raises it where its owner looks (T13b).
         raise HTTPException(
             status_code=502,
-            detail=f"{repo} is not in this mirror and could not be fetched: {exc}",
+            detail={"message": said, "problem": exc.problem} if exc.problem else said,
         ) from exc
 
 
-@mirror_router.get("/{org}/{model}/resolve/main/{filename:path}")
+@mirror_router.get("/{org}/{model}/resolve/{revision}/{filename:path}")
 def mirror_file(
-    org: str, model: str, filename: str, request: Request
+    org: str, model: str, revision: str, filename: str, request: Request
 ) -> Response:
     """One file of one model, with Range so a worker's resume still works.
 
@@ -68,6 +71,16 @@ def mirror_file(
     """
     auth.verify_worker(request)
     repo = f"{org}/{model}"
+    # `main`, or the commit its listing named (T13b). The mirror holds one copy
+    # of a model, so any other revision is one it cannot serve: refused rather
+    # than answered with the bytes of another, which a config file, checked by
+    # size alone, would take.
+    held = mirror.cached_revision(repo)
+    if revision != "main" and held and revision != held:
+        raise HTTPException(
+            status_code=404,
+            detail=f"this mirror holds {repo} at {held[:12]}, not at {revision[:12]}",
+        )
     try:
         path = mirror.local_file(repo, filename)
     except mirror.MirrorError as exc:

@@ -862,6 +862,11 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     let total_file = home().join("fetch.size");
     let _ = std::fs::remove_file(&total_file);
     cmd.arg("--total-file").arg(&total_file);
+    // What a person can act on, for the status (T13b): the fetcher's own
+    // output goes to the terminal, which for an agent is a service log.
+    let problem_file = home().join("fetch.problem");
+    let _ = std::fs::remove_file(&problem_file);
+    cmd.arg("--problem-file").arg(&problem_file);
     let total =
         || std::fs::read_to_string(&total_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).filter(|&n| n > 0);
     // Inherited, not captured: an 8 GB download is minutes of silence
@@ -880,9 +885,22 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     status::fetched();
     let _ = std::fs::remove_file(&total_file);
     if !exit?.success() {
+        let named = std::fs::read_to_string(&problem_file).ok().and_then(|s| fetch_problem(&s));
+        let _ = std::fs::remove_file(&problem_file);
+        if let Some(p) = named {
+            let said = p.lines();
+            status::raise(p);
+            return Err(format!("fetching {repo} failed: {said}"));
+        }
         return Err(format!("fetching {repo} failed; see the output above"));
     }
+    status::clear("model-gated");
     Ok(())
+}
+
+/// The problem the fetcher wrote, if it is one this program knows by code.
+fn fetch_problem(said: &str) -> Option<problems::Problem> {
+    serde_json::from_str::<problems::Problem>(said).ok().filter(|p| p.code == "model-gated")
 }
 
 /// How often a model download in progress is measured for the app.
@@ -5604,6 +5622,16 @@ mod tests {
         assert!(stale_against_pins("torch \ntransformers \n").unwrap().contains("torch none"));
         // A runtime that cannot say is rebuilt rather than trusted.
         assert!(stale_against_pins("").is_some());
+    }
+
+    #[test]
+    fn a_gated_model_reaches_the_status() {
+        // As `daemon/problems.py` writes it.
+        let said = r#"{"code": "model-gated", "kind": "one-action", "sentence": "org/x is gated.", "remedy": "Set HF_TOKEN."}"#;
+        let p = fetch_problem(said).unwrap();
+        assert_eq!((p.code.as_str(), p.remedy.as_str()), ("model-gated", "Set HF_TOKEN."));
+        assert!(fetch_problem(r#"{"code": "disk-low", "kind": "x", "sentence": "s", "remedy": ""}"#).is_none());
+        assert!(fetch_problem("not json").is_none());
     }
 
     #[test]

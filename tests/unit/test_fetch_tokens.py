@@ -75,7 +75,7 @@ def test_the_hub_gets_its_own_token_and_never_the_pools(hub, tmp_path, monkeypat
     sent = dict(seen)
     assert all("the-pools-own" not in a for _, a in seen), seen
     assert sent[f"/api/models/{REPO}?blobs=true"] == "Bearer hf_person"
-    assert sent[f"/{REPO}/resolve/main/model.safetensors"] == "Bearer hf_person"
+    assert sent[f"/{REPO}/resolve/{'a' * 40}/model.safetensors"] == "Bearer hf_person"
     # Not carried to where the Hub redirects for the bytes.
     assert sent["/cdn/signed-blob"] == ""
 
@@ -88,3 +88,34 @@ def test_a_gated_model_says_what_to_do_not_a_raw_401(hub, tmp_path, monkeypatch)
         fetch.fetch(REPO, tmp_path, name="tiny")
     said = str(caught.value)
     assert "gated" in said and "HF_TOKEN" in said and REPO in said, said
+
+
+def test_a_gated_model_is_written_where_the_agent_reads_it(hub, tmp_path, monkeypatch):
+    """`model-gated` reached the terminal and not the agent's status (T13b):
+    the fetcher's output is a service log there. It writes the catalogue's
+    entry to `--problem-file`, which the agent raises."""
+    import sys
+
+    from daemon.problems import CATALOGUE
+
+    _, _, gated = hub
+    gated["on"] = True
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    said = tmp_path / "fetch.problem"
+    monkeypatch.setattr(sys, "argv", ["fetch", REPO, str(tmp_path), "--name", "tiny",
+                                      "--problem-file", str(said)])
+    assert fetch.main() == 1
+    got = json.loads(said.read_text())
+    assert got["code"] == "model-gated" and got["kind"] == CATALOGUE["model-gated"]["kind"]
+    assert REPO in got["sentence"] and "HF_TOKEN" in got["remedy"]
+
+
+def test_every_file_comes_from_the_commit_the_listing_named(hub, tmp_path):
+    """Fetched from `main`, a repository that moved between the listing and a
+    file handed over a config or a tokeniser of another revision, which is
+    checked by size alone (T13b). The commit is kept beside the weights."""
+    _, seen, _ = hub
+    fetch.fetch(REPO, tmp_path, name="tiny")
+    got = [p for p, _ in seen if "/resolve/" in p]
+    assert got == [f"/{REPO}/resolve/{'a' * 40}/model.safetensors"], got
+    assert json.loads((tmp_path / "tiny" / fetch.MANIFEST).read_text())["revision"] == "a" * 40
