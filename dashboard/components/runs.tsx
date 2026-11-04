@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Card, Chip } from "@/components/ui";
-import { runState, served, workerSentence } from "@/lib/words";
+import { counted, lossText, runState, served, stepWords, workerSentence } from "@/lib/words";
 import {
   ago, compact, nodeColors, runRank, type Attendance, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
@@ -68,8 +68,12 @@ export function metrics(job: Job, hoursPerDay?: number | null): RunMetrics {
   // at the pace of whoever is behind - measured on this pool, node-a took 2.8 s
   // a step against node-c's 1.0, and averaging those would promise a finish
   // time nothing can meet.
+  // And each stage's wait at the outer-sync barriers, spread over its steps:
+  // without it the finish promised was one the barriers pushed back (U22).
   const timed = stages.filter((s) => s.ms > 0);
-  const msPerStep = timed.length ? Math.max(...timed.map((s) => s.ms)) : 0;
+  const msPerStep = timed.length
+    ? Math.max(...timed.map((s) => s.ms + (s.sync_wait_s && s.step >= 0 ? (s.sync_wait_s * 1000) / (s.step + 1) : 0)))
+    : 0;
 
   const left = Math.max(0, target - done);
   const computeHoursLeft = msPerStep > 0 && target > 0 ? (left * msPerStep) / 3_600_000 : null;
@@ -131,7 +135,7 @@ export function RunRule({ job, m }: { job: Job; m: RunMetrics }) {
         <span
           className="rule-notch"
           style={{ left: pct(job.resume_step) }}
-          title={`resumed here after ${job.restarts} interruption(s)`}
+          title={`resumed here after ${counted(job.restarts, "interruption")}`}
         />
       )}
       {m.done > 0 && m.done < m.target && (
@@ -174,7 +178,7 @@ export function evaluationLines(job: Job): string[] {
   if (job.mode === "generate") return [];
   const lines: string[] = [];
   if (job.eval_perplexity != null) {
-    const loss = job.eval_loss == null ? "" : ` (loss ${job.eval_loss.toFixed(2)})`;
+    const loss = job.eval_loss == null ? "" : ` (loss ${lossText(job.eval_loss)})`;
     lines.push(`Held-out perplexity ${job.eval_perplexity.toFixed(1)}${loss}.`);
   }
   const byBenchmark = job.eval_benchmarks?.micro_eval?.by_benchmark;
@@ -243,7 +247,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
                 ? stage
                   // -1 until the stage reports a step: a machine still loading
                   // its layers, not one at a step before the first.
-                  ? stage.step >= 0 ? `step ${stage.step}` : "loading"
+                  ? stepWords(stage.step)
                   : "attached"
                 : w && w.health === "yielded"
                   // Present, and standing aside: the machine is being used by
@@ -335,22 +339,43 @@ export function RunCard({
   );
 }
 
+/** Runs that ended, shown at first and added each time more are asked for:
+ *  the board drew every run the pool ever had, at once (U24). */
+const ENDED_PAGE = 6;
+
 export function RunBoard({
   jobs, fleet, hoursPerDay,
 }: { jobs: Job[]; fleet?: Fleet; hoursPerDay?: number | null }) {
-  // Live first, then resting, then everything that has ended. Somebody opening
-  // this wants to know what is happening, not what happened in July.
-  const sorted = [...jobs].sort((a, b) => runRank(a) - runRank(b));
+  const [endedShown, setEndedShown] = useState(ENDED_PAGE);
+  // Live first, then resting, then what has ended, newest first. Somebody
+  // opening this wants to know what is happening, not what happened in July.
+  const open = jobs.filter((j) => runRank(j) < 3).sort((a, b) => runRank(a) - runRank(b));
+  const ended = jobs
+    .map((j, i) => ({ j, at: j.submitted_at ?? i }))
+    .filter(({ j }) => runRank(j) === 3)
+    .sort((a, b) => b.at - a.at)
+    .map(({ j }) => j);
+  const shown = [...open, ...ended.slice(0, endedShown)];
+  const more = ended.length - Math.min(endedShown, ended.length);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      {sorted.map((j, i) => (
-        <RunCard
-          key={j.job_id} job={j} fleet={fleet}
-          hoursPerDay={hoursPerDay}
-        />
-      ))}
-    </div>
+    <>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {shown.map((j) => (
+          <RunCard
+            key={j.job_id} job={j} fleet={fleet}
+            hoursPerDay={hoursPerDay}
+          />
+        ))}
+      </div>
+      {more > 0 && (
+        <div className="mt-4 flex justify-center">
+          <button type="button" className="btn btn-ghost" onClick={() => setEndedShown((n) => n + ENDED_PAGE)}>
+            Show {Math.min(more, ENDED_PAGE)} more of the {counted(ended.length, "run")} that ended
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

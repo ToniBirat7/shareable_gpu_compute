@@ -1,7 +1,7 @@
 import { Card, Chip, Empty, Span, Stat } from "@dash/components/ui";
 import type { Fleet, Job } from "@dash/lib/orchestrator";
 import { healthTone, nodeColors, poolable, runRank, shortGpu, stepsDone } from "@dash/lib/orchestrator";
-import { idleWhy, runState, workerWhy, workerWord } from "@dash/lib/words";
+import { idleWhy, lossText, runState, workerWhy, workerWord } from "@dash/lib/words";
 
 import { api, type LocalStatus } from "../api";
 import { Frame, usePoll } from "../parts";
@@ -132,7 +132,7 @@ function JobRow({ job, me, nodeColor }: { job: Job; me?: string; nodeColor: (nod
       )}
       <div className="num mt-1.5 flex justify-between text-[11px] text-[var(--ink-muted)]">
         <span>{job.job_id}{job.plan && ` - ${job.plan.groups} group${job.plan.groups === 1 ? "" : "s"} x ${job.plan.stages_per_group} stage${job.plan.stages_per_group === 1 ? "" : "s"}`}</span>
-        <span>{steps && done ? `step ${done} of ${total}` : ""}{last ? ` - loss ${last.loss.toFixed(3)}` : ""}</span>
+        <span>{steps && done ? `step ${done} of ${total}` : ""}{last ? ` - loss ${lossText(last.loss)}` : ""}</span>
       </div>
     </li>
   );

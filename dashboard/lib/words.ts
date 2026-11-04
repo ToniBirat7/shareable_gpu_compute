@@ -23,10 +23,27 @@ export function aTier(tier: number): string {
   return tier === 1 ? "an anchor" : "a contributor";
 }
 
+/** A loss, to the same places on every page and in the app: it was shown to
+ *  6, 4, 3 and 2 (U22). Three is finer than one step's noise. */
+export function lossText(loss: number): string {
+  return loss.toFixed(3);
+}
+
+/** A stage's place in a run, counted as people count: its first step is
+ *  step 1. A trainer reports the index from 0, and pages showed both (U22).
+ *  -1 is a stage still loading its layers. */
+export function stepWords(step: number): string {
+  return step >= 0 ? `step ${step + 1}` : "loading";
+}
+
+/** "1 machine", "3 machines": never "3 machine(s)". */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 /** "2 anchors, 1 contributor". */
 export function tierCount(anchors: number, contributors: number): string {
-  const n = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
-  return `${n(anchors, "anchor")}, ${n(contributors, "contributor")}`;
+  return `${counted(anchors, "anchor")}, ${counted(contributors, "contributor")}`;
 }
 
 // ───────────────────────── a machine that is not working ─────────────────────────

@@ -12,6 +12,7 @@
 
 import dynamic from "next/dynamic";
 import { CAT, type LossCurve } from "@/lib/orchestrator";
+import { lossText } from "@/lib/words";
 
 /* The plot is recharts, 100 kB gzipped and a third of what the Desk loaded,
    parsed before any of the page answered. It arrives after the page, into a
@@ -54,10 +55,12 @@ export function LossChart({
 
   const evals = Object.keys(evalLosses ?? {}).sort(byNumber);
 
+  // Steps counted from 1, as every page counts them: a trainer's index is
+  // from 0, and the chart's "Step 0" was the run's step 1 (U22).
   const rows: Record<number, Record<string, number>> = {};
   for (const g of groups) {
     for (const p of losses[g].points) {
-      (rows[p.step] ??= { step: p.step } as Record<string, number>)[`g${g}`] = p.loss;
+      (rows[p.step + 1] ??= { step: p.step + 1 } as Record<string, number>)[`g${g}`] = p.loss;
     }
   }
   // Drawn against the same x-axis on purpose. The two curves are only useful
@@ -66,7 +69,7 @@ export function LossChart({
   // and one a student should not ship.
   for (const g of evals) {
     for (const p of evalLosses![g].points) {
-      (rows[p.step] ??= { step: p.step } as Record<string, number>)[`e${g}`] = p.loss;
+      (rows[p.step + 1] ??= { step: p.step + 1 } as Record<string, number>)[`e${g}`] = p.loss;
     }
   }
   const data = Object.values(rows).sort((a, b) => a.step - b.step);
@@ -89,7 +92,7 @@ export function LossChart({
     .filter((s) => s.points.length > 0)
     .map(({ label, points }) => {
       const [a, b] = [points[0], points[points.length - 1]];
-      return `${label} ${a.loss.toFixed(3)} at step ${a.step}, ${b.loss.toFixed(3)} at step ${b.step}`;
+      return `${label} ${lossText(a.loss)} at step ${a.step + 1}, ${lossText(b.loss)} at step ${b.step + 1}`;
     })
     .join("; ");
 

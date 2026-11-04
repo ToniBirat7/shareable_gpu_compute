@@ -409,13 +409,40 @@ def test_the_loss_curve_and_what_is_current_are_said_not_only_shown(pool: DemoPo
         "})()"), f"{TRAINING} loss", width=1280)
     assert curve == "Loss by step" and focused
     assert "group 0 train" in tip and "group 1 train" in tip
-    assert re.fullmatch(r"Loss by step: group 0 train [\d.]+ at step \d+, [\d.]+ at step \d+; group 1 .*\.", words)
+    # Three places, and steps from 1, as everywhere else (U22).
+    assert re.fullmatch(r"Loss by step: group 0 train \d\.\d{3} at step 1, \d\.\d{3} at step \d+; group 1 .*\.", words)
+    assert re.search(r"group 0 train\n\d\.\d{3}\n", tip), tip
     train = pool.jobs["train"]["job_id"]
     dom = pool.dom(f"/jobs/?job={train}", f">{TRAINING}</h2>")
     assert re.search(r'<a[^>]*aria-current="page"[^>]*href="/jobs/?"', dom) or re.search(
         r'<a[^>]*href="/jobs/?"[^>]*aria-current="page"', dom)
     row = re.search(r'<button[^>]*aria-current="true"[^>]*>(.*?)</button>', dom, re.S)
     assert row is not None and train in row.group(1)
+
+
+def test_a_run_counts_its_steps_one_way_everywhere(tmp_path: Path) -> None:
+    """The Jobs page counted a run from its fastest stage and the run's page
+    from its slowest, and a stage's own step was counted from 0 where every
+    other count is from 1 (U22)."""
+    with DemoPool(tmp_path) as p:
+        job = p.jobs["train"]
+        nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
+        p.progress(job, nodes[0], [{"event": "step", "step": i, "loss": 1.9, "ms": 900, "vram_mb": 7100}
+                                   for i in range(900, 950)])
+        run = p.measure(f"/runs/view/?job={job['job_id']}", "document.body.innerText", "Who is carrying it",
+                        width=1280)
+        jobs = p.dom(f"/jobs/?job={job['job_id']}", f">{TRAINING}</h2>", width=1280)
+        stages = p.api.get(f"/jobs/{job['job_id']}").json()["progress"]["stages"]
+    assert "step 900 of 3000" in run
+    # Time left includes the waits at the outer-sync barriers, which the
+    # stages measure: without them the finish was promised early.
+    per = max(s["ms"] + 1000 * (s.get("sync_wait_s") or 0) / (s["step"] + 1) for s in stages if s["ms"] > 0)
+    assert any(s.get("sync_wait_s") for s in stages)
+    hours = (3000 - 900) * per / 3_600_000
+    assert (f"{int(hours * 60 + 0.5)}\nmin" if hours < 1 else f"{hours:.1f}\nhours") in run, (hours, run)
+    assert 'title="900 of 3000 steps"' in jobs
+    # Each machine's own step, from 1: the one ahead, and the ones it waits for.
+    assert re.search(rf"{nodes[0]}\nstep 950\n", run) and re.search(rf"{nodes[1]}\nstep 900\n", run), run
 
 
 def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
@@ -811,6 +838,35 @@ def test_a_model_served_while_chat_is_open_is_offered_at_once(tmp_path: Path) ->
     # first answer and says nothing of the stream.
     assert posted and loaded < posted[0], (loaded, posted)
     assert found is not None and found - posted[0] < 5000, (found, posted)
+
+
+def test_the_board_shows_what_ended_a_page_at_a_time(tmp_path: Path) -> None:
+    """The board drew every run the pool ever had, at once, under the
+    ones running (U24)."""
+    with DemoPool(tmp_path, seed=False) as p:
+        node, tier, vram, gpu, tflops, host = MACHINES[0]
+        p.post("/workers/register", {"node_id": node, "tier": tier, "vram_free_gb": vram, "vram_total_gb": vram,
+                                     "tflops": tflops, "gpu_name": gpu, "host": host, "version": VERSION})
+        config = json.loads(CONFIG.read_text())
+        for _ in range(9):
+            job = p.post("/jobs", {"model_name": TRAINING, "config": config, "dtype": "bfloat16",
+                                   "seq_len": 512, "steps": 10, "batch": 4})
+            assert p.api.delete(f"/jobs/{job['job_id']}").status_code < 300
+        before, after = p.measure("/runs/", (
+            "(async () => {"
+            " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+            " const cards = () => document.querySelectorAll('article.card').length;"
+            " const more = () => [...document.querySelectorAll('button')]"
+            ".find((b) => b.textContent.startsWith('Show '));"
+            " for (let i = 0; i < 200 && !(more() && Object.keys(more()).some((k) => k.startsWith('__reactProps')));"
+            " i++) await sleep(50);"
+            " const before = [cards(), more()?.textContent];"
+            " more()?.click();"
+            " await sleep(300);"
+            " return [before, [cards(), !!more()]];"
+            "})()"), "that ended", width=1280)
+    assert before == [6, "Show 3 more of the 9 runs that ended"]
+    assert after == [9, False]
 
 
 def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:

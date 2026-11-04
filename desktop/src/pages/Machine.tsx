@@ -7,7 +7,7 @@ import { StorageCard, size } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { CreditEntry, Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
 import { ago, duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
-import { idleWhy, runState, type Tone } from "@dash/lib/words";
+import { idleWhy, lossText, runState, type Tone } from "@dash/lib/words";
 
 import {
   api, freeSpace, getPool, getSettings, inApp, openUrl, restartAgent, setPaused, startAgent, type LastJob,
@@ -480,13 +480,14 @@ function Work({ local, job }: { local: LocalStatus; job?: Job }) {
       <div>
         <div className="mb-1 flex items-baseline justify-between">
           <span className="overline">{j.mode === "generate" ? "tokens" : "loss"}</span>
-          {last && <span className="num text-[13px] text-[var(--ink)]">{last.loss.toFixed(4)}</span>}
+          {last && <span className="num text-[13px] text-[var(--ink)]">{lossText(last.loss)}</span>}
         </div>
         <Sparkline points={curve} />
       </div>
       <div>
         <Row label="Stage" value={`${j.stage + 1} of ${j.total_stages}`} />
-        <Row label="Step" value={mine ? `${mine.step}${mine.steps ? ` of ${mine.steps}` : ""}` : "-"} />
+        {/* Counted from 1: a finished 20-step run read "19 of 20" (U22). */}
+        <Row label="Step" value={mine ? (mine.step >= 0 ? `${mine.step + 1}${mine.steps ? ` of ${mine.steps}` : ""}` : "loading") : "-"} />
         <Row label="Running for" value={duration(Math.max(0, Date.now() / 1000 - j.started_at))} />
       </div>
     </div>

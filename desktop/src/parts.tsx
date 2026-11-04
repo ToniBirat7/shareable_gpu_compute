@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 
-import { ASIDE_SAYS, asideReasons } from "@dash/lib/words";
+import { ASIDE_SAYS, asideReasons, lossText } from "@dash/lib/words";
 import { inApp, type LocalStatus } from "./api";
 import { oneAtATime } from "./poll";
 import table from "./states.json";
@@ -259,7 +259,7 @@ export function Sparkline({
   const d = points.map((p, i) => `${i ? "L" : "M"}${px(p.step).toFixed(1)},${py(p.loss).toFixed(1)}`).join("");
   return (
     <svg viewBox={`0 0 ${w} ${height}`} preserveAspectRatio="none" className="block w-full" style={{ height }}
-         role="img" aria-label={`Loss from ${ys[0].toFixed(3)} to ${ys[ys.length - 1].toFixed(3)}`}>
+         role="img" aria-label={`Loss from ${lossText(ys[0])} to ${lossText(ys[ys.length - 1])}`}>
       <path d={`${d}L${w},${height}L0,${height}Z`} fill={color} opacity=".09" />
       <path d={d} fill="none" stroke={color} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
     </svg>

@@ -8,6 +8,7 @@ import {
   CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { CAT } from "@/lib/orchestrator";
+import { lossText } from "@/lib/words";
 
 /* Text, so no stroke: one here outlined every tick label in the grid line's
    colour, and the axis numbers read bold and smeared. The axis line sets its
@@ -57,7 +58,7 @@ export default function LossPlot({
                   <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[12px]">
                     <span className="h-2 w-2 rounded-[2px]" style={{ background: p.color }} />
                     <span className="text-[var(--ink-3)]">{p.name}</span>
-                    <span className="num text-[var(--ink)]">{Number(p.value).toFixed(6)}</span>
+                    <span className="num text-[var(--ink)]">{lossText(Number(p.value))}</span>
                   </div>
                 ))}
               </TipBox>

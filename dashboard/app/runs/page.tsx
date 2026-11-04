@@ -7,6 +7,7 @@ import {
   V1, fetcher, poolable, type Attendance, type Fleet, type Job,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
+import { counted } from "@/lib/words";
 
 /** The public board.
  *
@@ -75,7 +76,7 @@ export default function Runs() {
             {fleet && <span className="ml-1 text-[13px] font-medium text-[var(--ink-muted)]">GB</span>}
           </div>
           <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
-            {fleet ? `across ${fleet.dispatchable} machine(s)` : "-"}
+            {fleet ? `across ${counted(fleet.dispatchable, "machine")}` : "-"}
           </div>
         </Card>
       </div>
@@ -112,7 +113,7 @@ export default function Runs() {
             the <strong className="font-medium text-[var(--ink-2)]">measured</strong>{" "}
             {perDay.toFixed(1)} hours a machine is attached per day, over the last{" "}
             {watchedDays >= 7 ? "week" : `${watchedDays} day${watchedDays === 1 ? "" : "s"}`}{" "}
-            across {attendance?.attended?.machines} machine(s)
+            across {counted(attendance?.attended?.machines ?? 0, "machine")}
           </>
         ) : (
           <>

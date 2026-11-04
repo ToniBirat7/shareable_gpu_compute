@@ -494,7 +494,11 @@ export const CAT = [
  *  where that is diagnosed, not a summary row). Zero total means not known. */
 export function stepsDone(job: Job): { done: number; total: number } {
   const total = job.steps ?? 0;
-  const ran = Math.max(0, ...job.progress.stages.map((s) => s.step + 1));
+  // The slowest stage, as a run's own page counts (`metrics`): the run is
+  // where its slowest participant is. The fastest, here, put the Jobs page
+  // ahead of the run page for the same job (U22).
+  const stages = job.progress.stages;
+  const ran = stages.length ? Math.max(0, Math.min(...stages.map((s) => s.step + 1))) : 0;
   if (!total) return { done: ran, total };
   return { done: job.state === "done" ? total : Math.min(ran, total), total };
 }
