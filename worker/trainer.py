@@ -1457,6 +1457,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     )
 
     packed = Batches(window_at, count, batch, held_out, spec)
+    packed.corpus_name, packed.window_width = path.name, width
 
     # The held-out set is scanned over window *ids*, not taken out of the
     # training stream. Taking it from the stream starves it: a run that wants
@@ -1706,6 +1707,16 @@ class _LazyTensors:
     def __getitem__(self, index: int) -> Any:
         return _to_tensors(self._batches[index])
 
+    def named(self, index: int) -> dict[str, Any]:
+        """What a claim about micro-batch `index` says it was made of (D20):
+        its windows, their corpus and width; nothing when that is not known."""
+        windows = getattr(self._batches, "windows_of", lambda _: None)(index)
+        corpus = getattr(self._batches, "corpus_name", "")
+        width = int(getattr(self._batches, "window_width", 0))
+        if not windows or not corpus or width < 2:
+            return {}
+        return {"windows": windows, "corpus": corpus, "width": width}
+
     def update_lease(self, start: int, end: int, epoch: int) -> None:
         if hasattr(self._batches, "update_lease"):
             self._batches.update_lease(start, end, epoch)
@@ -1796,7 +1807,14 @@ class Batches:
         # step it is on. Bounded so this stays a stream: the whole point is not
         # to hold the run.
         self._recent: dict[int, list[Any]] = {}
+        # Which corpus windows each of those was made of, which a claim about
+        # it names (D20): a verifier reads those, not a stream it rebuilds.
+        self._recent_windows: dict[int, list[int]] = {}
         self._keep = max(2, batch, count if count <= 8 else 8)
+        # The corpus they are from and the width they were cut at, set by
+        # `training_batches`; empty when unknown, and then nothing is named.
+        self.corpus_name = ""
+        self.window_width = 0
         # Enough to step over a plausible held-out fraction and no more. A
         # stream that cannot fill one batch inside this is looking at a corpus
         # that is almost entirely held out, and saying so beats scanning it.
@@ -1812,6 +1830,10 @@ class Batches:
         # what made a renewed lease quietly narrow the slack to nothing.
         self._guard = scan_guard(self._batch, getattr(self._spec, "holdout", 0.0))
 
+    def windows_of(self, index: int) -> list[int] | None:
+        """The corpus windows micro-batch `index` was made of, while it is held."""
+        return self._recent_windows.get(index)
+
     def __len__(self) -> int:
         """How many were asked for, not how many exist yet.
 
@@ -1822,6 +1844,7 @@ class Batches:
 
     def _next(self) -> list[Any]:
         row: list[Any] = []
+        wids: list[int] = []
         scanned = 0
         while len(row) < self._batch and scanned < self._guard:
             win, wid = self._window_at(self._read)
@@ -1830,6 +1853,7 @@ class Batches:
             if self._held_out(wid, self._spec.holdout, self._spec.seed) or not teaches(win):
                 continue
             row.append(win)
+            wids.append(int(wid))
         if len(row) < self._batch:
             raise SystemExit(
                 f"could not fill a batch of {self._batch} in {self._guard} windows; "
@@ -1838,6 +1862,8 @@ class Batches:
             )
         self._recent[self._produced] = row
         self._recent.pop(self._produced - self._keep, None)
+        self._recent_windows[self._produced] = wids
+        self._recent_windows.pop(self._produced - self._keep, None)
         self._produced += 1
         return row
 
@@ -2725,7 +2751,26 @@ def verify(args: Any, device: torch.device) -> int:
     # it. Mirroring rather than reimplementing: a verifier that built its batches
     # a slightly different way would recompute a different micro-batch and
     # condemn honest work, and it would do it silently.
-    if args.dataset:
+    if getattr(args, "windows_file", ""):
+        # The windows the claim says it read, fetched from the pool by id
+        # (D20). A leased stage trains what it was handed (D25), and a stream
+        # rebuilt from the step reads other windows and condemns honest work.
+        from daemon.data.corpus import IGNORE_INDEX, Window
+        from daemon.data.store import Span
+
+        span = Span(Path(args.windows_file))
+        try:
+            row = []
+            for i in range(span.windows):
+                got, mask = span.window(i)
+                labels = got if mask is None else [
+                    t if m else IGNORE_INDEX for t, m in zip(got, mask, strict=True)]
+                row.append(Window(ids=tuple(got), labels=tuple(labels)))
+        finally:
+            span.close()
+        micro: Any = [_to_tensors(row)]
+        want = 0
+    elif args.dataset:
         # `training_batches` takes the resume offset in steps, so asking for the
         # challenged step starts the stream there and the micro-batch is a
         # position within it.
@@ -3141,6 +3186,9 @@ def train(args, device: torch.device) -> int:
                                 if u == 0 and checkable else None
                             )
                         if claim is not None:
+                            named = getattr(micro, "named", None) if first else None
+                            if named is not None:
+                                claim.update(named(taken * args.microbatches + k))
                             emit(event="commitment", **claim)
                         # The labels go with the activation, and a middle stage
                         # forwards the ones it was given. `batch x seq` int64 is
@@ -4183,6 +4231,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the step whose claim is being checked")
     ap.add_argument("--microbatch", type=int, default=0,
                     help="which micro-batch of that step")
+    ap.add_argument("--windows-file", default="", metavar="PATH",
+                    help="a span of the windows the claim names (D20), which the "
+                         "verifier recomputes from instead of rebuilding the stream")
     ap.add_argument("--indices", type=int, nargs="*", default=[],
                     help="the positions the claim committed to. The values there "
                          "are deliberately not given: a verifier handed them "

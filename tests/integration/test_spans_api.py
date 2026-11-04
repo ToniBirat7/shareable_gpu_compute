@@ -77,6 +77,19 @@ async def test_named_positions_come_back_as_those_windows_and_nothing_else(clien
     assert len(r.content) < corpus.path.stat().st_size // 100
 
 
+async def test_a_claims_windows_come_back_by_their_ids(client, tmp_path):
+    """What a verifier recomputes a leased claim from (D20): the windows the
+    claim names, by id, in its order, and nothing else."""
+    corpus = a_corpus(tmp_path)
+    r = await client.get(URL, params={"node_id": "lab0", "width": WIDTH, "windows": "4017,12,999"})
+    span = read(tmp_path, r)
+    assert span.windows == 3
+    assert [span.window(i) for i in range(3)] == [corpus.window(w, WIDTH) for w in (4017, 12, 999)]
+    for bad in ("5000", "-1", "x", ",".join(["1"] * 5000)):
+        r = await client.get(URL, params={"node_id": "lab0", "width": WIDTH, "windows": bad})
+        assert r.status_code == 422, (bad, r.text)
+
+
 async def test_the_held_out_set_is_a_span_too(client, tmp_path):
     a_corpus(tmp_path)
     r = await client.get(URL, params={

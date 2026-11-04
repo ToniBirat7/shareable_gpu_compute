@@ -84,6 +84,8 @@ DEFAULT_K = 32
 # A commitment nobody could check is worse than none, because it looks like
 # verification. Refused rather than truncated.
 MAX_K = 4096
+# The most windows one claim may name: a micro-batch's rows, far above any batch.
+MAX_WINDOWS = 1024
 
 
 class CommitError(ValueError):
@@ -107,6 +109,13 @@ class Commitment:
     norm: float
     indices: tuple[int, ...]
     values: tuple[float, ...]
+    # The windows the micro-batch was made of, by id in `corpus`, cut `width`
+    # wide (D20). A leased stage trains what it was handed (D25), which a
+    # verifier rebuilding the stream from the step reads differently, so a
+    # claim says what it read. Empty from a stage that does not know.
+    windows: tuple[int, ...] = ()
+    corpus: str = ""
+    width: int = 0
 
     @property
     def k(self) -> int:
@@ -119,6 +128,8 @@ class Commitment:
             "layers": [self.layer_start, self.layer_end],
             "dtype": self.dtype, "count": self.count, "norm": self.norm,
             "indices": list(self.indices), "values": list(self.values),
+            **({"windows": list(self.windows), "corpus": self.corpus, "width": self.width}
+               if self.windows else {}),
         }
 
     @classmethod
@@ -141,6 +152,9 @@ class Commitment:
                 norm=float(got["norm"]),
                 indices=tuple(int(i) for i in got["indices"]),
                 values=tuple(float(v) for v in got["values"]),
+                windows=tuple(int(w) for w in got.get("windows") or ()),
+                corpus=str(got.get("corpus") or ""),
+                width=int(got.get("width") or 0),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise CommitError(f"not a usable commitment: {exc}") from exc
@@ -160,6 +174,15 @@ class Commitment:
             )
         if not self.indices:
             raise CommitError("a commitment to nothing verifies nothing")
+        if self.windows:
+            if len(self.windows) > MAX_WINDOWS or any(w < 0 for w in self.windows):
+                raise CommitError(f"a claim names at most {MAX_WINDOWS} windows, each an id")
+            # A name the coordinator opens a file by: its own corpora's shape only.
+            if not self.corpus or len(self.corpus) > 128 or not all(
+                    c.isalnum() or c in "-_." for c in self.corpus) or self.corpus.startswith("."):
+                raise CommitError("a claim's windows need the corpus they are from")
+            if self.width < 2:
+                raise CommitError("a claim's windows need the width they were cut at")
         if len(self.indices) > MAX_K:
             raise CommitError(f"k={len(self.indices)} is above the {MAX_K} limit")
         if len(set(self.indices)) != len(self.indices):

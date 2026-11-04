@@ -272,6 +272,41 @@ async def test_a_challenge_sends_a_parsed_dataset_or_nothing(client, tmp_path):
     assert one["dataset"] is None, "an empty spec must be null, never an empty string"
 
 
+async def test_a_challenge_names_the_windows_the_claim_trained_on(client, tmp_path):
+    """A leased stage trains the windows it was handed (D25), which a verifier
+    rebuilding the stream from the step reads differently, and then condemns
+    honest work (D20, `netns_chaos.py` 9). A claim names its windows and the
+    corpus they are from, and the challenge passes them on."""
+    from daemon.api.orchestrator import get_store
+
+    job = await planned(client, tmp_path)
+    node = some_stage(job)
+    get_store().put_resume(job["job_id"], b"\x00" * 8, step=19, at=1.0)
+    body = {**claim_for(activation(), step=20), "windows": [4017, 12, 999],
+            "corpus": "0123456789abcdef0123456789abcdef.bin", "width": 513}
+    r = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": node}, json=body,
+    )
+    assert r.status_code == 200, r.text
+    one = (await client.get(f"/api/v1/jobs/{job['job_id']}/challenges")).json()["challenges"][0]
+    assert one["windows"] == [4017, 12, 999]
+    assert (one["corpus"], one["width"]) == ("0123456789abcdef0123456789abcdef.bin", 513)
+
+
+@pytest.mark.parametrize("bad", [
+    {"windows": [-1]}, {"windows": list(range(5000))},
+    {"windows": [1], "corpus": "../orchestrator.db", "width": 513},
+    {"windows": [1], "corpus": "a.bin", "width": 1},
+])
+async def test_a_claims_windows_are_checked_at_the_door(client, tmp_path, bad):
+    job = await planned(client, tmp_path)
+    r = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": some_stage(job)},
+        json={**claim_for(activation(), step=20), "corpus": "a.bin", "width": 513, **bad},
+    )
+    assert r.status_code == 422, r.text
+
+
 async def test_verification_work_is_tier_one_only(client, tmp_path):
     """D16 applied to verification: a verdict decides whether somebody is paid,
     so it comes from a machine an administrator controls - not from a volunteer

@@ -372,3 +372,74 @@ def test_a_training_stage_still_has_to_say_where_it_is():
     args = ap.parse_args(["--model-dir", "m", "--layer-start", "0", "--layer-end", "2"])
     with pytest.raises(SystemExit):
         trainer.settle_mode(ap, args)
+
+
+def _forward_claim(args, ids, step: int, k: int = 8):
+    """What stage 0 commits to for `ids`, computed as a stage computes it."""
+    from daemon.models.boundary import boundary_kwargs, embed, run_layers
+
+    model, layers, _ = trainer.load_stage(
+        Path(args.model_dir), torch.device("cpu"), 0, args.layer_end, "float32"
+    )
+    trainer.apply_lora(
+        layers, range(0, args.layer_end), args.lora_rank, args.lora_alpha,
+        torch.float32, mode=args.lora_mode, dropout=0.0,
+    )
+    model.eval()
+    with torch.no_grad():
+        h = embed(model, ids)
+        out = run_layers(layers, h, boundary_kwargs(model, h)[0], 0, args.layer_end)
+    flat = [float(v) for v in out.reshape(-1).to(torch.float32).tolist()]
+    return commit(
+        flat, job_id="j1", node_id="lab0", step=step, microbatch=0,
+        layer_start=0, layer_end=args.layer_end, dtype="float32", k=k,
+    )
+
+
+def test_a_verifier_reads_the_windows_a_claim_names(saved_model, capsys, tmp_path):
+    """A leased stage trained the windows it was handed (D25), and a verifier
+    rebuilding the stream from the step read others and condemned honest work
+    (D20). Given the claim's windows, cut from the pool's corpus by id, it
+    recomputes exactly those, at any step and with no corpus of its own."""
+    from daemon.data.corpus import Window
+    from daemon.data.store import Corpus, cut, write
+
+    width = 17
+    path = tmp_path / "c.bin"
+    write(path, [(i * 7) % 120 + 3 for i in range(width + 60 * (width - 1))], vocab_size=128)
+    corpus = Corpus(path)
+    wids = [41, 2, 17]
+    span = tmp_path / "claim.span"
+    span.write_bytes(cut(corpus, wids, width))
+    row = [Window(ids=tuple(corpus.window(w, width)[0]), labels=tuple(corpus.window(w, width)[0]))
+           for w in wids]
+    ids, _ = trainer._to_tensors(row)
+
+    args = Args(saved_model, batch=3, seq=16)
+    claim = _forward_claim(args, ids, step=40)
+    got = run_verify(Args(saved_model, batch=3, seq=16, step=40, windows_file=str(span),
+                          indices=list(claim.indices)), capsys)
+    verdict = check_against(claim, Evidence.from_json(got))
+    assert verdict.ok, verdict.reason
+
+
+def test_a_stream_knows_the_windows_each_micro_batch_was_made_of():
+    """What a claim names is what the micro-batch was made of: the ids the
+    stream read, the held-out ones it stepped over left out."""
+    from types import SimpleNamespace
+
+    from daemon.data.corpus import Window
+
+    def window_at(k):
+        return Window(ids=(1, 2, 3), labels=(1, 2, 3)), 100 + k
+
+    spec = SimpleNamespace(holdout=0.1, seed=7)
+    batches = trainer.Batches(window_at, 4, 2, lambda wid, *_: wid == 101, spec)
+    batches.corpus_name, batches.window_width = "c.bin", 3
+    lazy = trainer._LazyTensors(batches)
+    lazy[0]
+    lazy[1]
+    assert batches.windows_of(0) == [100, 102]
+    assert lazy.named(1) == {"windows": [103, 104], "corpus": "c.bin", "width": 3}
+    batches.corpus_name = ""
+    assert lazy.named(1) == {}, "a claim names no windows it cannot say the corpus of"

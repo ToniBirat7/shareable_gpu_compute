@@ -961,6 +961,25 @@ pub struct Challenge {
     pub lora_rank: u32,
     #[serde(default)]
     pub lora_alpha: u32,
+    /// The windows the claim says its micro-batch was made of, by id in
+    /// `corpus`, cut `width` wide (D20). Empty from a claim that names none.
+    #[serde(default)]
+    pub windows: Vec<u64>,
+    #[serde(default)]
+    pub corpus: String,
+    #[serde(default)]
+    pub width: u32,
+}
+
+impl Challenge {
+    /// What to ask the pool for the claim's windows, when it names them.
+    pub fn windows_query(&self) -> Option<Vec<(&'static str, String)>> {
+        if self.windows.is_empty() || self.corpus.is_empty() || self.width < 2 {
+            return None;
+        }
+        let ids = self.windows.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        Some(vec![("width", self.width.to_string()), ("windows", ids)])
+    }
 }
 
 /// The token this worker was given at registration, for the life of the process.

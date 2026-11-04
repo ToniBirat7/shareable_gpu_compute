@@ -3082,6 +3082,19 @@ fn answer_challenge(
     // check left a copy of the weights behind (W15).
     let _discard = Discard(adapter.clone());
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
+    // The windows the claim names, from the pool (D20): a leased stage
+    // trained what it was handed, which a stream rebuilt from the step is not.
+    let windows = home().join("adapters").join(format!("{}-verify-{}-{}.span", ch.job_id, ch.step, ch.microbatch));
+    let _discard_windows = Discard(windows.clone());
+    let named = match ch.windows_query() {
+        Some(query) => match c.fetch_span(&ch.corpus, &query, &windows)? {
+            Some(_) => true,
+            None => {
+                return Err(format!("the pool does not hold {}, which the claim names; skipping this check", ch.corpus))
+            }
+        },
+        None => false,
+    };
 
     let mut cmd = Command::new(&py);
     dies_with_us(&mut cmd);
@@ -3110,6 +3123,11 @@ fn answer_challenge(
         .arg(ch.groups.to_string())
         .arg("--adapter-in")
         .arg(&adapter)
+        .args(if named {
+            vec![std::ffi::OsString::from("--windows-file"), windows.clone().into_os_string()]
+        } else {
+            vec![]
+        })
         .env("PYTHONPATH", repo_root())
         .current_dir(repo_root());
     if ch.seq_len > 0 {
@@ -6095,6 +6113,27 @@ mod tests {
         // `null` and not an empty string: a verifier handed `""` would parse an
         // empty spec instead of falling back to the corpus the claimant used.
         assert!(ch.dataset.as_ref().filter(|s| s.is_object()).is_none());
+        // A claim that names no windows: the verifier rebuilds the stream.
+        assert!(ch.windows_query().is_none());
+    }
+
+    #[test]
+    fn a_challenge_that_names_windows_asks_the_pool_for_those() {
+        // D20: a leased stage trained what it was handed, so the verifier
+        // reads the claim's own windows rather than rebuilding a stream.
+        let body = r#"{
+            "job_id": "abc123", "node_id": "lab0", "step": 40, "microbatch": 1,
+            "layers": [0, 12], "indices": [3], "count": 64, "weights_at": 40,
+            "windows": [4017, 12, 999], "corpus": "0123abcd.bin", "width": 513
+        }"#;
+        let ch: client::Challenge = serde_json::from_str(body).expect("parses");
+        assert_eq!(
+            ch.windows_query(),
+            Some(vec![("width", "513".to_string()), ("windows", "4017,12,999".to_string())])
+        );
+        let no_corpus: client::Challenge =
+            serde_json::from_str(&body.replace("\"0123abcd.bin\"", "\"\"")).expect("parses");
+        assert!(no_corpus.windows_query().is_none());
     }
 
     #[test]
