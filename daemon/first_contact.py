@@ -1,4 +1,4 @@
-"""Small IPv6 DNS-SD responder for DSCP's optional first-contact rungs."""
+"""Small DNS-SD responder for DSCP's optional first-contact rungs."""
 
 from __future__ import annotations
 
@@ -7,12 +7,17 @@ import os
 import socket
 import struct
 
+from daemon.utils.logging import get_logger
+
+log = get_logger(__name__)
+
 CABLE_QUERY = b"DSCP-DISCOVER/1 cable"
 CABLE_REPLY = b"DSCP-COORDINATOR/1"
 SERVICE = "_dscp._tcp.local"
 DISCOVERY_PORT = 47615
 # RFC 6762's own port, so the pool is a service any mDNS browser can see.
 MDNS_PORT = 5353
+MDNS_GROUP4 = "224.0.0.251"
 
 
 def _encode_name(name: str) -> bytes:
@@ -114,18 +119,57 @@ def open_sockets(port: int) -> list[socket.socket]:
             sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, membership)
             sock.setblocking(False)
             result.append(sock)
-        except OSError:
+        except OSError as exc:
+            # Said, not swallowed: a responder that could not bind beside avahi
+            # is a rung that silently finds nothing (S16).
+            log.warning("first contact not answered here", group=group, port=group_port,
+                        interface=index, error=str(exc))
             sock.close()
+    if (v4 := _open_v4(_interfaces("DSCP_DISCOVERY_IFACES4", socket.AF_INET))) is not None:
+        result.append(v4)
     return result
 
 
-def _interfaces(variable: str) -> list[tuple[int, str]]:
+def _open_v4(interfaces: list[tuple[int, str]]) -> socket.socket | None:
+    """mDNS over IPv4 (S16), for a network with IPv6 off or an access point
+    that forwards only IPv4 multicast. One socket in the group on every
+    interface named: bound to the group, it hears nothing else, and one
+    socket answers a query once however many interfaces it joined on.
+    """
+    if not interfaces:
+        return None
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((MDNS_GROUP4, MDNS_PORT))
+    except OSError as exc:
+        log.warning("first contact not answered over IPv4", port=MDNS_PORT, error=str(exc))
+        sock.close()
+        return None
+    joined = 0
+    for index, address in interfaces:
+        try:
+            # ip_mreq, the group and the interface's address: the form every
+            # platform takes, where Linux's ip_mreqn with the index is its own.
+            membership = socket.inet_aton(MDNS_GROUP4) + socket.inet_aton(address)
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+            joined += 1
+        except OSError as exc:
+            log.warning("first contact not answered over IPv4", interface=index, error=str(exc))
+    if not joined:
+        sock.close()
+        return None
+    sock.setblocking(False)
+    return sock
+
+
+def _interfaces(variable: str, family: int = socket.AF_INET6) -> list[tuple[int, str]]:
     result: list[tuple[int, str]] = []
     for part in os.environ.get(variable, "").split(","):
         try:
             raw_index, address = part.split("=", 1)
             index = int(raw_index)
-            socket.inet_pton(socket.AF_INET6, address)
+            socket.inet_pton(family, address)
         except (ValueError, OSError):
             continue
         if index > 0 and (index, address) not in result:

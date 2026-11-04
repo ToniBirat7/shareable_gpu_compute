@@ -151,6 +151,36 @@ fi
 
 kill -TERM "$COORD" 2>/dev/null || true
 wait "$COORD" 2>/dev/null || true
+
+# S16: a network with IPv6 off, or an access point that forwards only IPv4
+# multicast. mDNS was asked and answered on ff02::fb alone, so nothing was found.
+for ns in "$A" "$B"; do
+  nsenter -t "$ns" -n sh -c 'echo 1 > /proc/sys/net/ipv6/conf/air0/disable_ipv6'
+done
+( exec nsenter -t "$A" -n env DSCP_HOME="$HA" DSCP_REPO="$(pwd)" DSCP_WIRED_IFACES=wire0 \
+  "$BIN" coordinator --host 0.0.0.0 --port 47615 ) >"$WORK/coord4.log" 2>&1 &
+COORD=$!
+PIDS="$PIDS $COORD"
+ready=0
+for _ in $(seq 1 60); do
+  nsenter -t "$A" -n curl -fsS -m 1 -o /dev/null http://127.0.0.1:47615/health && { ready=1; break; }
+  kill -0 "$COORD" 2>/dev/null || break
+  sleep 1
+done
+[ "$ready" = 1 ] || { echo "coordinator failed:"; tail -20 "$WORK/coord4.log"; exit 1; }
+join n "$WORK/mdns4-home" "" >"$WORK/mdns4.log" 2>&1
+if grep -q "mDNS found a coordinator" "$WORK/mdns4.log" && grep -qF "$words" "$WORK/mdns4.log" \
+    && [ ! -e "$WORK/mdns4-home/pool.json" ]; then
+  echo "ok: with IPv6 off, found by mDNS over IPv4 and refused on no"
+else
+  echo "FAIL: mDNS over IPv4"; cat "$WORK/mdns4.log"; exit 1
+fi
+kill -TERM "$COORD" 2>/dev/null || true
+wait "$COORD" 2>/dev/null || true
+for ns in "$A" "$B"; do
+  nsenter -t "$ns" -n sh -c 'echo 0 > /proc/sys/net/ipv6/conf/air0/disable_ipv6'
+done
+
 cat >"$WORK/forged.py" <<'PY'
 import http.server, json, socket, struct, sys, threading
 

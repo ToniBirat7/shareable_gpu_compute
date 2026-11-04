@@ -455,6 +455,25 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
                 .collect::<Vec<_>>()
         })
         .collect();
+    // The same interfaces' IPv4 addresses, for mDNS on 224.0.0.251 (S16): a
+    // network with IPv6 off still finds the pool.
+    let discovery_interfaces4: Vec<String> = interfaces
+        .iter()
+        .filter(|i| {
+            i.usable
+                && matches!(
+                    i.kind,
+                    crate::netif::Kind::Wired | crate::netif::Kind::Wireless | crate::netif::Kind::Other
+                )
+        })
+        .flat_map(|i| {
+            i.addrs
+                .iter()
+                .filter(|a| a.is_ipv4() && !a.is_loopback())
+                .map(|a| format!("{}={}", i.index, a))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let wired_interfaces: Vec<String> = interfaces
         .iter()
         .filter(|i| i.usable && i.kind == crate::netif::Kind::Wired)
@@ -505,6 +524,7 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .env("PYTHONPATH", src)
         .env("DSCP_HOME", home)
         .env("DSCP_DISCOVERY_IFACES", discovery_interfaces.join(","))
+        .env("DSCP_DISCOVERY_IFACES4", discovery_interfaces4.join(","))
         .env("DSCP_DISCOVERY_WIRED_IFACES", wired_interfaces.join(","))
         // The pool's version is this binary's: the worker and the trainer a
         // machine runs are the same file, and a pool runs one version.
