@@ -247,6 +247,7 @@ Machines on different versions fail as `FrameTooLarge`, far from the cause.
 - **The coordinator states the version the pool runs** in the registration reply.
 - **A worker on another version upgrades or downgrades itself to it** before taking work, through the existing signed `upgrade` path, fetching the release from the coordinator's mirror so a closed network needs no internet.
   **Built 2026-10-08** (`reference/API.md`, *A machine turned away aligns itself*): the coordinator serves the signed release it is, and an agent turned away replaces itself and starts again as the pool's version; the desktop app says so on *This machine* and in a system notification. Not run on two real machines on two versions.
+  A binary a package put where only an administrator writes (`/usr/bin` from the `.deb`, Program Files) aligns into this user's own copy, `$DSCP_HOME/bin/dscp-worker`, and starts again as that; started from the package again it goes to that copy without fetching it, and the desktop app starts the copy when it is a later release than the one it carries (S8).
 - **The coordinator's own upgrade is explicit** (`dscp coordinator upgrade`, built 2026-10-11), installs the signed release, restarts the coordinator's unit at once, and the workers follow.
   The first design drained running jobs to a boundary and hibernated them; the owner chose a plain restart on 2026-10-11, since the pool's state is in its database and every machine retries and re-registers by its own key, so the gap is seconds.
   A button on the page is not built.

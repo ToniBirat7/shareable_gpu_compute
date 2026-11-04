@@ -398,20 +398,48 @@ pub fn join(given: &str, at: &str, said_yes: &str) -> Result<Value, String> {
     pool().ok_or_else(|| "joined, and no record of the pool was left".to_string())
 }
 
-/// Where the worker binary is: next to this app (where the installers put it,
-/// and where `tauri dev` copies the sidecar), then the environment, then PATH.
+/// Where the worker binary is: the environment's, else this user's own copy
+/// when it is a newer release than the one beside this app or on PATH.
+///
+/// The one beside this app is where the installers put it, and where `tauri
+/// dev` copies the sidecar; a package puts it where only an administrator
+/// writes, so a worker aligning to its pool's release puts that in
+/// `$DSCP_HOME/bin` instead (S8), and it is started from there.
 fn worker_binary() -> Option<PathBuf> {
     let name = if cfg!(windows) { "dscp-worker.exe" } else { "dscp-worker" };
     if let Some(p) = std::env::var_os("DSCP_WORKER_BIN").map(PathBuf::from) {
         return Some(p);
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        let p = dir.join(name);
-        if p.exists() {
-            return Some(p);
-        }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).filter(|p| p.exists());
+    let carried = beside.or_else(|| {
+        std::env::var_os("PATH")
+            .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.exists()))
+    });
+    let own = Some(home().join("bin").join(name)).filter(|p| p.is_file());
+    match (own, carried) {
+        (Some(own), Some(carried)) if newer(release_of(&own).as_deref(), release_of(&carried).as_deref()) => Some(own),
+        (own, None) => own,
+        (_, carried) => carried,
     }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.exists()))
+}
+
+/// What a worker binary says it is: `0.12.10` from `dscp-worker 0.12.10`.
+fn release_of(bin: &Path) -> Option<String> {
+    let out = Command::new(bin).arg("version").stdin(Stdio::null()).output().ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    (out.status.success()).then(|| said.trim().strip_prefix("dscp-worker ").map(str::to_string)).flatten()
+}
+
+/// Whether release `a` is later than `b`; one that does not say is neither.
+fn newer(a: Option<&str>, b: Option<&str>) -> bool {
+    let number = |v: &str| -> Vec<u64> {
+        v.trim().trim_start_matches('v').split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => number(a) > number(b),
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 /// The agent this app started, if it started one.
@@ -849,6 +877,17 @@ mod tests {
         assert_eq!(join_args("GPU-7X2K-M4QP", "--name x"), None);
         assert_eq!(join_args("GPU-7X2K-M4QP", "-x"), None);
         assert_eq!(join_args(&format!("{link} --name x"), ""), None);
+    }
+
+    #[test]
+    fn the_users_own_copy_runs_only_when_it_is_a_later_release() {
+        assert!(newer(Some("0.12.10"), Some("0.12.9")));
+        assert!(newer(Some("v1.0.0"), Some("0.99.99")));
+        assert!(!newer(Some("0.12.9"), Some("0.12.10")));
+        assert!(!newer(Some("0.12.10"), Some("0.12.10")));
+        // A copy that does not start is never chosen over one that does.
+        assert!(!newer(None, Some("0.12.9")));
+        assert!(newer(Some("0.12.9"), None));
     }
 
     #[test]
