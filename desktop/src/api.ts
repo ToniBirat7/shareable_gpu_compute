@@ -71,7 +71,7 @@ export interface LastJob {
   mode: string;
   /** Steps this machine ran of it. */
   steps: number;
-  ended: "finished" | "cancelled" | "failed" | "stepped-aside" | "stopped";
+  ended: "finished" | "cancelled" | "failed" | "released" | "stepped-aside" | "stopped";
   started_at: number;
   ended_at: number;
 }

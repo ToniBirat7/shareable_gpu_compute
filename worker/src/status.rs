@@ -79,7 +79,7 @@ pub struct LastJob {
     pub mode: String,
     /// Steps this machine ran of it.
     pub steps: u64,
-    /// `finished`, `cancelled`, `failed`, `stepped-aside` or `stopped`; see `how`.
+    /// `finished`, `cancelled`, `failed`, `released`, `stepped-aside` or `stopped`; see `how`.
     pub ended: String,
     pub started_at: u64,
     pub ended_at: u64,
@@ -318,6 +318,7 @@ pub fn told(state: &str) {
         "cancelled" => "cancelled",
         "failed" => "failed",
         "rewound" => "rewound",
+        "released" => "released",
         _ => return,
     };
     if let Ok(mut t) = TOLD.lock() {
@@ -336,6 +337,10 @@ pub fn how(ok: bool, yielded: bool, stopping: bool, told: &str) -> &'static str 
         "stepped-aside"
     } else if told == "cancelled" {
         "cancelled"
+    } else if told == "released" {
+        // The pool went on without this machine (W27): its trainer was
+        // stopped for that, which is not this machine failing.
+        "released"
     } else if told == "failed" || !ok {
         "failed"
     } else {
@@ -539,6 +544,8 @@ mod tests {
         // A yield or a shutdown stops the trainer too, and is not a failure.
         assert_eq!(how(false, true, false, ""), "stepped-aside");
         assert_eq!(how(false, true, false, "cancelled"), "stepped-aside");
+        // Stopped because the pool went on without it, not failed (W27).
+        assert_eq!(how(false, false, false, "released"), "released");
         assert_eq!(how(false, true, true, ""), "stopped");
         assert_eq!(how(true, false, true, "failed"), "stopped");
     }

@@ -4817,6 +4817,8 @@ fn spawn_reporter(
         let mut batch: Vec<serde_json::Value> = Vec::new();
         let mut sent_at = Instant::now();
         let mut stopping = false;
+        // How many progress replies running said this machine holds no stage (W27).
+        let mut released = 0u32;
         loop {
             // A piece of an answer somebody is reading goes now. Whatever else
             // arrived while the last report was in flight goes with it, so a
@@ -4875,6 +4877,19 @@ fn spawn_reporter(
                 // Failed as well as cancelled: a job fails when one of its
                 // stages does, and every other stage is then working for
                 // nothing on a card somebody else could use.
+                // Dropped from the job while it trained (W27): a group that
+                // missed its syncs through an outage, a re-plan without it.
+                // Nothing it computes counts, and a trainer left to it ran on
+                // until something else stopped it (netns_pilot's week). Twice
+                // running, so one answer from a coordinator mid-restart is not
+                // enough; the agent loop then asks for work, and the pool
+                // assigns it again if it has a place for it.
+                if went_on_without(&reply, &mut released) && !stopping {
+                    stopping = true;
+                    status::told("released");
+                    ended.store(true, Ordering::Relaxed);
+                    stop_trainer(pid, &job_id, &gone, "the pool went on without this machine");
+                }
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
                     status::told(&reply.state);
@@ -4986,6 +5001,18 @@ fn gather_until(rx: &mpsc::Receiver<serde_json::Value>, batch: &mut Vec<serde_js
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
+/// Whether the pool has said, twice running, that this machine holds no stage
+/// of the job (W27). `seen` counts those answers; any other answer resets it,
+/// and a report that did not arrive says nothing either way.
+fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
+    if reply.state == client::NOT_A_STAGE {
+        *seen += 1;
+    } else if !reply.state.is_empty() {
+        *seen = 0;
+    }
+    *seen >= 2
+}
+
 fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> client::Reply {
     match c.report_progress(job_id, batch) {
         Ok(reply) => {
@@ -5312,6 +5339,20 @@ fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
 #[cfg(test)]
 mod unfinished_tests {
     use super::*;
+
+    #[test]
+    fn a_stage_is_let_go_only_when_the_pool_says_so_twice_running() {
+        let said = |state: &str| client::Reply { state: state.into(), ..Default::default() };
+        let mut seen = 0;
+        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        // A report that did not arrive says nothing either way.
+        assert!(!went_on_without(&said(""), &mut seen));
+        assert!(went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        let mut seen = 0;
+        went_on_without(&said(client::NOT_A_STAGE), &mut seen);
+        assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
+        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+    }
 
     fn challenge(step: u32) -> client::Challenge {
         serde_json::from_value(serde_json::json!({

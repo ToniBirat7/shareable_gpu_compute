@@ -310,6 +310,7 @@ fn ended_note(v: &Value) -> Option<(String, String)> {
         "finished" => format!("{model} finished. This machine ran {steps} of it."),
         "cancelled" => format!("{model} was cancelled. This machine ran {steps} of it."),
         "failed" => format!("{model} failed on this machine after {steps}."),
+        "released" => format!("{model} went on without this machine after {steps}; it is free for the next run."),
         "stepped-aside" => format!("This machine stepped aside from {model} after {steps}."),
         _ => return None,
     };
@@ -605,6 +606,10 @@ mod tests {
             "This machine stepped aside from SmolLM2-135M after 1 step."
         );
         assert_eq!(ended_note(&last("failed", 37)).unwrap().1, "SmolLM2-135M failed on this machine after 37 steps.");
+        assert_eq!(
+            ended_note(&last("released", 40)).unwrap().1,
+            "SmolLM2-135M went on without this machine after 40 steps; it is free for the next run."
+        );
         assert!(ended_note(&last("stopped", 5)).is_none());
         assert!(ended_note(&serde_json::json!({"fresh": true, "last_job": null})).is_none());
         // The same run, ended again after a rewind, is another ending.

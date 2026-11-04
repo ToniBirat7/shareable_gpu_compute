@@ -223,6 +223,11 @@ pub struct Reply {
     pub dropped: Vec<String>,
 }
 
+/// The progress reply's state when the pool says this machine holds no stage
+/// of the job any more: its group was dropped, or the job re-planned without
+/// it (W27). Not a state the pool has; one this client names.
+pub const NOT_A_STAGE: &str = "not-a-stage";
+
 /// "This group was not rewound." Not zero: zero is a real step, and the whole
 /// run is exactly what rewinding to it throws away.
 pub const NO_RESTART: i64 = -1;
@@ -1827,11 +1832,14 @@ impl Client {
             .send()
             .map_err(|e| format!("progress report failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "progress report rejected with {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            let status = resp.status();
+            let said = resp.text().unwrap_or_default();
+            // An answer, not a failure: the pool went on without this stage,
+            // and nothing it computes from here counts (W27).
+            if status == reqwest::StatusCode::CONFLICT && said.contains("holds no stage") {
+                return Ok(Reply { state: NOT_A_STAGE.into(), restart_at: NO_RESTART, dropped: Vec::new() });
+            }
+            return Err(format!("progress report rejected with {status}: {said}"));
         }
         // A reply we cannot parse is not a failed report - the events landed,
         // which is what this call is for. An unknown state just means no cancel
@@ -3132,6 +3140,22 @@ mod corpus_tests {
                 .into_bytes();
         out.extend_from_slice(body);
         out
+    }
+
+    #[test]
+    fn a_stage_the_pool_went_on_without_is_told_so_in_the_reply() {
+        let (c, served) = orchestrator(vec![
+            reply(
+                "409 Conflict",
+                "content-type: application/json\r\n",
+                br#"{"detail":"lab0 holds no stage of job j1"}"#,
+            ),
+            reply("409 Conflict", "content-type: application/json\r\n", br#"{"detail":"something else"}"#),
+        ]);
+        let got = c.report_progress("j1", &[]).expect("an answer, not a failure");
+        assert_eq!(got.state, NOT_A_STAGE);
+        assert!(c.report_progress("j1", &[]).is_err(), "any other refusal is still one");
+        served.join().unwrap();
     }
 
     #[test]
