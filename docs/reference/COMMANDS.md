@@ -9,6 +9,8 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
 - Tests: `./scripts/ops/test.sh` (wraps the compose run with every mount the suite needs).
   `--torch` swaps in an image with a CPU torch - without it the 25 trainer tests all skip.
 - Lint / types: `./scripts/ops/test.sh uv run ruff check daemon/ tests/ scripts/` / `... uv run mypy daemon/`
+- The pages in Chromium, from a demo pool (four machines, a run 900 steps in, a served model): `cd dashboard && DSCP_EXPORT=1 npx next build`, then `uv run --extra dev pytest tests/integration/test_pages.py -q` on the host (the test image has no browser, so they skip there).
+  `uv run --extra dev python tests/integration/test_pages.py` holds the same pool open to look at; a dashboard defect is red here first.
 - Run: `docker compose up daemon-bootstrap` (8000), `dashboard` (3000)
 - Serve a model in OpenAI's shape: a job with `mode=generate`, `serve=true`, `batch` = conversations at once; clients use `/v1` with a `coordinator key add <name>` key (`docs/reference/API.md`).
 - Orchestrator only (no GPU, no hivemind): `uv run scripts/ops/orchestrator.py --db data/orchestrator.db`
