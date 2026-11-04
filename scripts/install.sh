@@ -108,6 +108,8 @@ holds_links() {
 roots() {
   tab=$(printf '\t')
   mounted | while IFS="$tab" read -r kb at; do
+    # A /tmp of its own is a disk, often a roomy one, and emptied at boot.
+    case "$at" in /tmp/dscp|/var/tmp/dscp) continue ;; esac
     [ -d "$(dirname "$at")/Windows/System32" ] || printf '%s\t%s\n' "$kb" "$at"
   done
 }
@@ -178,15 +180,15 @@ if [ -n "${DSCP_DIST:-}" ]; then
   cp "$DSCP_DIST/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig" 2>/dev/null || true
 else
   command -v curl >/dev/null 2>&1 || die "curl is needed to download the release"
+  # "latest" through the download redirect rather than the API, which allows
+  # 60 requests an hour per address: a lab behind one NAT installs more.
   version="${DSCP_VERSION:-}"
-  if [ -z "$version" ]; then
-    say "==> finding the latest release"
-    version=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-    [ -n "$version" ] || die "could not work out the latest version; set DSCP_VERSION"
+  if [ -n "$version" ]; then
+    base="https://github.com/$REPO/releases/download/$version"
+  else
+    base="https://github.com/$REPO/releases/latest/download"
   fi
-  base="https://github.com/$REPO/releases/download/$version"
-  say "==> downloading $asset $version"
+  say "==> downloading $asset ${version:-(latest)}"
   curl -fsSL "$base/$asset" -o "$tmp/$asset" || die "download failed"
   curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null || true
   curl -fsSL "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig" 2>/dev/null || true
@@ -273,23 +275,33 @@ if [ -n "$root" ]; then
   mkdir -p "$root" || die "cannot create $root"
   ln -s "$root" "$link" || die "cannot link $link to $root"
 fi
-mkdir -p "$BIN_DIR" "$DSCP_HOME"
 chmod +x "$tmp/$asset"
-mv "$tmp/$asset" "$BIN_DIR/dscp-worker"
+# Run before anything is put in place: a signed binary for the wrong target,
+# or one this machine's loader refuses, must not replace the one that works.
+ran=$("$tmp/$asset" version 2>&1) || die "the downloaded binary does not run on this machine:
+       $ran
+       Nothing has been installed."
+mkdir -p "$BIN_DIR" "$DSCP_HOME"
+# Staged beside the binary and renamed over it: /tmp is often another
+# filesystem, so a plain mv is a copy, and an agent running from this binary
+# (`upgrade` says to re-run the installer) could start a half-written one.
+staged="$BIN_DIR/.dscp-worker.new"
+trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT INT TERM
+cp "$tmp/$asset" "$staged" || die "cannot write $staged"
+mv -f "$staged" "$BIN_DIR/dscp-worker" || die "cannot replace $BIN_DIR/dscp-worker"
 # `dscp` is the name (D36: the binary is the coordinator too, not only a
 # worker). The file keeps its old name, because every unit, script and running
 # `upgrade` already names it; the new name points at it.
 ln -sf dscp-worker "$BIN_DIR/dscp"
 
 say ""
-say "    binary   $BIN_DIR/dscp  (also as dscp-worker)"
+say "    binary   $BIN_DIR/dscp  (also as dscp-worker), $ran"
 if [ -n "$root" ]; then
   say "    home     $root  ($(gb "$(free_kb "$root")") free; $link points at it)"
   say "             to keep it somewhere else: dscp storage move <folder>"
 else
   say "    home     $DSCP_HOME"
 fi
-"$BIN_DIR/dscp-worker" 2>&1 | head -0 || true
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
