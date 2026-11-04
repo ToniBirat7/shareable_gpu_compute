@@ -128,7 +128,9 @@ export default function Desk() {
         <div className="space-y-4">
           <JobQueue selected={selected} onSelect={select} max={6} />
 
-          <Card title="The pool, by machine" note="free VRAM, cold; held, warm">
+          {/* The bar is each machine's free memory. Its note promised a warm "held"
+              part as well, which nothing here draws (F28). */}
+          <Card title="The pool, by machine" note="free GPU memory on each machine">
             {workers.length === 0 ? (
               <p className="text-[12px] text-[var(--ink-muted)]">
                 {fleet ? "Nobody is attached right now." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
