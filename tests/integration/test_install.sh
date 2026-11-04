@@ -119,6 +119,33 @@ copy_of bare
 rm "$WORK/bare/SHA256SUMS" "$WORK/bare/SHA256SUMS.sig"
 run "a release with no SHA256SUMS at all is refused" die "$WORK/bare"
 
+# ── an openssl older than 3 (S15) ────────────────────────────────────────────
+# Ubuntu 20.04, Debian 11 and RHEL 8 ship OpenSSL 1.1, which cannot verify
+# Ed25519. The only remedy used to be DSCP_INSECURE=1; the signature is now
+# checked in Python against the same key, and still refuses what it should.
+mkdir -p "$WORK/old"
+printf '#!/bin/sh\n[ "$1" = version ] && { echo "OpenSSL 1.1.1w  11 Sep 2023"; exit 0; }\nexit 1\n' \
+  > "$WORK/old/openssl"
+chmod +x "$WORK/old/openssl"
+OLD="PATH=$WORK/old:$PATH"
+out=$(env "$OLD" DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+if [ $? -eq 0 ] && printf '%s' "$out" | grep -q "signature ok (checked with python"; then
+  ok "with openssl 1.1 a signed release still installs, checked in Python"
+else
+  bad "openssl 1.1 could not install a signed release" "$out"
+fi
+rm -rf "$WORK/bin" "$WORK/home"
+run "  ...and a swapped binary and SHA256SUMS is still refused" die "$WORK/evil" "$OLD"
+run "  ...and a release signed by an untrusted key is still refused" die "$WORK/foreign" "$OLD"
+run "  ...and DSCP_INSECURE does not override a bad signature there either" die "$WORK/foreign" "$OLD" DSCP_INSECURE=1
+copy_of flipped
+python3 - "$WORK/flipped/SHA256SUMS.sig" <<'PY'
+import sys
+b = bytearray(open(sys.argv[1], "rb").read()); b[40] ^= 1
+open(sys.argv[1], "wb").write(bytes(b))
+PY
+run "  ...and one flipped bit in the signature is refused" die "$WORK/flipped" "$OLD"
+
 # ── what is put in place (S22) ───────────────────────────────────────────────
 # A signed binary that cannot run on this machine (a wrong target, a missing
 # loader) is refused before it replaces the one that works.
