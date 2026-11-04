@@ -942,6 +942,72 @@ def test_morning_wakes_the_job_where_it_left_off():
     assert [j for j, _ in report.woke] == [job.job_id]
 
 
+def _rejected_by_an_empty_pool(checkpoint_at: int | None = 40):
+    """The pilot week's evening (D24): a recovery planned onto a pool with
+    nobody answering, froze the resume point, and rejected the job."""
+    from daemon.scheduler.dispatch import DispatchReport
+
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=checkpoint_at)
+    for n in nodes:                               # a day's metered work
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 45, "loss": 1.4},
+        ], at=300.0)
+    d.tick(now=300.0)
+    night = 300.0 + d.stall_after_s + 1
+    assert d._recover(job, night, DispatchReport(), "gone")   # noqa: SLF001
+    assert job.state is JobState.REJECTED, job.reason
+    return d, q, job, reg, ids, night
+
+
+def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off():
+    """The operator's way back from D24: the job sleeps at its frozen resume
+    point, wakes on the ordinary morning path, and nothing the rejection paid
+    is paid again, while what it trains after is paid at its end."""
+    d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
+    paid = q.credit_entries(job.job_id)
+    assert paid and job.settled and job.resume_step == 40
+
+    assert q.revive(job, "revived by the operator") is None
+    assert job.state is JobState.HIBERNATING and not job.settled
+    assert "hibernating at step 40" in job.reason and not job.problem
+
+    # Each machine's agent was started again this morning with nothing
+    # loaded, so it offers its whole card. A job that kept its plan is given
+    # back what it held (`credit_own_footprint`); a rejected one has no plan.
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    for n in ids:
+        reg.heartbeat(n, vram_free_gb=reg.report(n).vram_total_gb or 12.0, at=morning)
+    report = d.tick(now=morning)
+    assert job.state is JobState.PLANNED, job.reason
+    assert [j for j, _ in report.woke] == [job.job_id]
+    assert job.resume_step == 40 and job.restarts == 0
+    assert q.credit_entries(job.job_id) == paid, "the rejection's pay is not paid again"
+
+    for n in list(job.progress.stages):
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 60, "loss": 1.2},
+        ])
+    later = q.settle(job)
+    assert later, "the work after the wake is paid"
+    assert len(q.credit_entries(job.job_id)) == len(paid) + len(later)
+
+
+def test_only_a_rejected_job_with_a_frozen_point_is_revived():
+    d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
+    assert q.revive(job, "once") is None
+    assert "only a rejected job" in (q.revive(job, "twice") or "")
+
+    # Without a checkpoint a recovery refuses rather than rejects; this one
+    # was rejected some other way, with nothing to wake from.
+    _, q2, bare, *_ = running(spare=0, checkpoint_at=None)
+    q2._reject(bare, "nothing left that can hold this job: no peers offered")  # noqa: SLF001
+    assert "no frozen checkpoint" in (q2.revive(bare, "x") or "")
+    assert bare.state is JobState.REJECTED
+
+
 def test_one_laptop_arriving_early_puts_the_job_back_to_sleep():
     """Not enough to hold it is a fact about eight in the morning, not a verdict
     on the job. Rejecting would settle it and make it terminal, so a night's

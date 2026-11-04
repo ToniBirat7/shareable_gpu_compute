@@ -1758,6 +1758,17 @@ class Store:
             return None
         return Path(row["path"]), int(row["step"])
 
+    def resume_step(self, job_id: str, kind: str = "adapter") -> int | None:
+        """The step of the frozen checkpoint, without reading it."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT path, step FROM resume WHERE job_id = ? AND kind = ?",
+                (job_id, kind),
+            ).fetchone()
+        if row is None or (row["path"] and not Path(row["path"]).exists()):
+            return None
+        return int(row["step"])
+
     def get_resume(
         self, job_id: str, kind: str = "adapter"
     ) -> tuple[bytes, int] | None:
