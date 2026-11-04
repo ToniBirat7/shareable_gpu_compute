@@ -79,6 +79,34 @@ def test_a_sliding_window_model_is_refused_rather_than_approximated():
         check_generatable(model)
 
 
+def test_a_sliding_window_model_is_refused_before_a_weight_is_loaded(tmp_path, monkeypatch):
+    """It was refused only after every stage had loaded its weights (I18): a
+    Gemma or a Mistral v0.1 took a placement's machines and their downloads
+    for a refusal its config already said. From the built config, so a class
+    default the file leaves out (Mistral's 4096 window) counts too."""
+    from types import SimpleNamespace
+
+    from transformers import LlamaConfig, MistralConfig
+
+    from worker import trainer
+
+    MistralConfig(hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+                  num_attention_heads=4, num_key_value_heads=2, vocab_size=64).save_pretrained(tmp_path)
+    raw = (tmp_path / "config.json").read_text()
+    loaded = []
+    monkeypatch.setattr(trainer, "load_stage", lambda *a, **k: loaded.append(1) or (None, None, 0))
+    args = SimpleNamespace(generate='{"prompts": ["x"]}', groups=1, group_id=0, model_dir=str(tmp_path),
+                           layer_start=0, layer_end=2, dtype="float32", stage_idx=0)
+    with pytest.raises(GenerateError, match="sliding-window"):
+        trainer.generate(args, torch.device("cpu"))
+    assert not loaded, "the weights were loaded for a model refused by its config"
+    assert "sliding_window" in raw
+
+    from daemon.models.generate import check_config
+
+    check_config(LlamaConfig(), "llama")
+
+
 def test_sampling_at_temperature_zero_is_the_argmax():
     logits = torch.tensor([[[0.1, 3.0, 0.2]]])
     assert sample(logits, 0.0) == 1

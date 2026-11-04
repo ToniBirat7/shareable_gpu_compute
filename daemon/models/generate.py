@@ -49,12 +49,23 @@ class GenerateError(ValueError):
 def check_generatable(model: Any) -> None:
     """Refuse architectures whose single-token step would need a mask."""
     inner = find_base_model(model)
-    cfg = inner.config
+    check_config(inner.config, type(inner).__name__)
+
+
+def check_config(cfg: Any, name: str) -> None:
+    """`check_generatable`, from the configuration alone (I18).
+
+    The trainer runs it on `AutoConfig` before it loads a weight: run on the
+    built model, a Gemma or a Mistral v0.1 loaded on every machine of its
+    placement and then failed. The built config, not the file: transformers
+    fills class defaults a `config.json` may leave out (Mistral's
+    `sliding_window`, Qwen's `layer_types`).
+    """
     types = set(getattr(cfg, "layer_types", None) or [])
     sliding = getattr(cfg, "sliding_window", None) if getattr(cfg, "use_sliding_window", True) else None
     if types - {"full_attention"} or (sliding and not types):
         raise GenerateError(
-            f"{type(inner).__name__} uses sliding-window attention. Split generation "
+            f"{name} uses sliding-window attention. Split generation "
             "here steps one token without a mask, which is exact only for full "
             "attention; past the window it would attend to context the model "
             "never sees. Run it on one machine instead."

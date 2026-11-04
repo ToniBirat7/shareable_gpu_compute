@@ -3715,7 +3715,9 @@ def generate(args: Any, device: torch.device) -> int:
     Prompts are shared among data-parallel groups by index, so G groups answer G
     prompts at once.
     """
-    from daemon.models.generate import check_generatable, new_cache, sample, stage_forward
+    from transformers import AutoConfig
+
+    from daemon.models.generate import check_config, new_cache, sample, stage_forward
     from daemon.net.wire import KIND_JSON
 
     spec = generate_spec(args)
@@ -3726,9 +3728,12 @@ def generate(args: Any, device: torch.device) -> int:
     mine = [(i, p) for i, p in enumerate(prompts) if i % groups == args.group_id]
 
     model_dir = Path(args.model_dir)
+    # Before a weight is read: a model that cannot be split for generation is
+    # refused in a second, not after every stage has loaded it (I18).
+    cfg = AutoConfig.from_pretrained(model_dir)
+    check_config(cfg, cfg.model_type)
     model, layers, _ = load_stage(model_dir, device, args.layer_start, args.layer_end, args.dtype)
     model.eval()
-    check_generatable(model)
     first = args.stage_idx == 0
     last = last_stage(args)
     eos = model.config.eos_token_id
