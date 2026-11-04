@@ -238,6 +238,20 @@ body {
 .grid > * {
   min-width: 0;
 }
+/* A table wider than its card scrolls inside it, and says so: a shade on the
+   edge that has more beyond it. The covers scroll with the table and sit over
+   the shades at either end, so a table that fits shows none (F25). Run it to
+   the card's edge (`-mx-4 px-4` in a `p-4` body), or the shade is a bar
+   standing in the padding. */
+.scroll-x {
+  overflow-x: auto;
+  background:
+    linear-gradient(90deg, var(--surface) 40%, transparent) 0 0 / 32px 100% no-repeat local,
+    linear-gradient(270deg, var(--surface) 40%, transparent) 100% 0 / 32px 100% no-repeat local,
+    linear-gradient(90deg, color-mix(in srgb, var(--ink) 12%, transparent), transparent) 0 0 / 14px 100% no-repeat scroll,
+    linear-gradient(270deg, color-mix(in srgb, var(--ink) 12%, transparent), transparent) 100% 0 / 14px 100% no-repeat scroll;
+}
+
 .card-flush {
   background: var(--surface);
   border: 1px solid var(--line);
