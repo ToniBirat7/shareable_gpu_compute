@@ -296,6 +296,40 @@ def test_the_verifier_computes_at_float32_even_for_a_bfloat16_job(saved_model, c
     ) or got["norm"] == 0.0
 
 
+def test_a_bfloat16_stages_honest_claim_survives_a_float32_recompute(
+    saved_model, capsys, tokens
+):
+    """Found by `netns_chaos.py --scenario 9` (D20): every claim of a bfloat16
+    LoRA job failed, 28 to 32 of 32 values "outside the calibrated tolerance
+    for float32". The stage computes its forward at bfloat16 and upcasts the
+    result, which keeps bfloat16's eight mantissa bits; labelled float32, it
+    was judged at float32's 1e-3 against a float32 recompute. On SmolLM2-360M's
+    first 17 layers the honest gap was 1.9% at most, inside bfloat16's bound."""
+    args = Args(saved_model, dtype="bfloat16", indices=[])
+    from daemon.models.boundary import boundary_kwargs, embed, run_layers
+
+    model, layers, _ = trainer.load_stage(
+        Path(args.model_dir), torch.device("cpu"), 0, args.layer_end, "bfloat16"
+    )
+    trainer.apply_lora(
+        layers, range(0, args.layer_end), args.lora_rank, args.lora_alpha,
+        torch.bfloat16, mode=args.lora_mode, dropout=0.0,
+    )
+    model.eval()
+    ids, _ = trainer.fixed_batches(Path(args.model_dir), 1, args.batch, args.seq)[0]
+    with torch.no_grad():
+        h = embed(model, ids)
+        out = run_layers(layers, h, boundary_kwargs(model, h)[0], 0, args.layer_end)
+    args.commit_every, args.commit_k = 1, 8
+    made = trainer.commit_activation(args, out, step=0, microbatch=0)
+    assert made is not None
+    claim = Commitment.from_json({**made, "node_id": "lab0"})
+
+    got = run_verify(Args(saved_model, indices=list(claim.indices)), capsys)
+    verdict = check_against(claim, Evidence.from_json(got))
+    assert verdict.ok, verdict.reason
+
+
 def test_the_commitment_and_the_verifier_agree_on_one_tensor(saved_model, capsys, tokens):
     """The trainer commits with `torch.topk` and the verifier reports evidence
     with it too; the orchestrator compares with pure Python. Three paths over

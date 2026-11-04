@@ -2302,12 +2302,12 @@ def commit_activation(
     one, so `test_trainer.py` runs both over the same data and requires them to
     agree.
 
-    The commitment is made **at float32** whatever the run trains in. The
-    calibrated tolerance for bfloat16 is a 15% relative bound - eight mantissa
-    bits need it to admit honest cross-hardware disagreement - and `tolerance.py`
-    says in as many words that 15% "admits a great deal of dishonest work too".
-    Upcasting a 32-element summary costs nothing and is the difference between a
-    check that means something and one that does not.
+    The values are stored as float32, and the claim names **the dtype the
+    stage computed in**, which is what its tolerance is judged at. An upcast
+    keeps a bfloat16 tensor's eight mantissa bits, so a bfloat16 claim labelled
+    float32 was judged at float32's 1e-3 against a float32 recompute and every
+    honest one failed (`netns_chaos.py --scenario 9`, D20). The verifier still
+    recomputes at float32, so only the claimant's own rounding is admitted.
     """
     if not args.commit_every or step % args.commit_every:
         return None
@@ -2327,7 +2327,7 @@ def commit_activation(
             "step": step,
             "microbatch": microbatch,
             "layers": [args.layer_start, args.layer_end],
-            "dtype": "float32",
+            "dtype": str(tensor.dtype).removeprefix("torch."),
             "count": int(flat.numel()),
             "norm": float(torch.linalg.vector_norm(flat).item()),
             "indices": [int(i) for i in idx.tolist()],

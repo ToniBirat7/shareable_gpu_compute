@@ -1661,16 +1661,19 @@ def test_a_torch_commitment_verifies_against_the_pure_checker():
     assert verdict.ok, verdict.reason
 
 
-def test_a_commitment_is_made_at_float32_even_when_training_in_bfloat16():
-    """`tolerance.py` says a bfloat16 comparison needs a 15% relative bound and
-    that 15% "admits a great deal of dishonest work too". Upcasting a
-    32-element summary costs nothing and is the difference between a check that
-    means something and one that does not."""
+def test_a_commitment_names_the_dtype_its_stage_computed_in():
+    """An upcast keeps a bfloat16 tensor's eight mantissa bits, so a bfloat16
+    claim is judged at bfloat16's tolerance; labelled float32, every honest
+    one failed `netns_chaos.py --scenario 9` (D20). The values are still
+    stored as float32, which loses nothing."""
     torch.manual_seed(2)
     tensor = torch.randn(2, 4, 16, dtype=torch.bfloat16)
     got = trainer.commit_activation(_CommitArgs(), tensor, step=0, microbatch=0)
     assert got is not None
-    assert got["dtype"] == "float32"
+    assert got["dtype"] == "bfloat16"
+    exact = trainer.commit_activation(_CommitArgs(), tensor.float(), 0, 0)
+    assert exact is not None and exact["dtype"] == "float32"
+    assert got["values"] == exact["values"]
 
 
 def test_commitments_are_off_unless_asked_for():
