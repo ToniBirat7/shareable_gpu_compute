@@ -562,3 +562,15 @@ def test_a_page_opens_on_the_pool_and_keeps_its_reasoning_one_click_away(
     if path == "/fleet/":
         dom = pool.dom(path, "lab-a")
         assert dom.index("Worker fleet") < dom.index("Add a machine")
+
+
+def test_a_job_has_an_address(pool: DemoPool) -> None:
+    """Jobs always opened on the job it chose, so a job could not be linked to
+    or kept open across a reload, and nothing joined a job to its public page
+    (F10)."""
+    served = pool.jobs["served"]["job_id"]
+    jobs = pool.dom(f"/jobs/?job={served}", f">{SERVED}</h2>")
+    assert f">{SERVED}</h2>" in jobs
+    assert f'href="/runs/view/?job={served}"' in jobs
+    run = pool.dom(f"/runs/view/?job={served}", "Conversations at once")
+    assert f'href="/jobs/?job={served}"' in run

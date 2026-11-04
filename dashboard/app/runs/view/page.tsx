@@ -75,6 +75,10 @@ function Run() {
         <>
           {job.mode === "pretrain" && <Chip>from scratch</Chip>}
           <Chip tone={s.tone}>{s.label}</Chip>
+          {/* The same job as its operator sees it (F10). */}
+          <Link href={`/jobs/?job=${job.job_id}`} className="focusable text-[12px] text-[var(--ink-3)] underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
+            Job detail
+          </Link>
         </>
       }
     >

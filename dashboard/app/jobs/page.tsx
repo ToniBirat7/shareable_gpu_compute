@@ -4,7 +4,7 @@ import { Page } from "@/components/ui";
 import { JobDetail, JobQueue, JobSubmit, useSelectedJob } from "@/components/jobs";
 
 export default function JobsPage() {
-  const [job, selected, select] = useSelectedJob();
+  const [job, selected, select] = useSelectedJob(true);
 
   return (
     <Page

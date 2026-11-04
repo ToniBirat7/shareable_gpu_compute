@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
@@ -842,7 +842,14 @@ export function JobDetail({ job }: { job: Job | undefined }) {
     <div className="space-y-4">
       <Card
         title={job.model_name}
-        note={job.job_id}
+        note={
+          <>
+            {job.job_id} ·{" "}
+            <Link href={`/runs/view/?job=${job.job_id}`} className="focusable underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
+              its public page
+            </Link>
+          </>
+        }
         right={
           <div className="flex items-center gap-1.5">
             <CancelJob job={job} />
@@ -1073,8 +1080,19 @@ export function JobQueue({
  *  The list carries a sketch of each curve and none of the answers (D12), so
  *  the job shown is its own record, which progress refreshes at once; the
  *  listed one stands in until that arrives. */
-export function useSelectedJob(): [Job | undefined, string | null, (id: string) => void] {
+export function useSelectedJob(address = false): [Job | undefined, string | null, (id: string) => void] {
   const [picked, setPicked] = useState<string | null>(null);
+  // With `address`, the job is in the page's address: it can be linked to and
+  // survives a reload. Jobs always opened on the job it chose itself (F10).
+  useEffect(() => {
+    if (!address) return;
+    const asked = new URLSearchParams(window.location.search).get("job");
+    if (asked) setPicked(asked);
+  }, [address]);
+  const select = useCallback((id: string) => {
+    setPicked(id);
+    if (address) window.history.replaceState(null, "", `?job=${encodeURIComponent(id)}`);
+  }, [address]);
   const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
   // The newest job that is training, then the newest run in any state, then
@@ -1088,5 +1106,5 @@ export function useSelectedJob(): [Job | undefined, string | null, (id: string) 
   });
   const job = isGone(error) ? undefined
     : whole?.job_id === id ? whole : jobs.find((j) => j.job_id === id);
-  return [job, id, setPicked];
+  return [job, id, select];
 }
