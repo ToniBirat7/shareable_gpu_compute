@@ -99,7 +99,6 @@ class NodeHealth(StrEnum):
     SUSPECT = "suspect"        # stop dispatching new microbatches here
     DRAINING = "draining"      # drain the group, promote a standby
     YIELDED = "yielded"        # stepped aside on purpose, not a failure
-    MIGRATING = "migrating"    # roaming between access points, not a failure
     UNKNOWN = "unknown"        # never seen, or forgotten
 
 
@@ -131,7 +130,6 @@ class _NodeState:
     # running a worker from before this existed, which is why the default is
     # empty rather than "unknown": absent, not mysterious.
     yield_reason: str = ""
-    migrating: bool = False
 
 
 class PhiDetector:
@@ -153,7 +151,7 @@ class PhiDetector:
     # ───────────────────────── input ─────────────────────────
 
     def heartbeat(self, node_id: str, at: float | None = None) -> None:
-        """Record a heartbeat. A heartbeat also ends a migration."""
+        """Record a heartbeat."""
         now = time.monotonic() if at is None else at
         state = self._nodes.get(node_id)
         if state is None:
@@ -164,8 +162,6 @@ class PhiDetector:
             if gap > 0:
                 state.intervals.append(gap)
         state.last_seen = now
-        # Arriving at all means it found its way back.
-        state.migrating = False
 
     def set_yielded(self, node_id: str, yielded: bool = True, reason: str = "") -> bool:
         """PAUSE_YIELD, or its release. Told to us, never inferred. Returns
@@ -181,12 +177,6 @@ class PhiDetector:
         state.yielded = yielded
         state.yield_reason = reason if yielded else ""
         return (state.yielded, state.yield_reason) != before
-
-    def set_migrating(self, node_id: str, migrating: bool = True) -> None:
-        """Transport reports a connection migration in progress."""
-        self._nodes.setdefault(
-            node_id, _NodeState(last_seen=time.monotonic())
-        ).migrating = migrating
 
     def forget(self, node_id: str) -> None:
         self._nodes.pop(node_id, None)
@@ -234,8 +224,6 @@ class PhiDetector:
         # it is somewhere else, and treating it as late drains a healthy group.
         if state.yielded:
             return NodeHealth.YIELDED
-        if state.migrating:
-            return NodeHealth.MIGRATING
         value = self.phi(node_id, now)
         if value >= self.thresholds.drain:
             return NodeHealth.DRAINING

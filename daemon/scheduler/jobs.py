@@ -198,7 +198,7 @@ LIVE = (
 IDLE_REASONS = (
     "paused",             # its owner paused it (D18)
     "stepped-aside",      # a guard fired: battery, heat, full screen, a busy GPU
-    "unwell",             # suspect, draining, migrating or unheard of
+    "unwell",             # suspect, draining or unheard of
     "no-job",             # nothing is running or waiting in the pool
     "too-little-memory",  # less free memory than the smallest stage of any job
     "standing-by",        # a job takes new machines at its next outer sync, or wakes

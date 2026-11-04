@@ -1644,7 +1644,7 @@ async def test_metrics_counts_jobs_workers_and_credits(client):
         "registered": 5, "dispatchable": 5, "tier1": 4, "tier2": 1,
         "by_health": {
             "healthy": 5, "suspect": 0, "draining": 0,
-            "yielded": 0, "migrating": 0, "unknown": 0,
+            "yielded": 0, "unknown": 0,
         },
     }
     assert m["queue_depth"] == 0

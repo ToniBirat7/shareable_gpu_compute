@@ -69,7 +69,7 @@ Each machine in `GET /api/v1/workers` carries `idle_reason`: null while it holds
 |---|---|
 | `paused` | its owner paused it (`yield_reason` includes `paused`) |
 | `stepped-aside` | a guard fired: on battery, running hot, full screen, a busy GPU (`yield_reason` says which) |
-| `unwell` | not offered work for its health: suspect, draining, migrating or unheard of |
+| `unwell` | not offered work for its health: suspect, draining or unheard of |
 | `no-job` | nothing is running or waiting in the pool |
 | `too-little-memory` | its usable memory (free less the 0.7 GB the planner reserves) is below the smallest stage of every job running or planned |
 | `standing-by` | a running training job takes new machines at its next outer sync (D17), or a job waits to be placed or woken |

@@ -195,7 +195,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | S17 | `daemon/models/pool.py:64` | The join link's interface skip list has drifted from Rust's | Fixed 46e1773 (red in its test: with VirtualBox, LXD, podman and Kubernetes bridges up, the LAN address fell off the six; both now read `daemon/interfaces.json`) |
 | S18 | `desktop/src-tauri/windows/hooks.nsh:13` | The Windows rule lacks the UDP ports; a curl-installed coordinator opens nothing | Open, traced |
 | S19 | `worker/src/client.rs:1414` | A machine behind NAT is told a firewall is closing its port | Fixed: the worker reads where the pool dialled (the answer's `address`), and closed everywhere at an address that is none of its own is `behind-nat`, which says a router answers for it and names Tailscale, not a firewall command; an IPv4 address written as `::ffff:` is compared as itself, and an older pool that names none is told as before. Red in `a_machine_behind_a_router_is_not_told_to_open_its_firewall`. Not run behind a real NAT |
-| M4 | `daemon/node/failure.py` | The "migrating" health state can never occur (`set_migrating` has no caller) | Open, traced |
+| M4 | `daemon/node/failure.py` | The "migrating" health state can never occur (`set_migrating` has no caller) | Removed with the two tests only it kept alive: it was for QUIC connection migration (D7), and QUIC was rejected for the data plane; a short roam is a late heartbeat, which the phi detector already allows for. `by_health` no longer carries `migrating` |
 
 ## P3
 
@@ -240,7 +240,7 @@ Remove each with the test that only it kept alive, or wire it if a row above say
 
 - `daemon/models/mirror.py` `is_warming`; `daemon/pipeline/schedule.py` `activation_bytes_in_flight`; `daemon/store/sqlite.py` `leave_session_job`, `clear_sync`.
 - `daemon/models/identity.py` `RateLimit.sweep` (should be called, D15); `daemon/api/orchestrator.py` `_read_capped`; `WorkerRegistry.drop(said_goodbye=False)`, which no caller passes.
-- Test-only: `daemon/data/schedule.py` `exhausted`, `advance_epoch`; `daemon/node/failure.py` `interval_stats`, `set_migrating` (M4); `peer_tracker.py` `sorted_peers`; `daemon/models/pool.py` `is_invite_code`; `JobQueue._schedules` and the `_skip_windows` bookkeeping; `Window.scored` (should filter, T7).
+- Test-only: `daemon/data/schedule.py` `exhausted`, `advance_epoch`; `daemon/node/failure.py` `interval_stats`; `peer_tracker.py` `sorted_peers`; `daemon/models/pool.py` `is_invite_code`; `JobQueue._schedules` and the `_skip_windows` bookkeeping; `Window.scored` (should filter, T7).
 - `POST /jobs/{id}/commitments`, `record_commitment`, and the trainer's `commit_activation` (D20: wire or remove).
 - `dscp run` in the worker (`main.rs` `send_frame`, `recv_frame`, `Trainer`, `run`, `IPC_PORT`): it cannot work, and blocks forever on `accept`.
 - `client.rs` `Assignment.assigned`, `Assignment.kind`, `EvalAssignment.adapter_url`; `HostFacts.runtime`, never set (S5).

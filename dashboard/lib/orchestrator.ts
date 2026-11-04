@@ -166,7 +166,7 @@ export async function download(url: string, name: string): Promise<void> {
 }
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */
-export type Health = "healthy" | "suspect" | "draining" | "yielded" | "migrating" | "unknown";
+export type Health = "healthy" | "suspect" | "draining" | "yielded" | "unknown";
 
 export interface Worker {
   node_id: string;
@@ -547,8 +547,8 @@ type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
 
 export function healthTone(h: Health): Tone {
   if (h === "healthy") return "good";
-  // Yielding and roaming are not failures (D13), so they must not look like one.
-  if (h === "yielded" || h === "migrating") return "warn";
+  // Yielding is not a failure (D13), so it must not look like one.
+  if (h === "yielded") return "warn";
   if (h === "draining" || h === "unknown") return "crit";
   return "hot";
 }

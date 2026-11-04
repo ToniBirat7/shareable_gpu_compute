@@ -167,23 +167,6 @@ def test_releasing_a_yield_restores_normal_judgement():
     assert d.status("laptop", now=t) is NodeHealth.HEALTHY
 
 
-def test_a_migrating_node_is_never_suspected():
-    """QUIC keys the session on a Connection ID, so an IP change is not a death."""
-    d = PhiDetector()
-    t = feed(d, "roamer", regular())
-    d.set_migrating("roamer")
-    assert d.status("roamer", now=t + 3600) is NodeHealth.MIGRATING
-
-
-def test_a_heartbeat_ends_a_migration():
-    """Arriving at all is proof it found its way back."""
-    d = PhiDetector()
-    t = feed(d, "roamer", regular())
-    d.set_migrating("roamer")
-    d.heartbeat("roamer", at=t + 5)
-    assert d.status("roamer", now=t + 5) is NodeHealth.HEALTHY
-
-
 def test_a_yield_carries_which_guard_fired():
     """#35: "yielded" alone cannot tell a flat battery from an overheating rack."""
     d = PhiDetector()
@@ -211,10 +194,9 @@ def test_a_worker_that_never_yielded_has_no_reason():
     assert d.yield_reason("never-seen") == ""
 
 
-def test_yield_outranks_migration_and_both_outrank_timing():
+def test_a_yield_outranks_timing():
     d = PhiDetector()
     t = feed(d, "n", regular())
-    d.set_migrating("n")
     d.set_yielded("n")
     assert d.status("n", now=t + 10_000) is NodeHealth.YIELDED
 
