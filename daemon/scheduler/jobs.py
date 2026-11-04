@@ -341,6 +341,14 @@ class Job:
     # Adam's moments still empty is exactly the case that reasoning excludes, and
     # until now no job could turn it on because the field did not exist.
     warmup_steps: int = 0
+    # The inner optimiser and the adapter (T9): every run was lr 1e-3, no weight
+    # decay, rank 8 and alpha 16, because no job could say otherwise. The
+    # trainer's own defaults, so a job that names none runs as every job did.
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    lora_rank: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.0
     # O1. The outer optimiser's momentum, per job rather than per build.
     #
     # **Three boundaries, not five.** The outer step happens entirely on the
@@ -669,6 +677,11 @@ class JobQueue:
                 lr_schedule=str(row.get("lr_schedule") or "wsd"),
                 decay_steps=int(row.get("decay_steps") or 0),
                 warmup_steps=int(row.get("warmup_steps") or 0),
+                lr=float(row["lr"]) if row.get("lr") is not None else 1e-3,
+                weight_decay=float(row.get("weight_decay") or 0.0),
+                lora_rank=int(row.get("lora_rank") or 8),
+                lora_alpha=int(row.get("lora_alpha") or 16),
+                lora_dropout=float(row.get("lora_dropout") or 0.0),
                 outer_momentum=float(
                     row["outer_momentum"] if row.get("outer_momentum") is not None
                     else OUTER_MOMENTUM
@@ -867,6 +880,11 @@ class JobQueue:
         lr_schedule: str = "wsd",
         decay_steps: int = 0,
         warmup_steps: int = 0,
+        lr: float = 1e-3,
+        weight_decay: float = 0.0,
+        lora_rank: int = 8,
+        lora_alpha: int = 16,
+        lora_dropout: float = 0.0,
         outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
         draft: bool = False,
@@ -906,6 +924,11 @@ class JobQueue:
             lr_schedule=lr_schedule,
             decay_steps=decay_steps,
             warmup_steps=warmup_steps,
+            lr=lr,
+            weight_decay=weight_decay,
+            lora_rank=lora_rank,
+            lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
             outer_momentum=outer_momentum,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
@@ -3524,8 +3547,10 @@ class JobQueue:
                 # empty spec instead of falling back to the smoke corpus the
                 # claimant actually trained on.
                 "dataset": json.loads(job.dataset) if job.dataset else None,
-                "lora_rank": 8,
-                "lora_alpha": 16,
+                # The job's, which a verifier must build the same adapter with
+                # to reproduce the claim (T9).
+                "lora_rank": job.lora_rank,
+                "lora_alpha": job.lora_alpha,
             })
         return out
 
@@ -5126,6 +5151,11 @@ class Assignment:
     lr_schedule: str = "wsd"
     decay_steps: int = 0
     warmup_steps: int = 0
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    lora_rank: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -5780,6 +5810,11 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     lr_schedule=job.lr_schedule,
                     decay_steps=job.decay_steps,
                     warmup_steps=job.warmup_steps,
+                    lr=job.lr,
+                    weight_decay=job.weight_decay,
+                    lora_rank=job.lora_rank,
+                    lora_alpha=job.lora_alpha,
+                    lora_dropout=job.lora_dropout,
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,

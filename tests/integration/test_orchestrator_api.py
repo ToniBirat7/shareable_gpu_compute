@@ -557,6 +557,46 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_a_job_s_optimiser_and_adapter_reach_the_assignment_and_survive_a_restart(
+    client, tmp_path,
+):
+    """No job could set lr, weight decay, LoRA rank, alpha or dropout: every run
+    was lr 1e-3, rank 8 and alpha 16 (T9). The five boundaries, and sqlite."""
+    from daemon.api.orchestrator import get_queue, reset_state
+
+    db = str(tmp_path / "t9.db")
+    reset_state(db)
+    for n in ("lab0", "lab1"):
+        await enrol(client, n, 1)
+    await mesh(client, ["lab0", "lab1"])
+    named = {"lr": 3e-4, "weight_decay": 0.1, "lora_rank": 32, "lora_alpha": 64,
+             "lora_dropout": 0.05}
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", **named,
+    })).json()
+    assert {k: job[k] for k in named} == named
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"]
+    assert {k: a[k] for k in named} == named, "the worker would read its defaults"
+
+    reset_state(db)
+    back = get_queue().get(job["job_id"])
+    assert back is not None
+    assert {k: getattr(back, k) for k in named} == named
+
+    # And a job that names none runs as every job did.
+    reset_state()
+    for n in ("lab0", "lab1"):
+        await enrol(client, n, 1)
+    plain = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+    })).json()
+    assert {k: plain[k] for k in named} == {
+        "lr": 1e-3, "weight_decay": 0.0, "lora_rank": 8, "lora_alpha": 16, "lora_dropout": 0.0}
+
+
 async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
     """Sprint E, and the five-boundary rule again.
 

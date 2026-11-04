@@ -3255,6 +3255,11 @@ fn trainer_command(
     if a.warmup_steps > 0 {
         cmd.arg("--warmup-steps").arg(a.warmup_steps.to_string());
     }
+    // T9. Always named, for the reason `--mode` is; an adapter's three are
+    // read by a LoRA run alone.
+    cmd.arg("--lr").arg(a.lr.to_string()).arg("--weight-decay").arg(a.weight_decay.to_string());
+    cmd.arg("--lora-rank").arg(a.lora_rank.to_string()).arg("--lora-alpha").arg(a.lora_alpha.to_string());
+    cmd.arg("--lora-dropout").arg(a.lora_dropout.to_string());
     // Which end of the model this stage owns. Only the owner trains and writes
     // the embedding or the head; without these the trainer defaults both to
     // false, and a from-scratch run then trains its blocks against an embedding

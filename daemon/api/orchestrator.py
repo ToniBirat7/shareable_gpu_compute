@@ -538,6 +538,14 @@ class SubmitBody(BaseModel):
     # Linear warmup. Zero keeps every existing job exactly as it was; a
     # from-scratch pre-training job wants it, and until now could not ask.
     warmup_steps: int = Field(0, ge=0)
+    # The inner optimiser and the adapter (T9), at the trainer's own defaults:
+    # every run was these, because no job could say otherwise. The adapter's
+    # three are a LoRA's alone; a pre-train has no adapter to shape.
+    lr: float = Field(1e-3, gt=0.0, le=1.0)
+    weight_decay: float = Field(0.0, ge=0.0, le=1.0)
+    lora_rank: int = Field(8, ge=1, le=1024)
+    lora_alpha: int = Field(16, ge=1, le=4096)
+    lora_dropout: float = Field(0.0, ge=0.0, lt=1.0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -1128,6 +1136,13 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "lr_schedule": a.lr_schedule,
         "decay_steps": a.decay_steps,
         "warmup_steps": a.warmup_steps,
+        # T9, past the same five boundaries: an old worker reads its serde
+        # default, which is the trainer's own and what every job ran at.
+        "lr": a.lr,
+        "weight_decay": a.weight_decay,
+        "lora_rank": a.lora_rank,
+        "lora_alpha": a.lora_alpha,
+        "lora_dropout": a.lora_dropout,
         # D21. `lora` and the pretrained init are what every job did before this
         # existed, so a worker reading an older orchestrator's reply gets the
         # behaviour it always had.
@@ -1392,6 +1407,11 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "lr_schedule": job.lr_schedule,
         "warmup_steps": job.warmup_steps,
         "decay_steps": job.decay_steps,
+        "lr": job.lr,
+        "weight_decay": job.weight_decay,
+        "lora_rank": job.lora_rank,
+        "lora_alpha": job.lora_alpha,
+        "lora_dropout": job.lora_dropout,
         # Submitted configuration, so it is here and not in the `sync` block:
         # `sync_status` reports `enabled: false` with no store to read the outer
         # step from, and the momentum a job was submitted at is true whether or
@@ -1583,6 +1603,11 @@ def _submission(body: SubmitBody) -> tuple[ModelProfile, dict[str, Any]]:
         decay_steps=body.decay_steps,
         outer_momentum=body.outer_momentum,
         warmup_steps=body.warmup_steps,
+        lr=body.lr,
+        weight_decay=body.weight_decay,
+        lora_rank=body.lora_rank,
+        lora_alpha=body.lora_alpha,
+        lora_dropout=body.lora_dropout,
         max_missed_syncs=body.max_missed_syncs,
     )
 

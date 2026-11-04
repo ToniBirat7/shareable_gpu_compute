@@ -487,6 +487,19 @@ pub struct Assignment {
     /// existed, so a worker talking to an older orchestrator is unchanged.
     #[serde(default)]
     pub warmup_steps: u32,
+    /// The inner optimiser and the adapter (T9). The defaults are the
+    /// trainer's own, which is what every job ran at before a job could name
+    /// them, so a worker talking to an older orchestrator is unchanged.
+    #[serde(default = "default_lr")]
+    pub lr: f64,
+    #[serde(default)]
+    pub weight_decay: f64,
+    #[serde(default = "default_eval_lora_rank")]
+    pub lora_rank: u32,
+    #[serde(default = "default_eval_lora_alpha")]
+    pub lora_alpha: u32,
+    #[serde(default)]
+    pub lora_dropout: f64,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -560,6 +573,10 @@ fn default_optimizer() -> String {
 
 fn default_lr_schedule() -> String {
     "wsd".to_string()
+}
+
+fn default_lr() -> f64 {
+    1e-3
 }
 
 // An orchestrator too old to send these still produces a runnable job: the same
@@ -3597,6 +3614,18 @@ mod corpus_tests {
     }
 
     #[test]
+    fn a_job_s_optimiser_and_adapter_reach_the_stage() {
+        let a: Assignment = serde_json::from_value(serde_json::json!({
+            "assigned": true, "job_id": "j", "model_name": "SmolLM2-135M",
+            "stage_index": 0, "total_stages": 1, "layer_start": 0, "layer_end": 12,
+            "lr": 3e-4, "weight_decay": 0.1, "lora_rank": 32, "lora_alpha": 64, "lora_dropout": 0.05,
+        }))
+        .unwrap();
+        assert_eq!((a.lr, a.weight_decay, a.lora_dropout), (3e-4, 0.1, 0.05));
+        assert_eq!((a.lora_rank, a.lora_alpha), (32, 64));
+    }
+
+    #[test]
     fn an_assignment_poll_deserializes_stage_eval_and_ignores_unknown() {
         let stage_body = serde_json::json!({
             "assigned": true,
@@ -3640,7 +3669,13 @@ mod corpus_tests {
 
         let res1 = c.assignment().unwrap();
         match res1 {
-            Some(WorkAssignment::Stage(a)) => assert_eq!(a.job_id, "job-stage"),
+            Some(WorkAssignment::Stage(a)) => {
+                assert_eq!(a.job_id, "job-stage");
+                // An older orchestrator names none of these: the trainer's own
+                // defaults, which every job ran at (T9).
+                assert_eq!((a.lr, a.weight_decay, a.lora_dropout), (1e-3, 0.0, 0.0));
+                assert_eq!((a.lora_rank, a.lora_alpha), (8, 16));
+            }
             other => panic!("expected WorkAssignment::Stage, got {:?}", other),
         }
 
