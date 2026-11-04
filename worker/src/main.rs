@@ -3597,6 +3597,10 @@ fn trainer_command(
     if a.sync_every > 0 {
         cmd.arg("--sync-every").arg(a.sync_every.to_string());
     }
+    // D20: the claims a spot-check is made of, which nothing passed before.
+    if a.commit_every > 0 {
+        cmd.arg("--commit-every").arg(a.commit_every.to_string());
+    }
     if let Some(spec) = a.generate.as_ref().filter(|g| g.is_object()) {
         // In a file, not on the command line: a job may send 256 prompts of
         // 16,000 characters, and one argument over 128 KiB (32 KiB on Windows)
@@ -3848,6 +3852,14 @@ fn launch_trainer(
                     }
                     continue;
                 }
+                if v["event"] == "commitment" {
+                    // To the route that keeps it (D20): as progress it was
+                    // dropped, and no claim ever reached a verifier. On a
+                    // thread, as an upload is, and not forwarded.
+                    let (b, n, j, val) = (base.to_string(), node_id.to_string(), a.job_id.clone(), v.clone());
+                    thread::spawn(move || carry_commitment(&b, &n, tier, &j, val));
+                    continue;
+                }
                 if v["event"] == "adapter_want" {
                     // A request named an adapter this stage has not got. On a
                     // thread, and not forwarded, as a request is.
@@ -4087,6 +4099,19 @@ fn span_query(v: &serde_json::Value) -> Vec<(&'static str, String)> {
         .filter(|key| v[*key].is_number())
         .map(|key| (key, v[key].to_string()))
         .collect()
+}
+
+/// One claim to the coordinator, without the line's `event` (D20). Lost if the
+/// coordinator does not answer: a claim nobody kept is a step nobody checks,
+/// which is not a failure, and retrying would hold a thread per step.
+fn carry_commitment(base: &str, node_id: &str, tier: u8, job_id: &str, mut claim: serde_json::Value) {
+    if let Some(map) = claim.as_object_mut() {
+        map.remove("event");
+    }
+    let sent = client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.post_commitment(job_id, &claim));
+    if let Err(e) = sent {
+        println!("  commitment not kept: {e}");
+    }
 }
 
 /// Fetch the span a trainer asked for and is waiting on.

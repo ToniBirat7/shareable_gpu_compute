@@ -424,6 +424,10 @@ pub struct Assignment {
     /// not would be averaged in at a different point in their schedule.
     #[serde(default)]
     pub sync_every: u32,
+    /// D20. How often this stage commits to its boundary activation for a
+    /// spot-check; 0, and an orchestrator that never sends it, for none.
+    #[serde(default)]
+    pub commit_every: u32,
     /// What both ends of this job's boundaries derive their handshake from.
     /// Empty on an open pool, which leaves the sockets as they were.
     #[serde(default)]
@@ -1634,6 +1638,22 @@ impl Client {
 
     /// Report that no path to `dst` answered as `dst` (S11), so the pool does
     /// not plan a boundary this machine would dial and never reach.
+    /// What this stage claims it computed for one micro-batch (D14, D20).
+    /// The node is the query's and the token's, never the claim's.
+    pub fn post_commitment(&self, job_id: &str, claim: &serde_json::Value) -> Result<(), String> {
+        let resp = self
+            .authed(self.http().post(self.url(&format!("/jobs/{job_id}/commitments"))))
+            .query(&[("node_id", self.node_id.as_str())])
+            .json(claim)
+            .send()
+            .map_err(|e| format!("commitment: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            return Err(format!("commitment refused ({status}): {}", resp.text().unwrap_or_default()));
+        }
+        Ok(())
+    }
+
     pub fn record_unreached(&self, dst: &str) -> Result<(), String> {
         let body = serde_json::json!({ "src": self.node_id, "dst": dst });
         let resp = self

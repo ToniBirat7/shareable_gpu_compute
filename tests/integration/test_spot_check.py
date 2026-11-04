@@ -464,3 +464,43 @@ def test_a_failed_spot_check_marks_the_entry_unverified():
     # arithmetic did not fail; this is the second half of that condition.
     assert (True and failed.get("lab0") is not False) is False
     assert (True and spot_checked({}).get("lab0") is not False) is True
+
+
+# ─────────────────────────── producing ───────────────────────────
+
+
+async def test_stage_zero_of_a_lora_job_is_told_to_commit_and_no_other_is(client, tmp_path):
+    """D20. Nothing passed `--commit-every`, so no claim was ever made and the
+    spot-check this file tests had nothing to check. Stage 0 only: a verifier
+    recomputes from the embedding, and a later stage's input is its upstream
+    neighbour's output."""
+    job = await planned(client, tmp_path)
+    stages = [s["node_id"] for s in job["plan"]["assignments"][0]["stages"]]
+    assert len(stages) > 1, stages
+    told = {}
+    for node in stages:
+        a = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
+        assert a["assigned"], a
+        told[a["stage_index"]] = a["commit_every"]
+    # The step after the checkpoint a recovery freezes, which is what a claim
+    # in a job that does not sync can be checked against.
+    assert told[0] == 20
+    assert all(every == 0 for i, every in told.items() if i), told
+
+
+def test_only_a_claim_a_verifier_can_rebuild_is_asked_for():
+    """A full-weight stage rebuilt as base model plus adapter is a different
+    model, whose honest work would fail; a served model trains nothing; a job
+    that syncs is checked at its boundaries."""
+    from types import SimpleNamespace
+
+    from daemon.scheduler.jobs import _commit_every
+
+    def job(**kw):
+        return SimpleNamespace(**{"mode": "lora", "generate": "", "sync_every": 0, **kw})
+
+    assert _commit_every(job(), 0) == 20
+    assert _commit_every(job(sync_every=10), 0) == 10
+    assert _commit_every(job(), 1) == 0
+    assert _commit_every(job(mode="pretrain"), 0) == 0
+    assert _commit_every(job(generate='{"serve": true}'), 0) == 0
