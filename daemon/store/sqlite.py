@@ -1309,6 +1309,12 @@ class Store:
             rows = self._db.execute(sql, (*args, limit)).fetchall()
         return [dict(r) for r in rows]
 
+    def first_session_at(self) -> float | None:
+        """When a machine first attached to this pool, if one ever has."""
+        with self._lock:
+            row = self._db.execute("SELECT MIN(started_at) AS first FROM sessions").fetchone()
+        return None if row["first"] is None else float(row["first"])
+
     def attached_seconds(self, since: float, until: float) -> dict[str, float]:
         """How long each machine was attached inside a window.
 

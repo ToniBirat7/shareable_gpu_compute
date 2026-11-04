@@ -227,6 +227,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | U24 | `dashboard/components/runs.tsx:379` | The runs board fades in without bound and is never paged | Open, traced |
 | U25 | `dashboard/components/fleet.tsx:218` | Stale commands and unexplained units in the copy | Open, traced |
 | U42 | `dashboard/components/fleet.tsx:208` | "All links measured" sits above cards that each say "to the coordinator: not measured yet" (`:149`): the chip counts links between machines only | Fixed `16044eb`, and the chip is gone with fewer than two machines; red in `test_pages.py` |
+| U43 | `daemon/api/orchestrator.py:1250` | Attendance was attended time over the whole week's window whatever the pool's age, so a new pool read as attended 0.0 h/day and a run page said "Days, at 0.0 h/day measured: 188.4" | Fixed on the branch: a share of the time watched since the first session, with `observed_h` beside it, and the board and run page call it measured only after a day of it; red in `test_orchestrator_api.py` and `test_pages.py` |
 | M1 | `daemon/api/server.py`, `daemon/coordinator.py` | Two apps: most Python tests build the legacy one, so the shipped app's wiring is barely tested (how M9 hid) | Open |
 | W25, D23, M7 | `worker/src/main.rs`, `worker/src/client.rs`, `daemon/api/orchestrator.py`, `daemon/scheduler/jobs.py` | Modules of 3,000 to 5,000 lines with repeated helpers; split by service | Open |
 | M8 | `dashboard/lib/orchestrator.ts` | Unused types and exports used only in their own file | Open |

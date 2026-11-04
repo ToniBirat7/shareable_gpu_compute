@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/ui";
 import {
-  ago, compact, nodeColors, runRank, yieldText, type Fleet, type Job, type Worker,
+  ago, compact, nodeColors, runRank, yieldText, type Attendance, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
@@ -16,6 +16,19 @@ import {
  *  A number presented as measured when it was assumed is worse than no number.
  */
 export const ASSUMED_HOURS_PER_DAY = 5;
+
+/** How long a pool must be watched before its attendance is a figure a day.
+ *
+ *  Attendance has a daily rhythm, lab hours and an empty night, and less than
+ *  one turn of it says nothing about a day: a pool minutes old forecast a run's
+ *  days from its minutes, "at 0.0 h/day measured, 188.4 days". */
+export const MEASURED_AFTER_H = 24;
+
+/** The pool's measured hours a day, or null while it is still the assumption. */
+export function measuredHoursPerDay(a: Attendance | undefined): number | null {
+  const perDay = a?.attended?.hours_per_day ?? 0;
+  return perDay > 0 && (a?.observed_h ?? 0) >= MEASURED_AFTER_H ? perDay : null;
+}
 
 // ───────────────────────── what a run is doing, in English ─────────────────────────
 

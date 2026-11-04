@@ -38,6 +38,7 @@ import pytest
 
 from daemon.accounting.commit import commit, evidence_from
 from daemon.models.adapter import Tensor, write
+from daemon.store.sqlite import Store
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "dashboard" / "out"
@@ -102,6 +103,8 @@ class DemoPool:
                # Operator routes are enforced only once machines must enrol,
                # so a secured pool has both; this one, made up here, admits none.
                "DSCP_ENROLMENT_SECRET": secrets.token_urlsafe(24) if self.operator_token else ""}
+        if self.seed:
+            self._history()
         self._log = open(self.work / "coordinator.log", "wb")  # noqa: SIM115 - closed in __exit__
         self._proc = subprocess.Popen(
             [sys.executable, "-m", "daemon.coordinator", "--host", "127.0.0.1",
@@ -144,6 +147,17 @@ class DemoPool:
         r = self.api.post(path, json=body)
         assert r.status_code < 300, f"{path}: {r.status_code} {r.text}"
         return dict(r.json())
+
+    def _history(self) -> None:
+        """An hour of the pool before this one: every machine attached for
+        most of it. A pool that began a second ago measures nothing, and so
+        cannot show what a page makes of an hour's measurement."""
+        store = Store(self.work / "demo.db")
+        now = time.time()
+        for node, tier, _, gpu, *_ in MACHINES:
+            store.open_session(node, now - 3600.0, tier=tier, gpu_name=gpu)
+            store.close_session(node, now - 60.0, "detached")
+        store.close()
 
     def _seed(self) -> None:
         rng = random.Random(7)
@@ -469,3 +483,14 @@ def test_a_phone_opens_on_the_work_and_not_on_the_form(pool: DemoPool) -> None:
         "/jobs/", f"[{CARD_TOP}('Submit a job'), {CARD_TOP}({json.dumps(TRAINING)})]",
         "Submit a job", f">{TRAINING}</h2>")
     assert job is not None and form is not None and job < form
+
+
+def test_a_pool_watched_for_minutes_does_not_forecast_from_them(pool: DemoPool) -> None:
+    """A pool minutes old forecast a run's days from its minutes of attendance,
+    "Days, at 0.0 h/day measured: 188.4". Attendance has a daily rhythm, and
+    less than one day of it says nothing about a day."""
+    run = pool.dom(f"/runs/view/?job={pool.jobs['train']['job_id']}", "h/day")
+    assert "h/day assumed" in run
+    assert "h/day measured" not in run
+    board = pool.dom("/runs/", "of attendance a day", ms=4000)
+    assert "an assumed" in board

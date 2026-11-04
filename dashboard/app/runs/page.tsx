@@ -2,7 +2,7 @@
 
 import useSWR from "swr";
 import { Page, Card, Empty, Stale } from "@/components/ui";
-import { RunBoard, ASSUMED_HOURS_PER_DAY } from "@/components/runs";
+import { RunBoard, ASSUMED_HOURS_PER_DAY, measuredHoursPerDay } from "@/components/runs";
 import {
   V1, fetcher, poolable, type Attendance, type Fleet, type Job,
 } from "@/lib/orchestrator";
@@ -26,7 +26,8 @@ export default function Runs() {
   const { data: attendance } = useSWR<Attendance>(`${V1}/sessions?limit=1`, fetcher, {
     refreshInterval: every(120000),
   });
-  const perDay = attendance?.attended?.hours_per_day ?? null;
+  const perDay = measuredHoursPerDay(attendance);
+  const watchedDays = Math.floor((attendance?.observed_h ?? 0) / 24);
 
   const live = (jobs ?? []).filter((j) => j.state === "running").length;
   const resting = (jobs ?? []).filter((j) => j.state === "hibernating").length;
@@ -109,11 +110,15 @@ export default function Runs() {
         {perDay ? (
           <>
             the <strong className="font-medium text-[var(--ink-2)]">measured</strong>{" "}
-            {perDay.toFixed(1)} hours a machine is attached per day, over the last week
+            {perDay.toFixed(1)} hours a machine is attached per day, over the last{" "}
+            {watchedDays >= 7 ? "week" : `${watchedDays} day${watchedDays === 1 ? "" : "s"}`}{" "}
             across {attendance?.attended?.machines} machine(s)
           </>
         ) : (
-          <>an assumed {ASSUMED_HOURS_PER_DAY} hours of attendance a day</>
+          <>
+            an assumed {ASSUMED_HOURS_PER_DAY} hours of attendance a day, until the pool has a
+            day of it to measure
+          </>
         )}
         . Which of the two it is matters: a run attended for two hours a day takes more
         than twice as long as one attended for five, and a number presented as measured

@@ -8,8 +8,8 @@ import { ArrowLeft } from "lucide-react";
 import { LossChart } from "@/components/charts";
 import { Card, Chip, Empty, Page, Row, Stale } from "@/components/ui";
 import {
-  ASSUMED_HOURS_PER_DAY, Evaluation, Figure, Presence, RunRule, metrics, runState, served,
-  standingAside,
+  ASSUMED_HOURS_PER_DAY, Evaluation, Figure, Presence, RunRule, measuredHoursPerDay, metrics,
+  runState, served, standingAside,
 } from "@/components/runs";
 import { V1, fetcher, isGone, type Attendance, type Fleet, type Job } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -53,7 +53,7 @@ function Run() {
     );
   }
 
-  const m = metrics(job, attendance?.attended?.hours_per_day);
+  const m = metrics(job, measuredHoursPerDay(attendance));
   const s = runState(job);
   const hours = m.computeHoursLeft;
   const days = m.calendarDaysLeft;

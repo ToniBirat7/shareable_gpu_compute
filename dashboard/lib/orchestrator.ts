@@ -430,6 +430,9 @@ export interface Attendance {
     end_reason: string;
   }[];
   window_h: number;
+  /** How long the pool has been watched inside the window: the span the
+   *  attendance is a share of. */
+  observed_h: number;
   attended: { hours_per_day: number; machines: number; by_node: Record<string, number> } | null;
 }
 

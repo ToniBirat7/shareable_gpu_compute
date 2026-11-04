@@ -1240,20 +1240,28 @@ def list_sessions(
     pool with no sessions has an unknown duty cycle, not a duty cycle of zero,
     and a caller that cannot tell those apart will draw a chart of a pool that
     never turns up.
+
+    The share is of the time the pool has been watched inside the window, from
+    its first session, and `observed_h` says how long that is. Divided by the
+    whole window, a machine attached for every minute of a new pool's first
+    hour was attended 0.14 hours a day. An hour's share is still a share of an
+    hour: whether it says anything about a day is the caller's to judge.
     """
     if _store is None:
-        return {"sessions": [], "attended": None, "window_h": window_h}
+        return {"sessions": [], "attended": None, "window_h": window_h, "observed_h": 0.0}
     now = time.time()
     window = max(3600.0, min(float(window_h) * 3600.0, 365 * 24 * 3600.0))
     attached = _store.attached_seconds(now - window, now)
-    days = window / 86400.0
+    first = _store.first_session_at()
+    observed = 0.0 if first is None else min(window, max(0.0, now - first))
     per_node = {
-        node: round(seconds / 86400.0 / days * 24.0, 3)
+        node: round(seconds / observed * 24.0, 3)
         for node, seconds in sorted(attached.items())
-    }
+    } if observed > 0 else {}
     return {
         "sessions": _store.sessions(node_id, limit=max(1, min(limit, 1000))),
         "window_h": round(window / 3600.0, 2),
+        "observed_h": round(observed / 3600.0, 2),
         # Per machine, not per pool: "how long is a machine here on a given day"
         # is what sizes a run, and summing across machines would answer a
         # different question with the same word.
