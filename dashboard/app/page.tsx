@@ -52,7 +52,7 @@ export default function Desk() {
           label="Pooled free VRAM"
           value={fleet ? pooled.toFixed(1) : "-"}
           unit={fleet ? "GB" : undefined}
-          tone="signal"
+          tone={fleet?.count === 0 ? "muted" : "signal"}
           // "No cards reporting" was said before the pool had been asked, and
           // of a pool that could not be reached (U12).
           sub={
@@ -62,7 +62,7 @@ export default function Desk() {
                 ? `largest single card, ${biggest.toFixed(1)} GB`
                 : workers.length > 0
                   ? "no card is taking work"
-                  : "no cards reporting"
+                  : "nobody is attached right now"
           }
           delay={0}
         />
@@ -70,8 +70,10 @@ export default function Desk() {
           label="Dispatchable"
           value={fleet ? fleet.dispatchable : "-"}
           unit={fleet ? `of ${fleet.count}` : undefined}
-          tone={fleet && fleet.dispatchable === 0 ? "crit" : "ink"}
-          sub="only healthy nodes may be given work"
+          // Red for machines that are here and cannot work. Nobody here is the
+          // pool between sessions, every evening, and is not a fault (D23, U31).
+          tone={!fleet ? "ink" : fleet.count === 0 ? "muted" : fleet.dispatchable === 0 ? "crit" : "ink"}
+          sub={fleet?.count === 0 ? "nobody is attached right now" : "only healthy nodes may be given work"}
           delay={60}
         />
         <Stat
@@ -128,7 +130,7 @@ export default function Desk() {
           <Card title="The pool, by machine" note="free VRAM, cold; held, warm">
             {workers.length === 0 ? (
               <p className="text-[12px] text-[var(--ink-muted)]">
-                {fleet ? "No workers." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
+                {fleet ? "Nobody is attached right now." : unreachable ? "The coordinator is not answering." : "Reading the pool."}
               </p>
             ) : (
               <>

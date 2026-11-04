@@ -34,6 +34,8 @@ from typing import Any
 import httpx
 import pytest
 
+from daemon.models.adapter import Tensor, write
+
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "dashboard" / "out"
 DOM = Path(__file__).with_name("dom.mjs")
@@ -173,12 +175,33 @@ class DemoPool:
         # Each group's checkpoint at its last step, as a run with two groups
         # that average every few steps leaves them: one of the two is the
         # artefact, and either would do.
+        shard = write([
+            Tensor(name=f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_A.weight",
+                   dtype="F32", shape=(2, 2), data=b"\0" * 16)
+            for i in range(config["num_hidden_layers"])
+        ], {"format": "pt"})
         for n in nodes:
             r = self.api.post(f"/jobs/{train['job_id']}/adapter",
-                              params={"node_id": n, "step": 899}, content=b"\0" * 64)
+                              params={"node_id": n, "step": 899}, content=shard)
             assert r.status_code == 200, r.text
         self.post("/invites", {"tier": 2})
         self.post("/keys", {"name": "asha", "daily_tokens": 200000})
+
+    def evening(self) -> None:
+        """Every machine goes home and says so, as at the evening stop.
+
+        After the dispatcher has seen them: it counts as gone only a machine it
+        saw live on a tick, and one that came and went inside a tick is left to
+        the stall clock, two minutes on.
+        """
+        ticks = self.api.get("/dispatcher").json()["ticks"]
+        deadline = time.monotonic() + 30
+        while self.api.get("/dispatcher").json()["ticks"] <= ticks:
+            assert time.monotonic() < deadline, "the dispatcher never ticked"
+            time.sleep(0.5)
+        self._stop.set()
+        for node, *_ in MACHINES:
+            self.post(f"/workers/{node}/detach", {"node_id": node, "reason": "shutdown"})
 
     def progress(self, job: dict[str, Any], node: str, events: list[dict[str, Any]]) -> None:
         self.post(f"/jobs/{job['job_id']}/progress", {"node_id": node, "events": events})
@@ -191,12 +214,13 @@ class DemoPool:
                         c.post("/workers/heartbeat", json={"node_id": node})
                 self._stop.wait(4)
 
-    def dom(self, path: str, text: str = "", ms: int = 8000) -> str:
-        """The page's DOM as soon as it holds `text`, else after `ms`."""
+    def dom(self, path: str, *texts: str, ms: int = 8000) -> str:
+        """The page's DOM as soon as it holds every one of `texts`, else after
+        `ms`. All of them, not the first: a page fills from several requests."""
         assert BROWSER is not None
         with tempfile.TemporaryDirectory(dir=self.work) as profile:
             out = subprocess.run(
-                ["node", str(DOM), BROWSER, profile, self.url + path, text, str(ms)],
+                ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), str(ms)],
                 capture_output=True, timeout=60, check=True,
             )
         return out.stdout.decode()
@@ -248,9 +272,31 @@ def test_a_machine_shows_what_is_wrong_with_it_and_what_it_runs(pool: DemoPool) 
     """The Fleet card dropped the problems, version and disk `GET /workers`
     sends: a laptop low on disk looked as healthy as the rest, and only that
     machine's own page said why it fetched nothing (U30)."""
-    dom = pool.dom("/fleet/", "dscp storage clear")
+    dom = pool.dom("/fleet/", LOW_DISK["sentence"], "dscp storage clear", VERSION, "3.1 GB free")
     assert LOW_DISK["sentence"] in dom and "dscp storage clear" in dom
     assert VERSION in dom and "3.1 GB free" in dom
+
+
+@pytest.fixture
+def evening(tmp_path: Path) -> Iterator[DemoPool]:
+    with DemoPool(tmp_path) as p:
+        p.evening()
+        yield p
+
+
+def test_an_empty_evening_reads_as_a_pool_at_rest(evening: DemoPool) -> None:
+    """Every evening the machines leave the registry, and Fleet said "No
+    workers have joined" with an invitation while the Desk painted
+    "Dispatchable 0" red: the empty room D23 calls normal drawn as a pool
+    that had lost its machines (U31)."""
+    fleet = evening.dom("/fleet/", "Nobody is attached right now", "1 run is resting", ms=40000)
+    assert "Nobody is attached right now" in fleet and "1 run is resting" in fleet
+    assert "No workers have joined" not in fleet
+    desk = evening.dom("/", "nobody is attached right now", f"{TRAINING} loss")
+    assert "nobody is attached right now" in desk
+    # And the run resting for the night keeps its curve on the Desk, ahead of
+    # the served model put to sleep after it (U26).
+    assert f"{TRAINING} loss" in desk and "Nothing training right now" not in desk
 
 
 if __name__ == "__main__":

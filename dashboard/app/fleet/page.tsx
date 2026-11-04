@@ -32,11 +32,13 @@ export default function FleetPage() {
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Machines" value={data?.count ?? "-"}
               sub={data ? `${lab} lab, ${w.length - lab} volunteer` : unknown} />
+        {/* Nobody attached is the pool between sessions, not a fault (U31). */}
         <Stat label="Dispatchable" value={data?.dispatchable ?? "-"}
-              tone={!data ? "ink" : unhealthy ? "warn" : "good"}
-              sub={!data ? unknown : unhealthy ? `${unhealthy} not taking work` : "all healthy"} delay={60} />
+              tone={!data ? "ink" : w.length === 0 ? "muted" : unhealthy ? "warn" : "good"}
+              sub={!data ? unknown : w.length === 0 ? "nobody is attached right now"
+                : unhealthy ? `${unhealthy} not taking work` : "all healthy"} delay={60} />
         <Stat label="Pooled free" value={data ? pooled.toFixed(1) : "-"} unit={data ? "GB" : undefined} delay={120}
-              tone={!data ? "ink" : pooled > 0 ? "signal" : "crit"}
+              tone={!data ? "ink" : w.length === 0 ? "muted" : pooled > 0 ? "signal" : "crit"}
               sub={!data ? unknown : unhealthy ? "dispatchable machines only" : "what a job may be planned onto"} />
         <Stat label="Unmeasured links" value={data?.unmeasured_links ?? "-"} delay={180}
               tone={!data ? "ink" : data.unmeasured_links ? "warn" : "good"}

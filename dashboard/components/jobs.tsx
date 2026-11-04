@@ -1000,9 +1000,12 @@ export function useSelectedJob(): [Job | undefined, string | null, (id: string) 
   const [picked, setPicked] = useState<string | null>(null);
   const { data } = useSWR<{ jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(2000) });
   const jobs = [...(data?.jobs ?? [])].reverse();
-  // The newest job that is training, then the newest: a model queued or served
-  // after a run hid that run's curve under "Nothing training right now" (U26).
-  const id = picked ?? (jobs.find((j) => j.state === "running") ?? jobs[0])?.job_id ?? null;
+  // The newest job that is training, then the newest run in any state, then
+  // the newest job: a model queued or served after a run hid that run's curve
+  // under "Nothing training right now", training or resting for the night (U26).
+  const id = picked ?? (
+    jobs.find((j) => j.state === "running") ?? jobs.find((j) => j.mode !== "generate") ?? jobs[0]
+  )?.job_id ?? null;
   const { data: whole, error } = useSWR<Job>(id ? `${V1}/jobs/${id}` : null, fetcher, {
     refreshInterval: every(2000),
   });

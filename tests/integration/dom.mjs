@@ -4,7 +4,9 @@
 //   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>]
 //
 // Prints the DOM as soon as <text> is in it, else after <ms> (8000) with
-// whatever it holds. `chromium --dump-dom --virtual-time-budget` cannot do
+// whatever it holds. <text> may be several lines, each of which must be there:
+// a page fills from several requests, and waiting for one of them and then
+// asserting on another is a race. `chromium --dump-dom --virtual-time-budget` cannot do
 // this for a page that keeps an event stream open: virtual time does not
 // advance while a request is pending, and that one never ends.
 import { spawn } from "node:child_process";
@@ -14,6 +16,7 @@ import { join } from "node:path";
 const [browser, profile, url, text = "", ms = "8000"] = process.argv.slice(2);
 const sleep = (t) => new Promise((r) => setTimeout(r, t));
 const deadline = Date.now() + Number(ms);
+const wanted = text.split("\n").filter(Boolean);
 
 // Where Chromium writes the port it chose; a stale one from the last run in
 // this profile would name a browser that is gone.
@@ -58,7 +61,7 @@ for (;;) {
   await sleep(250);
   const got = await send("Runtime.evaluate", { expression: "document.documentElement.outerHTML", returnByValue: true });
   dom = got?.result?.value ?? "";
-  if ((text && dom.includes(text)) || Date.now() > deadline) break;
+  if ((wanted.length && wanted.every((w) => dom.includes(w))) || Date.now() > deadline) break;
 }
 process.stdout.write(dom);
 // Closed rather than killed, so that what the page stored is on disk.

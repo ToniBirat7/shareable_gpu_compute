@@ -6,7 +6,7 @@ import { Card, Chip, Empty, Gauge } from "@/components/ui";
 import { ProblemList } from "@/components/problems";
 import {
   OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput, yieldText,
-  type DeviceList, type Fleet, type Worker,
+  type DeviceList, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
@@ -201,6 +201,11 @@ export function Refused() {
 
 export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
   const { data, error } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(3000) });
+  // Whether this pool has ever run anything: an empty one that has is between
+  // sessions, not new.
+  const { data: jobs } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, { refreshInterval: every(5000) });
+  // Runs, not served models: a model that sleeps has no place to resume from.
+  const resting = (jobs?.jobs ?? []).filter((j) => j.state === "hibernating" && !j.serve).length;
   // Which device each machine is, for the owner's tier control. Only on the
   // full page: the desk's compact grid is for looking, not for deciding.
   const { data: devices } = useSWR<DeviceList>(compactView ? null : `${V1}/devices`, fetcher, { refreshInterval: every(15000) });
@@ -229,11 +234,25 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
     >
       {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
       {!error && !data && <p className="text-[12.5px] text-[var(--ink-muted)]">Loading</p>}
-      {data?.workers.length === 0 && (
+      {data?.workers.length === 0 && jobs?.count === 0 && (
         <Empty
           title="No workers have joined"
           body="The pool's owner makes an invitation on the Fleet page, or with `dscp coordinator invite`. The machine that is joining runs one command with it, and appears here."
           hint="dscp join <link>"
+        />
+      )}
+      {/* A pool that has run things and is empty now is between sessions:
+          every evening, when the machines go home. Told as an invitation to
+          a first machine, it read as a pool that had lost them (U31). */}
+      {data?.workers.length === 0 && jobs && jobs.count > 0 && (
+        <Empty
+          title="Nobody is attached right now"
+          body={
+            (resting > 0
+              ? `${resting} run${resting === 1 ? " is" : "s are"} resting, and wake${resting === 1 ? "s" : ""} where ${resting === 1 ? "it" : "they"} stopped when machines attach again. `
+              : "")
+            + "Machines attach when their owners start them, and leave when they go home."
+          }
         />
       )}
       <div className={`grid gap-3 ${compactView ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3"}`}>
