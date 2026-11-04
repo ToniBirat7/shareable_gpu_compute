@@ -116,6 +116,9 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   D23 was measured harmless (the stream's subscriber still goes at the next keepalive write); T17 was already fixed by `1b5a192`.
   `tests/unit/test_serve.py` is the first test of the serve loop without a GPU: two stages of a tiny model on the CPU over a socket pair, the test playing both supervisors.
   The first netns_pilot from a worktree failed in two seconds because the harness looked for binaries under the worktree's parent (`reference/GOTCHAS.md`).
+  The day's research, off the GPU and off the pool: [`research/UX_2026-11-04.md`](research/UX_2026-11-04.md), the web and the desktop read as the student, the researcher and the operator use them, with a seeded demo pool screenshotted at 400 and 1280 px.
+  Seventeen defects went into the backlog on the branch (U26 to U42, `8c5beef`, not merged), D25 beside them (`e9e1092`: a second job planned onto the machines a first one holds, reproduced); the plan's Phase A (the false screens: U26, U29 to U32, U36, U38, U42, and the demo pool committed as F0) is the next UI work, for 0.12.10.
+  Fifteen questions in that document are the owner's, among them who may submit a job, how a terminal user pairs (U28), and the default cache cap (U35, D15).
 
 ### Phase 2: after the verdict
 
