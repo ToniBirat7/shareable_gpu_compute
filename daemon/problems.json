@@ -12,7 +12,8 @@
   "pool-forgot": {
     "kind": "one-action",
     "sentence": "The pool no longer knows this machine: its records may have been reset.",
-    "remedy": "dscp join <link>"
+    "remedy": "dscp join <link>",
+    "action": "join"
   },
   "register-refused": {
     "kind": "one-action",
@@ -37,7 +38,8 @@
   "disk-low": {
     "kind": "one-action",
     "sentence": "{free} is left on the disk this program keeps its files on. A model or a dataset larger than that cannot be fetched here.",
-    "remedy": "dscp storage clear"
+    "remedy": "dscp storage clear",
+    "action": "free-space"
   },
   "disk-removable": {
     "kind": "one-action",
@@ -67,7 +69,8 @@
   "runtime-failed": {
     "kind": "one-action",
     "sentence": "This machine could not install what it trains with, so it has not joined the pool: {why}",
-    "remedy": "dscp provision"
+    "remedy": "dscp provision",
+    "action": "restart-worker"
   },
   "device-refused": {
     "kind": "one-action",

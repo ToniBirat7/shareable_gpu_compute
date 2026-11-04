@@ -11,7 +11,7 @@ def test_every_entry_is_whole_and_of_a_known_kind():
     assert problems.CATALOGUE
     for code, entry in problems.CATALOGUE.items():
         assert re.fullmatch(r"[a-z]+(-[a-z]+)*", code), code
-        assert set(entry) == {"kind", "sentence", "remedy"}, code
+        assert set(entry) - {"action"} == {"kind", "sentence", "remedy"}, code
         assert entry["kind"] in problems.KINDS, code
         assert entry["sentence"].endswith((".", "}")), code
         # One that fixes itself asks for nothing; one action names the action,
@@ -45,3 +45,14 @@ def test_what_a_worker_reports_is_cut_to_the_catalogue():
     assert problems.reported(None) == [] and problems.reported({"code": "disk-low"}) == []
     many = [{"code": "disk-low", "sentence": "s", "remedy": ""}] * 100
     assert len(problems.reported(many)) == problems.MAX_REPORTED
+
+
+def test_an_action_is_one_of_those_the_app_can_take():
+    """A remedy the app can carry out has a button there (ZERO_SETUP 4.6,
+    F16): the catalogue names the action, from the few the app knows; that
+    the app maps each is `test_desktop_pages.py`'s to check."""
+    acted = {code: e["action"] for code, e in problems.CATALOGUE.items() if "action" in e}
+    assert acted, "no remedy has a button"
+    for code, action in acted.items():
+        assert action in problems.ACTIONS, code
+        assert problems.CATALOGUE[code]["kind"] == "one-action", code

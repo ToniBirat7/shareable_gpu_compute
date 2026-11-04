@@ -77,7 +77,7 @@ export function App() {
       </nav>
       <main id="main" className="min-w-0 flex-1 overflow-y-auto">
         <PageGuard key={page}>
-          {page === "machine" && <Machine status={status} onChange={refresh} />}
+          {page === "machine" && <Machine status={status} onChange={refresh} onSettings={() => setPage("settings")} />}
           {page === "network" && <Network status={status} />}
           {page === "pool" && <Pool status={status} />}
           {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}

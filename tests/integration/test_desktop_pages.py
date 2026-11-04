@@ -332,3 +332,32 @@ def test_the_worker_can_be_read_without_a_terminal(desk: Desk) -> None:
     assert shown is not None
     lines = shown.group(1).split("\n")
     assert lines[0] == "line 100" and lines[-1] == "line 299"
+
+
+def test_a_remedy_the_app_can_take_has_a_button(desk: Desk) -> None:
+    """A problem said its remedy as a command to type, even where the app
+    could do it itself (ZERO_SETUP 4.6, F16). The catalogue names the action,
+    and the app does it, asking first where it deletes."""
+    request = desk.home / "clear.request"
+    request.unlink(missing_ok=True)
+    low = {"code": "disk-low", "kind": "one-action", "action": "free-space",
+           "sentence": "1.2 GB is left on the disk this program keeps its files on.",
+           "remedy": "dscp storage clear"}
+    desk.agent(problems=[low])
+    asked = desk.page("This machine", "Free the downloads", press=("Free the downloads",))
+    assert "Delete the downloaded models and datasets?" in asked
+    assert not request.exists(), "one press asks first"
+    desk.page("This machine", "Free the downloads", press=("Free the downloads", "Yes"))
+    assert request.exists()
+    request.unlink()
+    # Every action the catalogue names is one the app does: one it did not
+    # know would be a remedy with no button, said as if it had one.
+    actions = {e["action"] for e in json.loads((ROOT / "daemon" / "problems.json").read_text()).values()
+               if "action" in e}
+    machine = (DESK / "src" / "pages" / "Machine.tsx").read_text()
+    assert actions and all(f'"{a}":' in machine for a in actions), actions
+    # Restarting a worker this app does not run is not offered.
+    failed = {"code": "runtime-failed", "kind": "one-action", "action": "restart-worker",
+              "sentence": "The runtime could not be built.", "remedy": "dscp provision"}
+    desk.agent(problems=[failed])
+    assert "Restart the worker" not in desk.page("This machine", "dscp provision")

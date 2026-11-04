@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /** What is wrong on a machine, as the one catalogue says it
  *  (`daemon/problems.json`): the same code, sentence and remedy the terminal
  *  prints under `dscp status`, so the three surfaces cannot disagree. */
@@ -7,6 +9,8 @@ export interface Problem {
   sentence: string;
   /** The one thing to do, usually a command. Empty when there is nothing. */
   remedy: string;
+  /** What the desktop app can do about it itself, as a button (F16). */
+  action?: string;
 }
 
 // How loud each kind is. One that is fixing itself asks for nothing, so it is
@@ -20,8 +24,13 @@ const TONE: Record<Problem["kind"], string> = {
 /** A machine's problems, one per line with what to do. Draws nothing when
  *  there are none: a healthy machine has no empty box saying so. */
 export function ProblemList({
-  problems, className = "",
-}: { problems: Problem[] | null | undefined; className?: string }) {
+  problems, className = "", act,
+}: {
+  problems: Problem[] | null | undefined;
+  className?: string;
+  /** A control for a problem the surface can fix itself; the app passes it. */
+  act?: (p: Problem) => ReactNode;
+}) {
   if (!problems || problems.length === 0) return null;
   return (
     <ul className={`flex select-text flex-col gap-2 ${className}`} aria-label="Problems">
@@ -37,6 +46,7 @@ export function ProblemList({
               {p.remedy}
             </span>
           )}
+          {act?.(p)}
         </li>
       ))}
     </ul>

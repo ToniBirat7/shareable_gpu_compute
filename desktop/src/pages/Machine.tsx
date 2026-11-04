@@ -2,7 +2,7 @@ import { Pause, Play, Power } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
-import { ProblemList } from "@dash/components/problems";
+import { ProblemList, type Problem } from "@dash/components/problems";
 import { StorageCard, size } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
 import type { CreditEntry, Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
@@ -10,11 +10,14 @@ import { ago, duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
 import { idleWhy, runState, type Tone } from "@dash/lib/words";
 
 import {
-  api, freeSpace, getPool, getSettings, inApp, openUrl, setPaused, startAgent, type LastJob, type LocalStatus,
+  api, freeSpace, getPool, getSettings, inApp, openUrl, restartAgent, setPaused, startAgent, type LastJob,
+  type LocalStatus,
 } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, untilWords, usePoll } from "../parts";
 
-export function Machine({ status, onChange }: { status: LocalStatus | null | undefined; onChange: () => void }) {
+export function Machine({ status, onChange, onSettings }: {
+  status: LocalStatus | null | undefined; onChange: () => void; onSettings?: () => void;
+}) {
   const st = describe(status);
   const live = !!status && status.fresh && !status.stopped;
   const deviceId = live ? status.device_id : "";
@@ -112,7 +115,8 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
               </p>
             ) : null}
             {status?.problems ? (
-              <ProblemList problems={status.problems} className="mt-3 max-w-lg" />
+              <ProblemList problems={status.problems} className="mt-3 max-w-lg"
+                           act={(p) => <Remedy problem={p} local={status} onSettings={onSettings} />} />
             ) : status?.problem ? (
               <p role="alert" className="mt-2 text-[13px] text-[var(--crit)]">{status.problem}</p>
             ) : null}
@@ -322,6 +326,50 @@ function Download({ fetching: f }: { fetching: NonNullable<LocalStatus["fetching
         {what}: <span className="num">{f.total ? `${size(f.bytes)} of ${size(f.total)}` : `${size(f.bytes)} so far`}</span>
       </p>
     </div>
+  );
+}
+
+/** What the app does for each action in the catalogue (`daemon/problems.json`,
+ *  F16): the remedy a terminal prints, done by a button where the app can.
+ *  Every action the catalogue names is here (`test_problems.py`). */
+const REMEDIES: Record<string, { label: string; ask?: string; can: (s: LocalStatus) => boolean; done: string }> = {
+  "free-space": {
+    label: "Free the downloads", ask: "Delete the downloaded models and datasets? A run fetches them again.",
+    can: (s) => !s.job, done: "Asked the worker to free them.",
+  },
+  "restart-worker": { label: "Restart the worker", can: (s) => !!s.managed, done: "Restarting." },
+  "join": { label: "Join again", can: () => true, done: "" },
+};
+
+function Remedy({ problem, local, onSettings }: {
+  problem: Problem; local: LocalStatus; onSettings?: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [said, setSaid] = useState("");
+  const r = problem.action ? REMEDIES[problem.action] : undefined;
+  if (!r || !r.can(local)) return null;
+  const run = () => {
+    setAsking(false);
+    const doing = problem.action === "free-space" ? freeSpace()
+      : problem.action === "restart-worker" ? restartAgent()
+      : Promise.resolve(onSettings?.());
+    doing.then(() => setSaid(r.done)).catch((e) => setSaid(String(e)));
+  };
+  return (
+    <span className="mt-2 flex flex-wrap items-center gap-2">
+      {asking ? (
+        <>
+          <span className="text-[12px] text-[var(--ink-2)]">{r.ask}</span>
+          <button type="button" className="btn btn-primary" onClick={run}>Yes</button>
+          <button type="button" className="btn btn-ghost" onClick={() => setAsking(false)}>No</button>
+        </>
+      ) : (
+        <button type="button" className="btn btn-ghost" onClick={() => (r.ask ? setAsking(true) : run())}>
+          {r.label}
+        </button>
+      )}
+      <span role="status" className="text-[12px] text-[var(--ink-3)]">{said}</span>
+    </span>
   );
 }
 
