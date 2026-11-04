@@ -28,7 +28,7 @@ export default function LossPlot({
   data: Record<string, number>[];
   groups: string[];
   evals: string[];
-  height: number;
+  height: number | "100%";
 }) {
   return (
     <ResponsiveContainer width="100%" height={height}>

@@ -67,7 +67,7 @@ export function App() {
             );
           })}
         </div>
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] p-3">
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] px-3.5 py-3">
           <span className="flex min-w-0 items-center gap-2">
             <Dot tone={st.tone} live={st.live} />
             <span role="status" className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>

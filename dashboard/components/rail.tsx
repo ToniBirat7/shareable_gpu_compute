@@ -124,7 +124,7 @@ export function Rail() {
         })}
       </div>
 
-      <div className="space-y-2.5 border-t border-[var(--line)] p-3">
+      <div className="space-y-2.5 border-t border-[var(--line)] px-3.5 py-3">
         <div>
           <div className="mb-1.5 flex items-baseline justify-between">
             <span className="overline">Pooled VRAM</span>

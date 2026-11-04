@@ -37,11 +37,15 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
  *  computes its own loss, so a single merged series would draw a zigzag between
  *  two curves that are both perfectly fine. */
 export function LossChart({
-  losses, evalLosses, height = 216,
+  losses, evalLosses, height = 216, fill = false,
 }: {
   losses: Record<string, LossCurve>;
   evalLosses?: Record<string, LossCurve>;
   height?: number;
+  /** Grow past `height` to the card's own: beside a taller column the card
+   *  is stretched, and a fixed plot left a blank band under it (108 px on a
+   *  run's page). The parent must be a flex column. */
+  fill?: boolean;
 }) {
   // As numbers: as text, group 10 came before group 2 (U25).
   const byNumber = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
@@ -69,7 +73,7 @@ export function LossChart({
   const stride = losses[groups[0]].stride;
 
   return (
-    <div>
+    <div className={fill ? "flex flex-1 flex-col" : undefined}>
       {(groups.length > 1 || evals.length > 0) && (
         <Legend
           items={[
@@ -84,8 +88,8 @@ export function LossChart({
           ]}
         />
       )}
-      <div style={{ height }}>
-        <LossPlot data={data} groups={groups} evals={evals} height={height} />
+      <div className={fill ? "flex-1" : undefined} style={fill ? { minHeight: height } : { height }}>
+        <LossPlot data={data} groups={groups} evals={evals} height={fill ? "100%" : height} />
       </div>
       {stride > 1 && (
         // Said out loud rather than hidden. The curve is the whole run at

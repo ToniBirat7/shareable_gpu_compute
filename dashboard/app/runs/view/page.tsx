@@ -157,11 +157,12 @@ function Run() {
           <Card
             title="Loss"
             note="Training against held out. The two only mean something next to each other."
+            className="flex flex-col" bodyClass="flex flex-1 flex-col p-4"
           >
             {Object.keys(job.progress.losses ?? {}).length === 0 ? (
               <Empty title="No curve yet" body="It appears once a stage reports its first loss." />
             ) : (
-              <LossChart losses={job.progress.losses} evalLosses={job.progress.eval_losses} />
+              <LossChart losses={job.progress.losses} evalLosses={job.progress.eval_losses} fill />
             )}
           </Card>
         )}
