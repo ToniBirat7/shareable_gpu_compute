@@ -413,3 +413,53 @@ def test_the_window_promises_only_what_stops_it(desk: Desk) -> None:
     desk.agent(problems=[{"code": "fullscreen-blind", **blind}])
     seen = desk.page("This machine", "Pause sharing before you play")
     assert "Stops within seconds on battery or when the card runs hot." in seen
+
+
+# Types a code into Join on Settings, presses Find, and records what the card
+# says after each of `press` (button words), in turn.
+FIND = """(async (code, press) => {
+  const sleep = (t) => new Promise((r) => setTimeout(r, t));
+  const html = () => document.documentElement.outerHTML;
+  [...document.querySelectorAll('nav button')].find((e) => e.textContent.startsWith('Settings')).click();
+  let field;
+  for (let i = 0; i < 80 && !field; i++, await sleep(250))
+    field = [...document.querySelectorAll('main label')].find((l) => l.textContent.startsWith('Join link or code'))
+      ?.querySelector('input');
+  // React reads a typed value from the input event, through the native setter.
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, code);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  const seen = [];
+  for (const words of press) {
+    let button;
+    for (let i = 0; i < 40 && !button; i++, await sleep(250))
+      button = [...document.querySelectorAll('main button')].find((e) => e.textContent.trim().startsWith(words) && !e.disabled);
+    button?.click();
+    await sleep(800);
+    seen.push(html());
+  }
+  return seen;
+})(%s, %s)"""
+
+
+def test_a_code_alone_finds_the_pool_and_joins_on_a_yes(desk: Desk) -> None:
+    """A code was taken only with a typed address, so the pool never appeared
+    in the app with no link (S4). A code alone looks for the pool on the
+    network, shows its four words, and joins only on a yes."""
+    assert BROWSER is not None
+    expr = FIND % (json.dumps("GPU-7X2K-M4QP"), json.dumps(
+        ["Find the pool", "No, they differ", "Find the pool", "Yes, join it", "Leave this pool", "Leave"]))
+    with tempfile.TemporaryDirectory(dir=desk.pool.work) as profile:
+        out = subprocess.run(
+            ["node", str(DOM), BROWSER, profile, desk.url, "Shared compute", "30000", "1100", expr],
+            capture_output=True, timeout=90, check=True,
+        )
+    found, refused, again, joined, _, left = json.loads(out.stdout.decode())
+    assert "Address, if not found" in found
+    assert "paper water dusk ouch" in found and "Physics Lab" in found
+    assert "Are they the words shown beside your code?" in found
+    assert "Your pool" not in found, "joined before a yes"
+    assert "paper water dusk ouch" not in refused
+    assert re.search(r'role="alert"[^>]*>Not joined\. Ask for the link instead', refused)
+    assert "paper water dusk ouch" in again
+    assert "Your pool" in joined and "Physics Lab" in joined
+    assert "Join a pool" in left
