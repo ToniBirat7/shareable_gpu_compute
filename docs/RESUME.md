@@ -102,7 +102,7 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Open and the owner's call: I11, one person holding every row of a served model (reserve a row for newcomers, which costs a lone heavy user one of eight, or lower `max_tokens`).
   Found tonight and recorded: D23 (`request.is_disconnected()` never reports behind the app's HTTP middleware), T13b (no revision pin), T14b (checkpoint interval not sized), W15b (a cancelled job's newest global weights stay).
   On the branch since, not merged yet (the next validation's): I16 (`713d39c`, a served model put to sleep ends what it was answering at once, as a 503) and S17 (`46e1773`, the join link and the worker skip one list of virtual interfaces, `daemon/interfaces.json`).
-  Researched and written into their rows: I17 (readiness is knowable; answering 503 at once is a choice against I3) and I18 (a submit check needs transformers' per-architecture config defaults).
+  Researched and written into their rows: I17 (readiness is knowable; answering 503 at once is a choice against I3), I18 (a submit check needs transformers' per-architecture config defaults) and U19 (a Hub id as `model_name` is fetched into `models/<org>/<name>`, beside a basename copy a machine may already hold; the GOTCHAS entry is half stale).
   M4 (the never-set `migrating` health state) is wire or remove, like D20.
   Also the owner's calls: D20 (arithmetic verification has no producer: wire it or remove it) and S20's `status.json` (the app reads it from an agent that may run as another user, so it cannot simply be 0600).
   D23 was measured harmless (the stream's subscriber still goes at the next keepalive write); T17 was already fixed by `1b5a192`.
