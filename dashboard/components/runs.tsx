@@ -5,7 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Card, Chip } from "@/components/ui";
 import { counted, lossText, runState, served, stepWords, workerSentence } from "@/lib/words";
 import {
-  ago, compact, nodeColors, runRank, type Attendance, type Fleet, type Job, type Worker,
+  ago, nodeColors, runRank, type Attendance, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 
 /** What to assume when nothing has been measured yet.
