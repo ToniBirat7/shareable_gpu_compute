@@ -36,6 +36,6 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
 - E2E without a second machine: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach|eval` (`reach` = a real firewall, `eval` = post-training evaluation); a shaped gigabit
   switch `netns_switch.py [--train|--drill]`; the pilot's week in 25 minutes `netns_pilot.py` (run it after any
   scheduler, barrier or credit change; `--takeover` after any change to D37's election, follow or copy).
-- Faults, one at a time: `uv run scripts/ops/netns_chaos.py --scenario 1..8|all` (stop budget, full disk, a tenant on the card, flapping link, coordinator
-  killed and reclaimed, a file damaged at rest, clock skew, a group lost mid-span). It runs `DSCP_WORKER`, or the checkout's debug build.
+- Faults, one at a time: `uv run scripts/ops/netns_chaos.py --scenario 1..9|all` (stop budget, full disk, a tenant on the card, flapping link, coordinator
+  killed and reclaimed, a file damaged at rest, clock skew, a group lost mid-span, a spot-check made and judged). It runs `DSCP_WORKER`, or the checkout's debug build.
 - A slow uplink, binary against binary: `uv run scripts/ops/netns_uplink.py --binary master=PATH --binary branch=PATH [--steps 100] [--repeat 2]` runs the pilot's job with node-a behind 5 Mbit/s and 130 ms (Tailscale's relay) and prints node-a's barrier wait beyond the floor per run. GPU: a night window only.

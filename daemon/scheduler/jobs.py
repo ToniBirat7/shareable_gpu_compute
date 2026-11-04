@@ -223,6 +223,10 @@ SYNC_DEADLINE_S = 300.0
 # thing #31 exists to stop. The traffic argument that motivates a large H does
 # not bind either - the payload is one LoRA adapter, about 1.86 MB, not a model.
 DEFAULT_SYNC_EVERY = 20
+# The worker's `--checkpoint-every` (worker/src/main.rs), which a job that does
+# not sync commits on: the frozen checkpoint a recovery leaves is the only
+# weights such a claim can be checked against (D20).
+CHECKPOINT_EVERY = 20
 
 
 @dataclass
@@ -5185,6 +5189,9 @@ class Assignment:
     lora_rank: int = 8
     lora_alpha: int = 16
     lora_dropout: float = 0.0
+    # D20. How often this stage commits to its boundary activation for a
+    # spot-check (D14), and 0 for none: see `_commit_every`.
+    commit_every: int = 0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -5229,6 +5236,21 @@ def _dialable(
         stages[listen_at].node_id,
         _port_of(reports, j, listen_at),
     )
+
+
+def _commit_every(job: Job, stage_index: int) -> int:
+    """How often a stage commits to what it computed (D14, D20), or 0.
+
+    Stage 0 only: a verifier recomputes from the embedding, and a later stage's
+    input is its neighbour's output. A LoRA job only: a verifier rebuilds the
+    base model and the adapter the claim names, and a full-weight stage
+    recomputed that way is a different model, whose honest work would fail.
+    And on the steps a claim can be checked at: an outer sync's boundary, or
+    the step after a checkpoint, which a recovery freezes (`_checkpoint_at`).
+    """
+    if stage_index != 0 or job.mode != "lora" or job.generate:
+        return 0
+    return job.sync_every if job.sync_every > 0 else CHECKPOINT_EVERY
 
 
 def _link_owners(
@@ -5836,6 +5858,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     generate=job.generate,
                     eval_every=job.eval_every,
                     sync_every=job.sync_every,
+                    commit_every=_commit_every(job, i),
                     lr_schedule=job.lr_schedule,
                     decay_steps=job.decay_steps,
                     warmup_steps=job.warmup_steps,
