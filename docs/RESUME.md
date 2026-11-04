@@ -132,6 +132,13 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Then the installed design skills, applied: labels at 11 px at least, live regions, Enter that does not send while an input method composes, 44 px targets on touch screens only, form answers under their fields, the loss plot loaded after the page (the Desk 302 to 205 kB gzipped).
   The full suite's hang was a test whose client hung up at a fixed time and raced the line under load (`d015d9f`); pytest 2310, page tests 45.
   U44 (the eight machine colours fail colour-blind separation, and five are status colours) is measured and waits for the owner's choice of three options.
+  The owner chose (a), the same colour families on shades away from the status colours (`bdba9cc`, every gate of the dataviz validator in both themes), and left the console's look and the Desk's columns to us: sentence-case labels, a hairline shadow, no entrance fades, and the Desk in three rows whose columns meet (`13d55ee`).
+  The evening, still no GPU (head `3281fa6`, 62 ahead of master): the routes the UX plan needed and their pages, F2 (a job's timeline from the coordinator's record), F5 (the machines on a job, now and before, at their group's steps per hour), F6 (invitations listed, with a chosen lifetime, and Take back), F8 (Preview: the split, memory per machine, the cost or the refusal, and no job made), F10 (when a job was submitted and who it bills) and F20 (why a free machine has no work).
+  `/participants` carries no rate, as the UX plan assumed: a pipeline group steps together, so a machine's rate is its group's.
+  The coordinator's reasons say "2 machines" and "group 1", not "machine(s)" (`e117d67`).
+  pytest 2326, page tests 50.
+  Daemon changes for tonight's validation, beside the earlier ones: the job timeline, `submitted_at` and `submitter`, `GET` and `DELETE /invites`, `POST /jobs/plan`, `idle_reason`, the plural reasons.
+  The desktop's Phase D (F17 to F20, F22) is a second agent's work on `claude/desk`, rebased onto the branch when it reports.
 
 ### Phase 2: after the verdict
 
