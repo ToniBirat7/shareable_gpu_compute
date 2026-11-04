@@ -171,8 +171,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
 
       {status && <RecentRuns local={status} />}
 
-      {live && <StorageCard className="mt-4" storage={status.storage} />}
-      {live && <FreeSpace local={status} />}
+      {live && <StorageCard className="mt-4" storage={status.storage} action={<FreeSpace local={status} />} />}
     </Frame>
   );
 }
@@ -342,7 +341,7 @@ function FreeSpace({ local }: { local: LocalStatus }) {
   const busy = !!local.job;
   if (bytes === 0 && !said && !waiting) return null;
   return (
-    <div className="card mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--line)] pt-3">
       <p role="status" className="min-w-0 flex-1 text-[12px] leading-snug text-[var(--ink-3)]">
         {asking ? "Delete the downloaded models and datasets? A run fetches them again when it needs them."
           : waiting ? "Asked the worker to free them."

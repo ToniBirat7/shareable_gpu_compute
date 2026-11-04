@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { Card, Chip, Empty } from "@/components/ui";
 
 /** What `dscp storage` prints, as the worker publishes it: to its own status
@@ -37,13 +39,14 @@ export function size(bytes: number): string {
 
 /** One machine's folders: what each is, what it costs, and what may go.
  *
- *  Read-only on purpose. Clearing and moving are `dscp storage clear` and
- *  `dscp storage move`, which refuse while a job runs; a button here would be
- *  a second place for that rule to be wrong.
+ *  The card changes nothing itself. Clearing and moving are `dscp storage
+ *  clear` and `dscp storage move`, which refuse while a job runs. The app's
+ *  "Free N GB" goes in `action` (F22): it only asks the machine's own agent,
+ *  which clears under that same rule, so the rule is still in one place.
  */
 export function StorageCard({
-  storage, className = "",
-}: { storage: StorageReport | null | undefined; className?: string }) {
+  storage, className = "", action,
+}: { storage: StorageReport | null | undefined; className?: string; action?: ReactNode }) {
   if (!storage) {
     return (
       <Card title="Storage" className={className}>
@@ -113,6 +116,7 @@ export function StorageCard({
           </li>
         ))}
       </ul>
+      {action}
     </Card>
   );
 }
