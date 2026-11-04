@@ -18,6 +18,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 
+import { KeysCard } from "@/components/keys";
+import { useOwner } from "@/components/operator";
 import { Card, Empty, Page } from "@/components/ui";
 import { BASE, operatorToken } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -56,6 +58,7 @@ function refusal(status: number, message: string, hasKey = false): string {
 }
 
 export default function Chat() {
+  const owner = useOwner();
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -320,6 +323,8 @@ export default function Chat() {
             )}
           </form>
         </Card>
+
+        {owner === true && <KeysCard model={chosen} />}
       </div>
     </Page>
   );

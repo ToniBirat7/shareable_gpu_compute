@@ -720,6 +720,37 @@ def test_a_finished_job_says_how_it_scored_on_both_its_pages(tmp_path: Path) -> 
         assert re.search(r"Evaluation\s+scored by a machine of the pool once the run finished\s+Not evaluated yet\.", shown)
 
 
+def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:
+    """A key for the served models was `dscp coordinator key add` in a
+    terminal, so an owner handed out the operator token, which opens
+    everything (F12)."""
+    with DemoPool(tmp_path, seed=False) as p:
+        said = p.measure("/chat/", (
+            "(async () => {"
+            " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+            " const field = () => document.querySelector('input[placeholder=\"a name you will recognise\"]');"
+            " for (let i = 0; i < 200 && !(field() && Object.keys(field()).some((k) => k.startsWith('__reactProps'))); i++)"
+            " await sleep(50);"
+            " Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field(), 'asha');"
+            " field().dispatchEvent(new Event('input', {bubbles: true}));"
+            " await sleep(100);"
+            " const button = (t) => [...document.querySelectorAll('button')].find((b) => b.textContent === t);"
+            " button('Make a key').click();"
+            " for (let i = 0; i < 200 && !document.body.innerText.includes('Copy it now'); i++) await sleep(50);"
+            " const codes = [...document.querySelectorAll('code')].map((c) => c.textContent);"
+            " button('Take back').click();"
+            " for (let i = 0; i < 200 && !document.body.innerText.includes('Taken back'); i++) await sleep(50);"
+            " return [codes, document.body.innerText.includes('Taken back'),"
+            " document.body.innerText.includes('Copy it now')];"
+            "})()"), "Keys")
+        keys = p.api.get("/keys").json()["keys"]
+    codes, taken, still = said
+    assert len(codes) == 2 and codes[1].count(codes[0]) == 1, codes
+    assert f'base_url="{p.url}/v1"' in codes[1]
+    assert taken and not still
+    assert [(k["name"], bool(k["revoked_at"])) for k in keys] == [("asha", True)]
+
+
 def test_an_invitation_handed_out_can_be_taken_back(tmp_path: Path) -> None:
     """An invitation lived only in the coordinator's store: once handed out, a
     code on a projector let machines in for the day whatever happened in the
