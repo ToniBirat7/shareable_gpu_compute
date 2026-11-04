@@ -487,6 +487,21 @@ CREATE TABLE IF NOT EXISTS links (
     at    REAL NOT NULL,
     PRIMARY KEY (src, dst)
 );
+
+-- Each change of a job's state, and who made it (F2). The audit channel says
+-- the same, but it is a log file, rotated, that nothing can ask a question
+-- of: a run that slept, woke, was recovered and revived read on every page
+-- like one that never stopped. `was` is 'new' for a job's first; `actor` is
+-- 'operator', 'dispatcher' or the node whose report made the change.
+CREATE TABLE IF NOT EXISTS job_events (
+    job_id  TEXT NOT NULL,
+    at      REAL NOT NULL,
+    was     TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    actor   TEXT NOT NULL DEFAULT '',
+    why     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS job_events_by_job ON job_events (job_id, at);
 """
 
 
@@ -1101,7 +1116,9 @@ class Store:
                     job.reason, float(getattr(job, "reason_at", 0.0)),
                     json.dumps(getattr(job, "problem", {})),
                     json.dumps(list(job.warnings)),
-                    profile_to_json(job.profile), plan_to_json(job.plan), now, now,
+                    # Created when it was submitted, which the job says (F10).
+                    profile_to_json(job.profile), plan_to_json(job.plan),
+                    getattr(job, "submitted_at", 0.0) or now, now,
                 ),
             )
             self._db.commit()
@@ -1530,6 +1547,29 @@ class Store:
                 "ORDER BY started_at DESC LIMIT 1", (node_id,),
             ).fetchone()
         return str(row["session_id"]) if row else None
+
+    def add_job_event(
+        self, job_id: str, at: float, was: str, kind: str, actor: str, why: str,
+    ) -> None:
+        """One change of a job's state, as `job_events` keeps it."""
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO job_events (job_id, at, was, kind, actor, why) "
+                "VALUES (?, ?, ?, ?, ?, ?)", (job_id, at, was, kind, actor, why),
+            )
+            self._db.commit()
+
+    def job_events(self, job_id: str) -> list[dict[str, Any]]:
+        """A job's changes of state, oldest first, as `GET .../timeline` says them."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT at, was, kind, actor, why FROM job_events WHERE job_id = ? "
+                "ORDER BY at, rowid", (job_id,),
+            ).fetchall()
+        return [
+            {"at": r["at"], "was": r["was"], "kind": r["kind"], "by": r["actor"], "why": r["why"]}
+            for r in rows
+        ]
 
     def leave_job(self, job_id: str, at: float) -> int:
         """The job is over, so nobody is in it any more. Returns rows closed."""

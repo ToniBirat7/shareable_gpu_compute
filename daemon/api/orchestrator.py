@@ -1342,6 +1342,10 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "problem": problem_now(job),
         "warnings": list(job.warnings),
         "layers": job.profile.num_layers,
+        # When it was asked for, and the credit account it was asked for by:
+        # None for an anonymous job, which nobody is charged for (F10).
+        "submitted_at": job.submitted_at,
+        "submitter": job.submitter_id,
         "restarts": job.restarts,
         "resume_step": job.resume_step,
         # Said as a fact on the page (4.8): asleep since when, resuming from
@@ -1821,6 +1825,25 @@ def get_job(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return _job_json(job)
+
+
+@router.get("/jobs/{job_id}/timeline")
+def job_timeline(job_id: str) -> dict[str, Any]:
+    """What happened to a job, and who made it happen (F2).
+
+    `{job_id, events: [{at, was, kind, by, why}]}`, oldest first: one per
+    change of state. `kind` is the state entered (`queued`, `admitted`,
+    `planned`, `running`, `draining`, `hibernating`, `done`, `failed`,
+    `cancelled`, `rejected`) and `was` the state left, `new` for the first; a
+    wake reads as `was: hibernating`, a recovery as `was: running, kind:
+    admitted`. `by` is `operator`, `dispatcher` or the node whose report made
+    the change, and `why` the job's reason as it stood. Open, as the job is:
+    every word in it is already on the job's page as it happens.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    return {"job_id": job_id, "events": _jobs.timeline(job)}
 
 
 @router.post("/jobs/{job_id}/eval")

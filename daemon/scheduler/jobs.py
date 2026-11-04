@@ -379,6 +379,10 @@ class Job:
     # for hours of training after it. Stamped by `_persist`, not by each of the
     # places that write a reason.
     reason_at: float = 0.0
+    # When it was submitted, on the wall clock (F10). The store has written it
+    # as `created_at` from the first; nothing read it back, so no page could say
+    # when a job was asked for.
+    submitted_at: float = 0.0
     # Why it cannot be placed, from the one catalogue (`daemon/problems.py`),
     # with the `reason` it was said beside: it stands only while that is still
     # the job's reason (`problem_now`).
@@ -591,6 +595,9 @@ class JobQueue:
         self._audited: dict[str, JobState] = {}
         # The reason each job was last persisted with, for `reason_at`.
         self._reasoned: dict[str, str] = {}
+        # Each job's changes of state when there is no store to keep them in
+        # (`timeline`); with one, `job_events` is the record.
+        self._events: dict[str, list[dict[str, Any]]] = {}
         # The outer step each job was at in a copy of the pool's state this
         # queue was started on (`started_from_copy`), and nothing otherwise.
         self._copied: dict[str, int] = {}
@@ -709,6 +716,7 @@ class JobQueue:
                 eval_deadline=float(row.get("eval_deadline") or 0.0),
                 eval_candidates=json.loads(row.get("eval_candidates") or "[]"),
                 state=JobState(row["state"]), reason=row["reason"],
+                submitted_at=float(row.get("created_at") or 0.0),
                 problem=json.loads(row.get("problem") or "{}"),
                 plan=rec["plan"], warnings=rec["warnings"],
                 progress=JobProgress.restore(
@@ -768,18 +776,45 @@ class JobQueue:
             self.store.leave_job(job.job_id, time.time())
 
     @guarded
-    def _audit_transition(self, job: Job) -> None:
+    def _audit_transition(self, job: Job, by: str | None = None) -> None:
+        """Record a change of state, once, with who made it (F2).
+
+        `by` is said where it is known: the operator's routes and a stage's
+        report pass it. Otherwise a job's first state is the operator's, who
+        submitted it, and every later one the dispatcher's, whose loop and
+        planner make all the changes nobody asked for.
+        """
         was = self._audited.get(job.job_id)
         if was is job.state:
             return
         self._audited[job.job_id] = job.state
+        actor = by or ("operator" if was is None else "dispatcher")
         audit().info(
             "job state changed",
             job_id=job.job_id, was=was.value if was else "new", now=job.state.value,
-            reason=job.reason, model=job.model_name,
+            reason=job.reason, model=job.model_name, by=actor,
             steps_done=_steps_done(job), restarts=job.restarts,
             nodes=sorted(job.progress.stages),
         )
+        at, left = time.time(), was.value if was else "new"
+        if self.store is None:
+            self._events.setdefault(job.job_id, []).append({
+                "at": at, "was": left, "kind": job.state.value, "by": actor, "why": job.reason,
+            })
+        else:
+            self.store.add_job_event(job.job_id, at, left, job.state.value, actor, job.reason)
+
+    @guarded
+    def timeline(self, job: Job) -> list[dict[str, Any]]:
+        """A job's changes of state, oldest first: `{at, was, kind, by, why}`.
+
+        `kind` is the state entered and `was` the one left ('new' for the
+        first); `by` is 'operator', 'dispatcher' or a node id; `why` the job's
+        reason as it stood. A job older than the record has none.
+        """
+        if self.store is None:
+            return list(self._events.get(job.job_id, []))
+        return self.store.job_events(job.job_id)
 
     @guarded
     def submit(
@@ -858,6 +893,7 @@ class JobQueue:
             # read, so the record says what was decided - and so an operator can
             # force lab-only for a public job too.
             tier1_only=tier1_only or dataset_privacy != "public",
+            submitted_at=time.time(),
         )
         self._jobs[job.job_id] = job
         self._persist(job)
@@ -1208,8 +1244,9 @@ class JobQueue:
             job.state = JobState.RUNNING
             if was is not JobState.RUNNING:
                 log.info("job running", job_id=job.job_id, first_report_from=node_id)
+        # Whatever changed, the report did, and the stage that sent it is named.
+        self._audit_transition(job, by=node_id)
         if job.state in TERMINAL:
-            self._audit_transition(job)
             self.settle(job)
         # What a report changed and nothing else: a keepalive rewrote every
         # stage row, every curve point and every answer, under the lock (D13).
@@ -1725,7 +1762,7 @@ class JobQueue:
             "job cancelled", job_id=job.job_id, was=previous.value,
             reason=job.reason, steps=_steps_done(job),
         )
-        self._audit_transition(job)
+        self._audit_transition(job, by="operator")
         self.settle(job, at=at)
         self._persist(job, progress=True)
         return job
@@ -1766,7 +1803,7 @@ class JobQueue:
         job.asleep_since = time.time()
         job.handed_out_at = None
         job.last_report_at = None
-        self._audit_transition(job)
+        self._audit_transition(job, by="operator")
         self._persist(job, progress=True)
         log.warning("job revived", job_id=job.job_id, resume_step=job.resume_step, why=why)
         return None

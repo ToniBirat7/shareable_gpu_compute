@@ -23,6 +23,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
 | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
+| `GET /jobs/{id}/timeline` | each change of the job's state, when, by whom and why (F2) |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
 | `GET /events` | live `job_progress` events, including the reporting group's `throughput` |
 | `GET /jobs/{id}/credits`, `GET /credits`, `GET /credits/{node}` | D14 settlement, **in FLOPs** |
@@ -57,6 +58,26 @@ In `GET /api/v1/credits`, `net` sums the entries of jobs with a submitter, and a
 A job nobody submitted pays the pool and bills no one (D22), so its credit is `unbilled`, apart from the net.
 
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
+
+## A job's timeline (F2)
+
+    GET /api/v1/jobs/{job_id}/timeline      (open, as the job is)
+
+    {"job_id": "3f1c9a0b7d2e", "events": [
+      {"at": 1793788943.22, "was": "new", "kind": "queued", "by": "operator", "why": ""},
+      {"at": 1793788943.23, "was": "queued", "kind": "admitted", "by": "dispatcher",
+       "why": "anchored on 2 Tier 1 machine(s)"},
+      {"at": 1793788943.24, "was": "admitted", "kind": "planned", "by": "dispatcher", "why": "..."},
+      {"at": 1793789011.80, "was": "planned", "kind": "running", "by": "lab-a", "why": "..."},
+      {"at": 1793792400.00, "was": "running", "kind": "cancelled", "by": "operator",
+       "why": "wrong dataset"}]}
+
+One event per change of state, oldest first.
+`kind` is the state entered and `was` the state left (`new` for the first): a wake reads as `was: hibernating`, a recovery as `was: running` into `admitted`.
+`by` is `operator` (submit, cancel, revive), the node whose report made the change (a stage's first step, a failure, the end), or `dispatcher` for everything its loop and planner decide.
+`why` is the job's reason as it stood.
+Kept in the store's `job_events`, the same record as the `dscp.audit` channel's `job state changed` lines, which now carry `by` too; a job older than the table has no events.
+The job itself carries `submitted_at` (wall clock, the store's `created_at`) and `submitter`, the credit account it was submitted for, `null` for an anonymous job (F10).
 
 ## Reviving a rejected job
 

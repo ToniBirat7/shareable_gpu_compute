@@ -128,6 +128,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/dispatcher"): ANYONE,
     ("GET", f"{V1}/jobs"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}"): ANYONE,
+    ("GET", f"{V1}/jobs/{{job_id}}/timeline"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/eval"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/credits"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/participants"): ANYONE,
