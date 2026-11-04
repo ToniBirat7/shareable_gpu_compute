@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 
 /** A page. One eyebrow, one large title, one line of lede, and the work.
  *
@@ -13,20 +13,20 @@ export function Page({
 }) {
   return (
     <div className="mx-auto max-w-[1460px] px-6 py-8 lg:px-9">
-      <header className="rise mb-7 flex flex-wrap items-end justify-between gap-5">
+      <header className="mb-7 flex flex-wrap items-end justify-between gap-5">
         <div className="min-w-0 max-w-3xl">
           <div className="overline">{eyebrow}</div>
-          <h1 className="display mt-2.5 text-[38px] text-[var(--ink)] lg:text-[46px]">{title}</h1>
+          <h1 className="display mt-2.5 text-[30px] text-[var(--ink)] lg:text-[36px]">{title}</h1>
           {lede && (
             <p className="mt-3 max-w-[72ch] text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>
           )}
           {notes && (
             <details className="group mt-3 max-w-[72ch]">
-              <summary className="focusable reach inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
+              <summary className="focusable reach inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[13px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
                 <span aria-hidden className="inline-block transition-transform group-open:rotate-90">&#9656;</span>
                 How this works
               </summary>
-              <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{notes}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-[var(--ink-2)]">{notes}</p>
             </details>
           )}
         </div>
@@ -38,16 +38,15 @@ export function Page({
 }
 
 export function Card({
-  title, note, right, className = "", bodyClass = "p-4", rack = false, delay = 0,
+  title, note, right, className = "", bodyClass = "p-4", rack = false,
   footer, children,
 }: {
   title?: ReactNode; note?: ReactNode; right?: ReactNode; className?: string;
-  bodyClass?: string; rack?: boolean; delay?: number; footer?: ReactNode; children: ReactNode;
+  bodyClass?: string; rack?: boolean; footer?: ReactNode; children: ReactNode;
 }) {
   return (
     <section
-      className={`card rise ${rack ? "rack" : ""} ${className}`}
-      style={{ animationDelay: `${delay}ms` }}
+      className={`card ${rack ? "rack" : ""} ${className}`}
     >
       {(title || right) && (
         // Wraps rather than squeezes: on a phone the chips on the right used to
@@ -55,7 +54,7 @@ export function Card({
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[var(--line)] px-4 py-2.5">
           <div className="min-w-0">
             {title && <h2 className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</h2>}
-            {note && <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)] [overflow-wrap:anywhere]">{note}</p>}
+            {note && <p className="mt-0.5 text-[12px] leading-snug text-[var(--ink-muted)] [overflow-wrap:anywhere]">{note}</p>}
           </div>
           {/* Capped at the card's width, so a row of chips wraps inside it
               rather than pushing the page sideways (46 px at 320 px). */}
@@ -87,19 +86,19 @@ const TONE = {
 /** When the answer is one number, it is a number set large with its unit
  *  beside it, not a chart of one bar. */
 export function Stat({
-  label, value, unit, sub, tone = "ink", delay = 0,
+  label, value, unit, sub, tone = "ink",
 }: {
   label: string; value: ReactNode; unit?: string; sub?: ReactNode;
-  tone?: keyof typeof TONE; delay?: number;
+  tone?: keyof typeof TONE;
 }) {
   return (
-    <div className="card rack rise p-3.5" style={{ animationDelay: `${delay}ms` }}>
+    <div className="card rack p-3.5">
       <div className="overline">{label}</div>
       <div className="mt-2 flex items-baseline gap-1.5">
         <span className={`num text-[27px] font-semibold leading-none ${TONE[tone]}`}>{value}</span>
-        {unit && <span className="text-[11.5px] font-medium text-[var(--ink-muted)]">{unit}</span>}
+        {unit && <span className="text-[12px] font-medium text-[var(--ink-muted)]">{unit}</span>}
       </div>
-      {sub && <div className="mt-1.5 text-[11.5px] leading-snug text-[var(--ink-3)]">{sub}</div>}
+      {sub && <div className="mt-1.5 text-[12px] leading-snug text-[var(--ink-3)]">{sub}</div>}
     </div>
   );
 }
@@ -113,10 +112,16 @@ const CHIP = {
   neutral: "bg-[var(--surface-3)] text-[var(--ink-3)]",
 } as const;
 
+/** A word of state, in sentence case whatever it was given: a chip was
+ *  capitals by CSS, so its words were written in lower case, some of them
+ *  straight from the API ("healthy", an end reason). */
 export function Chip({
   tone = "neutral", children,
 }: { tone?: keyof typeof CHIP; children: ReactNode }) {
-  return <span className={`chip ${CHIP[tone]}`}>{children}</span>;
+  const parts: ReactNode[] = Array.isArray(children) ? children : [children];
+  const [first, ...rest] = parts;
+  const lead = typeof first === "string" && first ? first[0].toUpperCase() + first.slice(1) : first;
+  return createElement("span", { className: `chip ${CHIP[tone]}` }, lead, ...rest);
 }
 
 /** The span bar: a range cut into pieces, each piece coloured by who holds it.
@@ -173,9 +178,9 @@ export function Empty({
       {/* A message, not a section: as an h3 it sat under an h1 with no h2
           between them on Chat and Mine, a skipped level to a screen reader. */}
       <p className="text-[14px] font-semibold text-[var(--ink-2)]">{title}</p>
-      <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[var(--ink-muted)]">{body}</p>
+      <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--ink-muted)]">{body}</p>
       {hint && (
-        <div translate="no" className="num mt-3.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1.5 text-[11.5px] text-[var(--ink-3)]">
+        <div translate="no" className="num mt-3.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1.5 text-[12px] text-[var(--ink-3)]">
           {hint}
         </div>
       )}
@@ -189,7 +194,7 @@ export function Empty({
 export function Stale({ error }: { error: unknown }) {
   if (!error) return null;
   return (
-    <p role="status" className="mb-4 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+    <p role="status" className="mb-4 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
       The coordinator did not answer the last refresh. This is what it said before, and the
       page asks again by itself.
     </p>
@@ -214,8 +219,8 @@ export function Row({
     // Wraps rather than truncating the label: a long value ("adapters over a
     // frozen base") cut "Workload" to "Wor..." at 320 px. The value keeps right.
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 border-b border-[var(--line)] py-1.5 last:border-0">
-      <span className="min-w-0 truncate text-[12px] text-[var(--ink-2)]">{label}</span>
-      <span className={`num ml-auto shrink-0 text-[12px] ${TONE[tone]}`}>{value}</span>
+      <span className="min-w-0 truncate text-[13px] text-[var(--ink-2)]">{label}</span>
+      <span className={`num ml-auto shrink-0 text-[13px] ${TONE[tone]}`}>{value}</span>
     </div>
   );
 }

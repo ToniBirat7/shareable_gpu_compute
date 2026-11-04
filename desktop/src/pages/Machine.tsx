@@ -68,12 +68,12 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
 
   return (
     <Frame eyebrow="This machine" title={device?.display_name ?? status?.node_id ?? "This machine"}>
-      <section className="card rack rise relative overflow-hidden">
+      <section className="card rack relative overflow-hidden">
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-6 px-6 py-6">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <Dot tone={st.tone} live={st.live} />
-              <span className="overline">{live ? `worker ${status.version}` : "worker"}</span>
+              <span className="overline">{live ? `Worker ${status.version}` : "Worker"}</span>
             </div>
             <div className="display mt-3 text-[46px] leading-none"
                  style={{ color: `var(--${st.tone === "neutral" ? "ink" : st.tone})` }}>
@@ -82,14 +82,14 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
             <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
             {live && status.runtime_build ? <Build build={status.runtime_build} /> : null}
             {live && status.aligned_from ? (
-              <p className="mt-2 max-w-lg text-[12px] text-[var(--ink-3)]">
+              <p className="mt-2 max-w-lg text-[13px] text-[var(--ink-3)]">
                 Updated itself from {status.aligned_from} to {status.version}, the version the pool runs.
               </p>
             ) : null}
             {status?.problems ? (
               <ProblemList problems={status.problems} className="mt-3 max-w-lg" />
             ) : status?.problem ? (
-              <p role="alert" className="mt-2 text-[12px] text-[var(--crit)]">{status.problem}</p>
+              <p role="alert" className="mt-2 text-[13px] text-[var(--crit)]">{status.problem}</p>
             ) : null}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
@@ -102,7 +102,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
           </div>
         </div>
         {live && (
-          <div className="grid grid-cols-3 border-t border-[var(--line)] bg-[var(--surface-2)] text-[11.5px]">
+          <div className="grid grid-cols-3 border-t border-[var(--line)] bg-[var(--surface-2)] text-[12px]">
             <Meta label="GPU" value={shortGpu(status.gpu_name) || "none found"} />
             <Meta label="Coordinator" value={status.orchestrator.replace(/^https?:\/\//, "")} />
             <Meta label="Last contact" value={status.connected ? clock(status.last_contact) : `lost, last ${clock(status.last_contact)}`} />
@@ -111,19 +111,19 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
       </section>
 
       <div className="mt-4 grid grid-cols-3 gap-3">
-        <Stat label="GPU memory free at start" delay={60}
+        <Stat label="GPU memory free at start"
               value={live ? status.vram_free_gb.toFixed(1) : "-"} unit={live ? `of ${status.vram_total_gb.toFixed(1)} GB` : undefined}
               sub={live ? <div className="mt-2"><Gauge free={status.vram_free_gb} total={status.vram_total_gb} /></div> : "No worker running."} />
-        <Stat label="Time shared" delay={120} tone="signal"
+        <Stat label="Time shared" tone="signal"
               value={totals ? duration(totals.attached_seconds) : "-"}
               sub={totals ? `${totals.sessions} session${totals.sessions === 1 ? "" : "s"}, ${totals.jobs} job${totals.jobs === 1 ? "" : "s"}` : "Appears once this machine has enrolled."} />
-        <Stat label="Credits earned" delay={180} tone="good"
+        <Stat label="Credits earned" tone="good"
               value={totals ? totals.credits.toFixed(3) : "-"}
               sub={totals ? `${totals.verified_credits.toFixed(3)} verified` : "Earned per useful step."} />
       </div>
 
       <div className="mt-4 grid grid-cols-5 gap-3">
-        <Card className="col-span-3" delay={240} title="Current work"
+        <Card className="col-span-3" title="Current work"
               note={status?.job ? `job ${status.job.job_id}` : undefined}
               right={job && <Chip tone={runState(job).tone}>{runState(job).label}</Chip>}>
           {status?.job && live ? <Work local={status} job={job ?? undefined} /> : (
@@ -132,14 +132,14 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
                                 : "When a job fits this GPU, the stage it holds and its loss appear here."} />
           )}
         </Card>
-        <Card className="col-span-2" delay={300} title="This week" note="When this machine was attached">
+        <Card className="col-span-2" title="This week" note="When this machine was attached">
           {history ? <Timeline sessions={history.sessions} now={now} /> : (
             <Empty title="No history yet" body="Sessions appear after the first time this machine joins the pool." />
           )}
         </Card>
       </div>
 
-      {live && <StorageCard className="mt-4" delay={360} storage={status.storage} />}
+      {live && <StorageCard className="mt-4" storage={status.storage} />}
     </Frame>
   );
 }
@@ -183,7 +183,7 @@ function Work({ local, job }: { local: LocalStatus; job?: Job }) {
   return (
     <div className="space-y-4">
       <div>
-        <div className="mb-1.5 flex items-baseline justify-between text-[11.5px]">
+        <div className="mb-1.5 flex items-baseline justify-between text-[12px]">
           <span className="text-[var(--ink-2)]">
             <span className="text-[var(--ink)]">{j.model}</span> - {j.mode}
           </span>
@@ -204,7 +204,7 @@ function Work({ local, job }: { local: LocalStatus; job?: Job }) {
       <div>
         <div className="mb-1 flex items-baseline justify-between">
           <span className="overline">{j.mode === "generate" ? "tokens" : "loss"}</span>
-          {last && <span className="num text-[12px] text-[var(--ink)]">{last.loss.toFixed(4)}</span>}
+          {last && <span className="num text-[13px] text-[var(--ink)]">{last.loss.toFixed(4)}</span>}
         </div>
         <Sparkline points={curve} />
       </div>

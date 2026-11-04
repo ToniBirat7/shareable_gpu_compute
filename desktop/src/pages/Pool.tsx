@@ -32,22 +32,22 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
   return (
     <Frame eyebrow="Pool" title="The pool" lede="Every machine lending a GPU, and what they are working on together.">
       <div className="grid grid-cols-3 gap-3">
-        <Stat label="Machines" value={fleet ? String(fleet.count) : "-"} sub={fleet ? `${fleet.dispatchable} ready for work` : undefined} delay={0} />
+        <Stat label="Machines" value={fleet ? String(fleet.count) : "-"} sub={fleet ? `${fleet.dispatchable} ready for work` : undefined} />
         <Stat label="Pooled GPU memory" value={fleet ? poolable(workers).toFixed(1) : "-"} unit={fleet ? "GB" : undefined} tone="signal"
-              sub="free on machines that can take a stage" delay={60} />
+              sub="free on machines that can take a stage" />
         <Stat label="Jobs running" value={jobs ? String(running) : "-"} tone="good"
-              sub={jobs ? `${jobs.jobs.length} in total` : undefined} delay={120} />
+              sub={jobs ? `${jobs.jobs.length} in total` : undefined} />
       </div>
 
       <div className="mt-4 grid grid-cols-5 gap-3">
-        <Card className="col-span-2" delay={180} title="Machines" bodyClass="p-0">
+        <Card className="col-span-2" title="Machines" bodyClass="p-0">
           {workers.length ? (
             <ul>
               {workers.map((w) => (
                 <li key={w.node_id} className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-2.5 last:border-0">
                   <span className="h-6 w-1 shrink-0 rounded-sm" style={{ background: nodeColor(w.node_id) }} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12.5px] text-[var(--ink)]">
+                    <div className="truncate text-[13px] text-[var(--ink)]">
                       {w.node_id}{w.node_id === me && <span className="ml-1.5 text-[var(--ink-muted)]">(this one)</span>}
                     </div>
                     <div className="num truncate text-[11px] text-[var(--ink-3)]">
@@ -66,7 +66,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
           )}
         </Card>
 
-        <Card className="col-span-3" delay={240} title="Jobs" bodyClass="p-0">
+        <Card className="col-span-3" title="Jobs" bodyClass="p-0">
           {active.length + recent.length ? (
             <ul>
               {[...active, ...recent].map((j) => <JobRow key={j.job_id} job={j} me={me} nodeColor={nodeColor} />)}
@@ -94,7 +94,7 @@ function JobRow({ job, me, nodeColor }: { job: Job; me?: string; nodeColor: (nod
     <li className="border-b border-[var(--line)] px-4 py-3 last:border-0">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <span className="text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
+          <span className="text-[13px] text-[var(--ink)]">{job.model_name}</span>
           <span className="ml-2 text-[11px] text-[var(--ink-3)]">{job.mode ?? "lora"}</span>
           {mine && <span className="ml-2 text-[11px] text-[var(--signal)]">this machine holds a stage</span>}
         </div>

@@ -8,7 +8,7 @@ export default function JobsPage() {
 
   return (
     <Page
-      eyebrow="jobs"
+      eyebrow="Jobs"
       title="Submit, plan, watch"
       notes={
         <>

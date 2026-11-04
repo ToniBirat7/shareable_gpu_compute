@@ -49,7 +49,7 @@ export function PlanBar({ groups, layers }: { groups: { group: number; stages: P
     <div className="space-y-3">
       {groups.map((g) => (
         <div key={g.group}>
-          {groups.length > 1 && <div className="overline mb-1">group {g.group}</div>}
+          {groups.length > 1 && <div className="overline mb-1">Group {g.group}</div>}
           <GroupBar stages={g.stages} layers={layers} />
         </div>
       ))}
@@ -82,8 +82,8 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
             {/* The ends of a pipeline are not interchangeable: one embeds the
                 tokens and the other scores them, and both carry a big tied
                 matrix the middle stages do not. */}
-            {s.holds_embedding && <span className="overline">embed</span>}
-            {s.holds_head && <span className="overline">head</span>}
+            {s.holds_embedding && <span className="overline">Embed</span>}
+            {s.holds_head && <span className="overline">Head</span>}
           </span>
         ))}
       </div>
@@ -102,7 +102,7 @@ function SaidUnder({ id, said, at }: { id: string; said: Said | null; at: Said["
   const mine = said?.at === at ? said : null;
   return (
     <p id={id} role="status"
-       className={`text-[11.5px] leading-relaxed empty:!mt-0 ${mine?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
+       className={`text-[12px] leading-relaxed empty:!mt-0 ${mine?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
       {mine?.text}
     </p>
   );
@@ -349,7 +349,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           {busy ? "Working…" : task === "serve" ? "Serve this model" : "Plan this job"}
         </button>
         {owner === false && (
-          <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
+          <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
         )}
 
         <SaidUnder id={`${f}-job-said`} said={msg} at="job" />
@@ -378,8 +378,8 @@ function OuterSync({ job }: { job: Job }) {
   return (
     <div className="mt-3">
       <div className="mb-1.5 flex items-baseline justify-between gap-3">
-        <span className="text-[12px] text-[var(--ink-2)]">Outer sync</span>
-        <span className="num text-[12px] text-[var(--ink-3)]">
+        <span className="text-[13px] text-[var(--ink-2)]">Outer sync</span>
+        <span className="num text-[13px] text-[var(--ink-3)]">
           every {sync.every} steps
         </span>
       </div>
@@ -401,7 +401,7 @@ function OuterSync({ job }: { job: Job }) {
         />
       </RowPairs>
       {settled.length > 0 && (
-        <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Last step averaged group{settled.length > 1 ? "s" : ""}{" "}
           {settled.join(", ")}. Every group holds the same weights at each
           boundary, so any one of them is the artefact.
@@ -411,7 +411,7 @@ function OuterSync({ job }: { job: Job }) {
           started has nobody there, and said "waiting for group 0 (lab0)"
           about machines that had left the pool. */}
       {waiting.length > 0 && (job.state === "running" || job.state === "draining") && (
-        <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Waiting at the barrier for{" "}
           {waiting.map(([g, nodes]) => `group ${g} (${nodes.join(", ")})`).join("; ")}.
           A stage at a barrier reports nothing while it waits, which is not the
@@ -452,7 +452,7 @@ export function JobRow({
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
+        <span className="truncate text-[13px] text-[var(--ink)]">{job.model_name}</span>
         <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
       </div>
       <div className="num mt-0.5 text-[11px] text-[var(--ink-muted)]">{job.job_id}</div>
@@ -493,7 +493,7 @@ export function StageTable({ job }: { job: Job }) {
   // reader says what it has landed in.
   return (
     <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Stages">
-      <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
+      <table className="w-full whitespace-nowrap text-[12px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
             {["Node", "Layers", "State", "Link", "Step", "Rate", "ms", "Waited", "Peak VRAM", "Moved"].map((h, i) => (
@@ -588,7 +588,7 @@ export function StageTable({ job }: { job: Job }) {
 function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> }) {
   return (
     <Card title="Serving" note="kept loaded to answer requests">
-      <p className="text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+      <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
         {served(serve)}. Answers go to whoever asked, through Chat or{" "}
         <span className="num">/v1/chat/completions</span>, and none are kept on the job.
       </p>
@@ -602,7 +602,7 @@ function Serving({ job, serve }: { job: Job; serve: NonNullable<Job["serve"]> })
       {job.state === "running" ? (
         <Link href="/chat" className="btn mt-3">Open Chat</Link>
       ) : (
-        <p className="mt-3 text-[12px] text-[var(--ink-muted)]">It answers once every stage has loaded.</p>
+        <p className="mt-3 text-[13px] text-[var(--ink-muted)]">It answers once every stage has loaded.</p>
       )}
     </Card>
   );
@@ -622,8 +622,8 @@ function Answers({ job }: { job: Job }) {
         <ol className="space-y-3">
           {outputs.map((o) => (
             <li key={o.index} className="border-b border-[var(--line)] pb-3 last:border-0 last:pb-0">
-              <p className="text-[11.5px] text-[var(--ink-3)]">{o.prompt}</p>
-              <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-[var(--ink)]">
+              <p className="text-[12px] text-[var(--ink-3)]">{o.prompt}</p>
+              <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ink)]">
                 {o.text.trimStart()}
               </p>
               <p className="num mt-1.5 text-[11px] text-[var(--ink-muted)]">
@@ -688,7 +688,7 @@ function AdapterCard({ job }: { job: Job }) {
         // Groups that average hold the same weights at each outer step, so one
         // copy is the artefact and nothing was wasted: that is what the other
         // groups were for. Warned about here, a healthy run read as waste (U29).
-        <p className="mb-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+        <p className="mb-3 text-[12px] leading-relaxed text-[var(--ink-2)]">
           Ran across {redundant.length + 1} data-parallel groups, averaged every{" "}
           <span className="num">{job.sync?.every}</span> steps, so each holds what all of them
           learned. Group <span className="num">{a.assembled_from}</span>&rsquo;s copy is the
@@ -699,7 +699,7 @@ function AdapterCard({ job }: { job: Job }) {
         // Stated on the job, not only in the audit log. A pool that burned two
         // groups to produce one adapter should say so where the adapter is.
         <div className="mb-3 rounded-[3px] border border-[var(--warn)] bg-[var(--warn-soft)] px-3 py-2">
-          <p className="text-[11.5px] text-[var(--ink)]">
+          <p className="text-[12px] text-[var(--ink)]">
             Ran across {redundant.length + 1} data-parallel groups. Group{" "}
             <span className="num">{a.assembled_from}</span> was assembled into the
             adapter; group{redundant.length > 1 ? "s" : ""}{" "}
@@ -741,7 +741,7 @@ function AdapterCard({ job }: { job: Job }) {
               color: a.uploaded.includes(n) ? nodeColor(n) : "var(--surface-3)",
             }))}
           />
-          <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--ink-muted)]">
             {a.uploaded.length === 0
               ? "Each stage writes the weights for the layers it held when its run ends."
               : `Waiting on ${a.missing.join(", ")}. A partial adapter is not offered: it loads as the untouched base for the missing layers, which is a different model.`}
@@ -944,7 +944,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           // The latest thing said about the job, with its age: a rollback's
           // note stayed on a running job for hours and read as current.
           job.reason && (
-            <p className="mb-3 text-[12px] text-[var(--ink-2)]">
+            <p className="mb-3 text-[13px] text-[var(--ink-2)]">
               {job.reason}
               {!!job.reason_at && (
                 <span className="num ml-1.5 text-[var(--ink-muted)]">{ago(Date.now() / 1000 - job.reason_at)}</span>
@@ -955,13 +955,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         {job.warnings.map((w) => (
           <p
             key={w}
-            className="mb-2 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]"
+            className="mb-2 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]"
           >
             {w}
           </p>
         ))}
         {job.restarts > 0 && job.resume_step >= 0 && (
-          <p className="mb-3 border-l-2 border-[var(--warn)] pl-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="mb-3 border-l-2 border-[var(--warn)] pl-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
             A machine went away and the job was re-planned onto what was left,
             resuming from step {job.resume_step}. Everything before that point was
             trained by a different set of stages, and the curve spans both.
@@ -1122,7 +1122,7 @@ export function JobQueue({
 
   return (
     <Card title="Queue" right={data ? <Chip>{data.count}</Chip> : null} bodyClass="space-y-2 p-3">
-      {error && <p className="text-[12px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
+      {error && <p className="text-[13px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
       {data?.jobs.length === 0 && (
         <Empty title="Nothing submitted" body="A job is planned from a few kilobytes of config.json." />
       )}

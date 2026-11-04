@@ -95,7 +95,7 @@ export default function Me() {
     >
       <Stale error={error} />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-        <Card title="What it has done" delay={40}>
+        <Card title="What it has done">
           <Headline
             value={(totals?.credits ?? 0).toFixed(3)}
             unit="credits"
@@ -134,7 +134,6 @@ export default function Me() {
         <Card
           title="When it was working"
           note="Each bar is one day, midnight to midnight."
-          delay={90}
         >
           {history && history.sessions.length > 0 ? (
             <Timeline sessions={history.sessions} now={now} />
@@ -150,7 +149,6 @@ export default function Me() {
       <div className="mt-5">
         <Card
           title="This machine"
-          delay={140}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>

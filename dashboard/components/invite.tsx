@@ -84,7 +84,6 @@ export function InviteCard() {
       title="Add a machine"
       note="An invitation, not a password: it expires, and the machine that uses it keeps nothing secret."
       className="mb-4"
-      delay={40}
     >
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn btn-primary" disabled={busy !== 0 || owner === false} onClick={() => void invite(2)}>
@@ -93,24 +92,24 @@ export function InviteCard() {
         <button type="button" className="btn btn-ghost" disabled={busy !== 0 || owner === false} onClick={() => void invite(1)}>
           {busy === 1 ? "Making one…" : "Invite an anchor"}
         </button>
-        <p className="min-w-0 flex-1 basis-64 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+        <p className="min-w-0 flex-1 basis-64 text-[12px] leading-relaxed text-[var(--ink-muted)]">
           A contributor works when it is idle and may leave at any time. An anchor is a machine the
           pool counts on staying on: jobs are sized against anchors alone.
         </p>
       </div>
 
       {owner === false && !error && (
-        <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
+        <p className="mt-3 text-[13px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
       )}
       {error && (
-        <p role="alert" className="mt-3 text-[12px] leading-relaxed text-[var(--crit)]">
+        <p role="alert" className="mt-3 text-[13px] leading-relaxed text-[var(--crit)]">
           {error}
         </p>
       )}
 
       {inv && (
         <div className="mt-4 flex flex-col gap-3.5 border-t border-[var(--line)] pt-4" aria-live="polite">
-          <p className="text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+          <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
             Good for {hours(inv.expires_at)}, for any number of machines, each joining{" "}
             <span className="font-semibold text-[var(--ink)]">
               {inv.name || "this pool"}
@@ -120,11 +119,11 @@ export function InviteCard() {
           <Copyable label="On the machine that is joining" text={`dscp join ${inv.link}`} />
           <Copyable label="Or, with the code" text={`dscp join ${inv.code} --at ${at}`} />
           {others.length > 0 && (
-            <p className="-mt-2 break-words text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+            <p className="-mt-2 break-words text-[12px] leading-relaxed text-[var(--ink-muted)]">
               From another network: {others.join(" or ")}
             </p>
           )}
-          <div className="-mt-2 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+          <div className="-mt-2 text-[12px] leading-relaxed text-[var(--ink-muted)]">
             <p>Pool words: <span className="font-semibold text-[var(--ink-2)]">{inv.words}</span></p>
             <p>A machine that found this pool by itself shows the same four words before it joins.</p>
           </div>

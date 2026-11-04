@@ -20,7 +20,7 @@ export default function FleetPage() {
 
   return (
     <Page
-      eyebrow="fleet"
+      eyebrow="Fleet"
       title="Who is online, and what they have"
       notes={
         <>
@@ -37,11 +37,11 @@ export default function FleetPage() {
         <Stat label="Dispatchable" value={data?.dispatchable ?? "-"}
               tone={!data ? "ink" : w.length === 0 ? "muted" : unhealthy ? "warn" : "good"}
               sub={!data ? unknown : w.length === 0 ? "nobody is attached right now"
-                : unhealthy ? `${unhealthy} not taking work` : "all healthy"} delay={60} />
-        <Stat label="Pooled free" value={data ? pooled.toFixed(1) : "-"} unit={data ? "GB" : undefined} delay={120}
+                : unhealthy ? `${unhealthy} not taking work` : "all healthy"} />
+        <Stat label="Pooled free" value={data ? pooled.toFixed(1) : "-"} unit={data ? "GB" : undefined}
               tone={!data ? "ink" : w.length === 0 ? "muted" : pooled > 0 ? "signal" : "crit"}
               sub={!data ? unknown : unhealthy ? "dispatchable machines only" : "what a job may be planned onto"} />
-        <Stat label="Unmeasured links" value={data?.unmeasured_links ?? "-"} delay={180}
+        <Stat label="Unmeasured links" value={data?.unmeasured_links ?? "-"}
               tone={!data ? "ink" : data.unmeasured_links ? "warn" : "good"}
               sub="an unmeasured link is unknown, not average" />
       </div>

@@ -222,7 +222,7 @@ export function Sparkline({
 }: { points: { step: number; loss: number }[]; height?: number; color?: string }) {
   if (points.length < 2) {
     return (
-      <div className="grid place-items-center text-[11.5px] text-[var(--ink-muted)]" style={{ height }}>
+      <div className="grid place-items-center text-[12px] text-[var(--ink-muted)]" style={{ height }}>
         The curve appears after the second step.
       </div>
     );
@@ -262,11 +262,11 @@ export function Frame({
 }: { eyebrow: string; title: ReactNode; lede?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <div className="px-7 pb-8 pt-6">
-      <header className="rise mb-5 flex flex-wrap items-end justify-between gap-4">
+      <header className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <div className="overline">{eyebrow}</div>
           <h1 className="display mt-2 text-[30px] text-[var(--ink)]">{title}</h1>
-          {lede && <p className="mt-2 max-w-xl text-[12.5px] leading-relaxed text-[var(--ink-2)]">{lede}</p>}
+          {lede && <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </header>
@@ -291,7 +291,7 @@ export class PageGuard extends Component<{ children: ReactNode }, { error: strin
       <div className="p-6">
         <section className="card p-4">
           <p className="text-[13px] text-[var(--ink)]">This page stopped on an error: {this.state.error}</p>
-          <p className="mt-1 text-[12px] text-[var(--ink-3)]">The agent is not affected. The other pages still work.</p>
+          <p className="mt-1 text-[13px] text-[var(--ink-3)]">The agent is not affected. The other pages still work.</p>
           <button className="btn btn-primary mt-3 inline-flex h-9 items-center px-4" onClick={() => this.setState({ error: null })}>
             Try again
           </button>

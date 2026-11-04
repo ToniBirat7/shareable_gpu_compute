@@ -225,7 +225,7 @@ export default function Chat() {
             </label>
           </div>
           {needsKey && (
-            <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--warn)]">
+            <p className="mt-2.5 text-[13px] leading-relaxed text-[var(--warn)]">
               {refusal(401, "", !!key)}
             </p>
           )}

@@ -46,7 +46,7 @@ export function App() {
           </span>
           <span className="leading-none">
             <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
-            <span className="overline mt-1 block">SHARED COMPUTE</span>
+            <span className="overline mt-1 block">Shared compute</span>
           </span>
         </div>
         <div className="flex flex-1 flex-col gap-0.5 p-2">
@@ -70,7 +70,7 @@ export function App() {
         <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] px-3.5 py-3">
           <span className="flex min-w-0 items-center gap-2">
             <Dot tone={st.tone} live={st.live} />
-            <span role="status" className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>
+            <span role="status" className="truncate text-[12px] text-[var(--ink-2)]">{st.word}</span>
           </span>
           <ThemeToggle />
         </div>

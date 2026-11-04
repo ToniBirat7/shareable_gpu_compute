@@ -50,7 +50,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
       <div className="grid grid-cols-5 gap-3">
         <Pool pool={pool} offered={offered} onChange={(p) => { setPool(p); onChange(); if (p) onOfferUsed?.(); }} />
 
-        <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"} delay={60}
+        <Card className="col-span-3" title={pool ? "This machine" : "Connection, set by hand"}
               note={pool ? undefined : "Only for a pool that gave you an address instead of a link."}
               footer={note || (pool
                 ? "A change to the memory limit restarts the worker."
@@ -102,13 +102,13 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
           </form>
         </Card>
 
-        <Card className="col-span-2" title="Follow this machine on the web" delay={120}
+        <Card className="col-span-2" title="Follow this machine on the web"
               note="Pair a browser once; it then shows this machine's hours and credits.">
           {pairing ? (
             <div>
-              <div className="overline">pairing code</div>
+              <div className="overline">Pairing code</div>
               <div className="display mt-2 select-all text-[40px] tracking-[0.06em] text-[var(--signal)]">{pairing.code}</div>
-              <p className="mt-1.5 text-[11.5px] text-[var(--ink-3)]">
+              <p className="mt-1.5 text-[12px] text-[var(--ink-3)]">
                 Works once, for {Math.max(0, Math.round((pairing.expires_at - Date.now() / 1000) / 60))} more minutes.
               </p>
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2" disabled={!web}
@@ -118,7 +118,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
             </div>
           ) : (
             <div>
-              <p className="text-[12px] leading-relaxed text-[var(--ink-2)]">
+              <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
                 The code proves you hold this machine. It grants the browser nothing but a view.
               </p>
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2"
@@ -173,11 +173,11 @@ function Pool({ pool, offered, onChange }: {
 
   if (pool) {
     return (
-      <Card className="col-span-5" title="Your pool" delay={0}>
+      <Card className="col-span-5" title="Your pool">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="display truncate text-[26px] text-[var(--ink)]">{pool.name || "A pool with no name"}</div>
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">
+            <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
               This machine is <span className="font-semibold text-[var(--ink)]">{pool.node_id}</span>,{" "}
               {aTier(pool.tier)}
               {pool.tier === 1
@@ -202,17 +202,17 @@ function Pool({ pool, offered, onChange }: {
           )}
         </div>
         {offered && (
-          <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
             You opened an invitation to a pool. A machine is in one pool at a time: leave this one first to use it.
           </p>
         )}
-        {error && <p role="alert" className="mt-2 text-[11.5px] text-[var(--crit)]">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-[12px] text-[var(--crit)]">{error}</p>}
       </Card>
     );
   }
 
   return (
-    <Card className="col-span-5" title="Join a pool" delay={0}
+    <Card className="col-span-5" title="Join a pool"
           note="Paste the link you were sent, or type the code. Nothing else needs setting.">
       <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void join(); }}>
         <label className="block min-w-[280px] flex-1">
@@ -234,13 +234,13 @@ function Pool({ pool, offered, onChange }: {
         </button>
       </form>
       {from && (
-        <p className="mt-2.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-2.5 text-[12px] leading-relaxed text-[var(--ink-3)]">
           Opened from a link, for the coordinator at <span className="font-semibold text-[var(--ink)]">{from}</span>.
           Join if you expected an invitation from it.
         </p>
       )}
       {error && (
-        <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--crit)]">
+        <p id="join-error" role="alert" className="mt-2.5 whitespace-pre-line text-[12px] leading-relaxed text-[var(--crit)]">
           {error}
         </p>
       )}
@@ -276,7 +276,7 @@ function Toggle({
               style={{ left: on ? 16 : 2, background: on ? "var(--on-signal)" : "var(--ink-3)" }} />
       </span>
       <span>
-        <span className="block text-[12.5px] text-[var(--ink)]">{label}</span>
+        <span className="block text-[13px] text-[var(--ink)]">{label}</span>
         <span className="block text-[11px] text-[var(--ink-muted)]">{hint}</span>
       </span>
     </button>

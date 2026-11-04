@@ -47,7 +47,7 @@ export function RailStrip() {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`focusable press flex shrink-0 items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[12px] sm:px-2.5 transition-colors ${
+                className={`focusable press flex shrink-0 items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[13px] sm:px-2.5 transition-colors ${
                   active
                     ? "bg-[var(--surface-3)] text-[var(--ink)]"
                     : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"
@@ -92,7 +92,7 @@ export function Rail() {
         </span>
         <span className="leading-none">
           <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
-          <span className="overline mt-1 block">SHARED COMPUTE</span>
+          <span className="overline mt-1 block">Shared compute</span>
         </span>
       </Link>
 
@@ -192,8 +192,8 @@ export function PoolName() {
   }
   return (
     <span className="flex min-w-0 items-baseline gap-2">
-      <span className="overline hidden shrink-0 sm:inline">pool</span>
-      <span className="truncate text-[12.5px] font-medium text-[var(--ink)]">{pool.name}</span>
+      <span className="overline hidden shrink-0 sm:inline">Pool</span>
+      <span className="truncate text-[13px] font-medium text-[var(--ink)]">{pool.name}</span>
     </span>
   );
 }

@@ -49,7 +49,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
       </span>
       <div className="min-w-0 flex-1">
         <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">{title}</h3>
-        <div className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{children}</div>
+        <div className="mt-1.5 text-[13px] leading-relaxed text-[var(--ink-2)]">{children}</div>
       </div>
     </li>
   );
@@ -148,7 +148,7 @@ export default function Join() {
     >
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         {invited ? (
-        <Card title="Three steps" delay={40}>
+        <Card title="Three steps">
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the program">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
@@ -162,7 +162,7 @@ export default function Join() {
               <Command text={`dscp join ${invited}`} className="mt-2" />
               {/* The desktop app registers `dscp://`, and fills its Join card with
                   what follows; the person still presses Join there. */}
-              <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+              <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
                 Installed the desktop app instead?{" "}
                 <a href={`dscp://join/${invited.split("#")[1] ?? ""}`}
                    className="focusable font-semibold text-[var(--ink-2)] underline decoration-[var(--line)] underline-offset-2 hover:text-[var(--ink)]">
@@ -180,7 +180,7 @@ export default function Join() {
           </ol>
         </Card>
         ) : (
-        <Card title="Three steps" delay={40}>
+        <Card title="Three steps">
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the worker">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
@@ -226,7 +226,7 @@ export default function Join() {
                   </button>
                 </div>
                 {error && (
-                  <p id="code-error" role="alert" className="mt-2.5 text-[12px] leading-relaxed text-[var(--crit)]">
+                  <p id="code-error" role="alert" className="mt-2.5 text-[13px] leading-relaxed text-[var(--crit)]">
                     {error}
                   </p>
                 )}
@@ -237,8 +237,8 @@ export default function Join() {
         )}
 
         {/* Above the button, in the second person, and not behind a link. */}
-        <Card title="What this records about your machine" delay={90}>
-          <div className="flex flex-col gap-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+        <Card title="What this records about your machine">
+          <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
             <p>
               Your machine makes a key the first time it runs, and keeps the private half. That key
               is how the coordinator knows it is the same laptop tomorrow - not your name, and not

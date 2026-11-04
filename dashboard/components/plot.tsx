@@ -45,9 +45,9 @@ export default function LossPlot({
           content={({ active, payload, label }) =>
             active && payload?.length ? (
               <TipBox>
-                <div className="overline">step {label}</div>
+                <div className="overline">Step {label}</div>
                 {payload.map((p) => (
-                  <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[11.5px]">
+                  <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[12px]">
                     <span className="h-2 w-2 rounded-[2px]" style={{ background: p.color }} />
                     <span className="num text-[var(--ink)]">{Number(p.value).toFixed(6)}</span>
                   </div>

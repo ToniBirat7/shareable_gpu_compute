@@ -124,7 +124,7 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
       </div>
 
       <div className="mt-3 space-y-1.5">
-        <div className="flex items-baseline justify-between text-[11.5px]">
+        <div className="flex items-baseline justify-between text-[12px]">
           <span className="text-[var(--ink-3)]">free</span>
           <span className="num text-[var(--ink)]">
             {gb(w.vram_free_gb)} <span className="text-[var(--ink-muted)]">of {gb(w.vram_total_gb)}</span>
@@ -201,7 +201,7 @@ export function Refused() {
         <div key={`${r.name} ${r.address}`}>
           <ProblemList problems={[r]} />
           {r.tries > 1 && (
-            <p className="mt-1 pl-3 text-[11.5px] text-[var(--ink-muted)]">
+            <p className="mt-1 pl-3 text-[12px] text-[var(--ink-muted)]">
               It has asked {r.tries} times.
             </p>
           )}
@@ -249,7 +249,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
       }
     >
       {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} hint="dscp coordinator" />}
-      {!error && !data && <p className="text-[12.5px] text-[var(--ink-muted)]">Loading</p>}
+      {!error && !data && <p className="text-[13px] text-[var(--ink-muted)]">Loading…</p>}
       {data?.workers.length === 0 && jobs?.count === 0 && (
         <Empty
           title="No workers have joined"
@@ -271,7 +271,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
           }
         />
       )}
-      <div className={`grid gap-3 ${compactView ? "sm:grid-cols-2" : "sm:grid-cols-2 xl:grid-cols-3"}`}>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {data?.workers.map((w) => (
           <WorkerCard key={w.node_id} w={w} device={deviceOf.get(w.node_id)} />
         ))}

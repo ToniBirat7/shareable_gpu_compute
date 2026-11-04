@@ -42,11 +42,11 @@ export function size(bytes: number): string {
  *  a second place for that rule to be wrong.
  */
 export function StorageCard({
-  storage, className = "", delay = 0,
-}: { storage: StorageReport | null | undefined; className?: string; delay?: number }) {
+  storage, className = "",
+}: { storage: StorageReport | null | undefined; className?: string }) {
   if (!storage) {
     return (
-      <Card title="Storage" className={className} delay={delay}>
+      <Card title="Storage" className={className}>
         <Empty
           title="Not measured yet"
           body="A running worker measures its folders every few minutes. The same numbers are printed by the command."
@@ -64,7 +64,6 @@ export function StorageCard({
       title="Storage"
       note={storage.root ?? "What this machine keeps for the pool"}
       className={className}
-      delay={delay}
       right={
         storage.free_bytes !== null && (
           <Chip tone={tight ? "warn" : "neutral"}>{size(storage.free_bytes)} free</Chip>
@@ -80,7 +79,7 @@ export function StorageCard({
       }
     >
       {storage.removable && (
-        <p className="mb-3 text-[12px] leading-relaxed text-[var(--warn)]">
+        <p className="mb-3 text-[13px] leading-relaxed text-[var(--warn)]">
           This is a disk that can be unplugged. One that disconnects takes a running job with it;{" "}
           <span className="num">dscp storage move</span> puts everything on an internal one.
         </p>
@@ -90,7 +89,7 @@ export function StorageCard({
           <li key={f.name}>
             <div className="flex items-baseline justify-between gap-3">
               <span className="min-w-0">
-                <span className="num text-[12.5px] text-[var(--ink)]">{f.name}</span>
+                <span className="num text-[13px] text-[var(--ink)]">{f.name}</span>
                 {f.kind && KIND[f.kind] && (
                   <span
                     className="overline ml-2 text-[var(--ink-muted)]"
@@ -100,7 +99,7 @@ export function StorageCard({
                   </span>
                 )}
               </span>
-              <span className="num shrink-0 text-[12px] text-[var(--ink-2)]">{size(f.bytes)}</span>
+              <span className="num shrink-0 text-[13px] text-[var(--ink-2)]">{size(f.bytes)}</span>
             </div>
             <div className="mt-1 h-[3px] rounded-full bg-[var(--surface-3)]">
               <div

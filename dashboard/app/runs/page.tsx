@@ -49,7 +49,7 @@ export default function Runs() {
       {/* Two to a row on a phone, the pool's memory across both: one to a row
           put the first run under three screens' worth of single figures. */}
       <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <Card bodyClass="p-4" rack delay={0}>
+        <Card bodyClass="p-4" rack>
           <div className="overline">Training now</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--signal)]">
             {/* Unknown until the board is read: a 0 there said nothing was
@@ -57,7 +57,7 @@ export default function Runs() {
             {jobs ? live : "-"}
           </div>
         </Card>
-        <Card bodyClass="p-4" rack delay={40}>
+        <Card bodyClass="p-4" rack>
           <div className="overline">Resting</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink-2)]">
             {jobs ? resting : "-"}
@@ -68,11 +68,11 @@ export default function Runs() {
             </div>
           )}
         </Card>
-        <Card bodyClass="p-4" rack delay={80} className="col-span-2 sm:col-span-1">
+        <Card bodyClass="p-4" rack className="col-span-2 sm:col-span-1">
           <div className="overline">Pooled memory</div>
           <div className="num mt-1.5 text-[30px] font-semibold leading-none text-[var(--ink)]">
             {fleet ? pooled.toFixed(1) : "-"}
-            {fleet && <span className="ml-1 text-[12px] font-medium text-[var(--ink-muted)]">GB</span>}
+            {fleet && <span className="ml-1 text-[13px] font-medium text-[var(--ink-muted)]">GB</span>}
           </div>
           <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
             {fleet ? `across ${fleet.dispatchable} machine(s)` : "-"}
@@ -105,7 +105,7 @@ export default function Runs() {
         </>
       )}
 
-      <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+      <p className="mt-6 max-w-2xl text-[12px] leading-relaxed text-[var(--ink-muted)]">
         Time left is shown as hours of pool time, and as days at{" "}
         {perDay ? (
           <>

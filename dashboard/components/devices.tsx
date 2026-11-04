@@ -89,7 +89,7 @@ export function Headline({
         </span>
         <span className="text-[13px] font-semibold text-[var(--ink-3)]">{unit}</span>
       </div>
-      <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-2)]">{note}</p>
+      <p className="mt-2 text-[13px] leading-relaxed text-[var(--ink-2)]">{note}</p>
     </div>
   );
 }
@@ -174,7 +174,7 @@ export function Timeline({
       </div>
       <div className="mt-3 flex items-center justify-between border-t border-[var(--line)] pt-2.5">
         <span className="text-[11px] text-[var(--ink-3)]">midnight to midnight</span>
-        <span className="text-[11.5px] text-[var(--ink-2)]">
+        <span className="text-[12px] text-[var(--ink-2)]">
           {duration(total)} attached, all time
         </span>
       </div>
@@ -194,7 +194,7 @@ export function DeviceCard({ device, now }: { device: Device; now: number }) {
           </span>
           <Chip tone={st.tone}>{st.label}</Chip>
         </div>
-        <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
+        <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-2)]">{st.says}</p>
         <p className="mt-1 text-[11px] text-[var(--ink-3)]">
           {shortGpu(device.gpu_name) || "GPU unknown"}
           {device.vram_total_mb > 0 && ` - ${(device.vram_total_mb / 1000).toFixed(1)} GB`}
@@ -205,7 +205,7 @@ export function DeviceCard({ device, now }: { device: Device; now: number }) {
           <div className="text-[18px] font-semibold tabular-nums text-[var(--ink)]">
             {device.totals.credits.toFixed(3)}
           </div>
-          <div className="overline mt-0.5">credits</div>
+          <div className="overline mt-0.5">Credits</div>
         </div>
       )}
     </div>

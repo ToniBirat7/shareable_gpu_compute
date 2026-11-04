@@ -76,7 +76,7 @@ function Run() {
           {job.mode === "pretrain" && <Chip>from scratch</Chip>}
           <Chip tone={s.tone}>{s.label}</Chip>
           {/* The same job as its operator sees it (F10). */}
-          <Link href={`/jobs/?job=${job.job_id}`} className="focusable inline-flex min-h-6 items-center text-[12px] text-[var(--ink-3)] underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
+          <Link href={`/jobs/?job=${job.job_id}`} className="focusable inline-flex min-h-6 items-center text-[13px] text-[var(--ink-3)] underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
             Job detail
           </Link>
         </>
@@ -95,7 +95,7 @@ function Run() {
               {job.state === "running" ? (
                 <Link href="/chat" className="btn">Open Chat</Link>
               ) : (
-                <p className="text-[12.5px] text-[var(--ink-2)]">Once it has loaded.</p>
+                <p className="text-[13px] text-[var(--ink-2)]">Once it has loaded.</p>
               )}
             </div>
           </div>
@@ -147,7 +147,7 @@ function Run() {
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         {job.serve ? (
           <Card title="What it is">
-            <p className="text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+            <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
               {job.model_name}, cut by layers across the machines on the right and kept
               loaded: {served(job.serve)}. Its answers go to whoever asked, and none are
               kept here.
@@ -175,7 +175,7 @@ function Run() {
             <Presence job={job} fleet={fleet} />
             <Evaluation job={job} />
             {standingAside(job, fleet).map((said) => (
-              <p key={said} className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+              <p key={said} className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
                 {said}
               </p>
             ))}
@@ -204,7 +204,7 @@ function Run() {
       </div>
 
       {!job.serve && (
-        <p className="mt-6 max-w-2xl text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+        <p className="mt-6 max-w-2xl text-[12px] leading-relaxed text-[var(--ink-muted)]">
           Every tick on the rule is a moment when the machines stopped, averaged what
           they had each learned, and carried on. That is what lets people join and leave
           without the run starting over, and it is why a run measures itself in steps

@@ -194,7 +194,7 @@ export function Evaluation({ job }: { job: Job }) {
   const lines = evaluationLines(job);
   if (!lines.length) return null;
   return (
-    <div className="mt-3 space-y-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+    <div className="mt-3 space-y-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
       {lines.map((line) => <p key={line}>{line}</p>)}
     </div>
   );
@@ -215,7 +215,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
 
   if (ids.length === 0) {
     return (
-      <p className="text-[12.5px] text-[var(--ink-muted)]">
+      <p className="text-[13px] text-[var(--ink-muted)]">
         Nobody has attached to this run yet.
       </p>
     );
@@ -234,7 +234,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
             data-here={here}
             style={{ ["--cell-color" as string]: nodeColor(id) }}
           >
-            <div className="num truncate pl-2 text-[12px] text-[var(--ink)]">{id}</div>
+            <div className="num truncate pl-2 text-[13px] text-[var(--ink)]">{id}</div>
             <div className="mt-0.5 pl-2 text-[11px] leading-tight text-[var(--ink-muted)]">
               {here
                 ? stage
@@ -268,15 +268,15 @@ function Figure({ value, unit, label }: { value: ReactNode; unit?: string; label
       <div className="overline">{label}</div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
         <span className="headline text-[var(--ink)]">{value}</span>
-        {unit && <span className="text-[12px] text-[var(--ink-muted)]">{unit}</span>}
+        {unit && <span className="text-[13px] text-[var(--ink-muted)]">{unit}</span>}
       </div>
     </div>
   );
 }
 
 export function RunCard({
-  job, fleet, hoursPerDay, delay = 0,
-}: { job: Job; fleet?: Fleet; hoursPerDay?: number | null; delay?: number }) {
+  job, fleet, hoursPerDay,
+}: { job: Job; fleet?: Fleet; hoursPerDay?: number | null }) {
   const m = metrics(job, hoursPerDay);
   const s = runState(job);
   const here = (job.progress.stages ?? []).filter((st) =>
@@ -284,7 +284,7 @@ export function RunCard({
   ).length;
 
   return (
-    <article className="card rack rise p-5" style={{ animationDelay: `${delay}ms` }}>
+    <article className="card rack p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           {/* A heading, because a board of runs is a list of sections and
@@ -306,7 +306,7 @@ export function RunCard({
         </div>
       </div>
 
-      <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
+      <p className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)] [overflow-wrap:anywhere]">{s.says}</p>
 
       <div className="mt-4">
         {!job.serve && <RunRule job={job} m={m} />}
@@ -344,7 +344,7 @@ export function RunBoard({
       {sorted.map((j, i) => (
         <RunCard
           key={j.job_id} job={j} fleet={fleet}
-          hoursPerDay={hoursPerDay} delay={i * 40}
+          hoursPerDay={hoursPerDay}
         />
       ))}
     </div>

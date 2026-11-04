@@ -81,7 +81,7 @@ export function Command({ text, className = "" }: { text: string; className?: st
         translate="no"
         className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
                    border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
-                   text-[11.5px] leading-relaxed text-[var(--ink-2)]"
+                   text-[12px] leading-relaxed text-[var(--ink-2)]"
       >
         {text}
       </code>

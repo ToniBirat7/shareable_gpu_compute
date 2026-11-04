@@ -28,12 +28,12 @@ export function ProblemList({
       {problems.map((p) => (
         <li
           key={p.code}
-          className="border-l-2 pl-2.5 text-[12px] leading-relaxed text-[var(--ink-2)]"
+          className="border-l-2 pl-2.5 text-[13px] leading-relaxed text-[var(--ink-2)]"
           style={{ borderColor: TONE[p.kind] ?? TONE["one-action"] }}
         >
           <span>{p.sentence}</span>
           {p.remedy && (
-            <span className="num mt-0.5 block text-[11.5px] text-[var(--ink)] [overflow-wrap:anywhere]">
+            <span className="num mt-0.5 block text-[12px] text-[var(--ink)] [overflow-wrap:anywhere]">
               {p.remedy}
             </span>
           )}

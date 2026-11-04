@@ -93,7 +93,9 @@
   --cat-8: #4a9750;
 
   --grid: rgba(230, 237, 243, 0.028);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.7);
+  /* A card sits on the page, it does not float over it: the border is its
+     edge, and the shadow only keeps that edge from looking cut out. */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.5), 0 16px 40px -16px rgba(0, 0, 0, 0.8);
 
   --radius-card: 7px;
@@ -142,7 +144,7 @@
   --cat-8: #419551;
 
   --grid: rgba(18, 23, 29, 0.035);
-  --shadow-card: 0 1px 2px rgba(18, 23, 29, 0.05), 0 6px 18px -10px rgba(18, 23, 29, 0.16);
+  --shadow-card: 0 1px 2px rgba(18, 23, 29, 0.06);
   --shadow-lift: 0 2px 5px rgba(18, 23, 29, 0.07), 0 14px 34px -14px rgba(18, 23, 29, 0.22);
 }
 
@@ -185,13 +187,16 @@ body {
 
 .display {
   font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
-  font-weight: 500; letter-spacing: -.035em; line-height: 1;
+  font-weight: 500; letter-spacing: -.035em; line-height: 1.08;
 }
 
+/* A label, in the case it is written in. They were capitals at 8.5 to 11 px
+   with wide tracking, which reads as a console and is the hardest form of a
+   word to read: no word shape, and these pages are read by people for whom
+   English is a second language. */
 .overline {
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 11px; font-weight: 500;
-  letter-spacing: .13em; text-transform: uppercase;
+  font-size: 12px; font-weight: 500;
   color: var(--ink-3);
 }
 
@@ -295,8 +300,7 @@ body {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 7px; border-radius: 3px;
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 11px; font-weight: 500;
-  letter-spacing: .05em; text-transform: uppercase; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; white-space: nowrap;
 }
 
 .field {
@@ -305,7 +309,7 @@ body {
   border: 1px solid var(--line);
   border-radius: var(--radius-tile);
   padding: 7px 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink);
   transition: border-color 160ms;
 }
@@ -319,7 +323,7 @@ body {
 .btn {
   border-radius: var(--radius-tile);
   padding: 7px 12px;
-  font-size: 12.5px; font-weight: 500;
+  font-size: 13px; font-weight: 500;
   transition: background 160ms, border-color 160ms, color 160ms;
 }
 .btn-primary { background: var(--signal); color: var(--on-signal); }
@@ -371,19 +375,19 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible,
   transform: translateY(-200%);
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--line-strong); border-radius: var(--radius-tile);
-  padding: 8px 12px; font-size: 12.5px; font-weight: 500;
+  padding: 8px 12px; font-size: 13px; font-weight: 500;
 }
 .skip:focus { transform: none; }
 
 /* Rows in two columns when the card has the room, not when the window does.
    Switched at `sm`, a job's card at 768 and 1024 px was under 500 px wide, and
    "Workload" broke from its value beside a "Precision" on one line. The widest
-   pair, "Moved at the last sync" and its figure, needs 340 px a column. A Row
+   pair, "Moved at the last sync" and its figure, needs 370 px a column at 13 px. A Row
    drops its rule as the last child; in two columns the left half of a full
    last pair is on the last line too. */
 .pairs { container-type: inline-size; }
 .pairs > div { display: grid; column-gap: 1.5rem; }
-@container (min-width: 44rem) {
+@container (min-width: 48rem) {
   .pairs > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pairs > div > :nth-child(odd):nth-last-child(2) { border-bottom-width: 0; }
 }
@@ -394,9 +398,6 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible,
    several places stops meaning anything. */
 @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 .live { animation: breathe 2.4s ease-in-out infinite; }
-
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.rise { animation: rise 560ms var(--ease-out-quint) both; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

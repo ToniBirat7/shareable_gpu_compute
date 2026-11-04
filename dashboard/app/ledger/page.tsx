@@ -31,7 +31,7 @@ export default function LedgerPage() {
 
   return (
     <Page
-      eyebrow="ledger"
+      eyebrow="Ledger"
       title="Credit meters finished work, not time attached"
       notes={
         <>
@@ -46,15 +46,14 @@ export default function LedgerPage() {
         <Stat label="Nodes with a balance" value={data?.nodes ?? "-"}
               sub={data ? `${earners.length} in credit` : unknown} />
         <Stat label="Work metered" value={data ? compact(totalFlops) : "-"} unit={data ? "FLOP" : undefined}
-              tone={data ? "signal" : "ink"} delay={60}
+              tone={data ? "signal" : "ink"}
               sub="6ND over the parameters each stage held" />
-        <Stat label="Micro-batches" value={data ? microbatches.toLocaleString() : "-"} delay={120}
+        <Stat label="Micro-batches" value={data ? microbatches.toLocaleString() : "-"}
               sub="the unit D14 actually pays for" />
         <Stat
           label="Ledger"
           value={data ? (data.net === 0 ? "Balanced" : "Out of balance") : "-"}
           tone={!data ? "ink" : data.net !== 0 ? "crit" : "good"}
-          delay={180}
           // Every job debits its submitter exactly what it credited the pool.
           // One nobody submitted bills no one, and is said apart.
           sub={
@@ -90,7 +89,7 @@ export default function LedgerPage() {
           }
         >
           {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} />}
-          {!data && !error && <p className="text-[12.5px] text-[var(--ink-muted)]">Reading the ledger</p>}
+          {!data && !error && <p className="text-[13px] text-[var(--ink-muted)]">Reading the ledger</p>}
           {data && rows.length === 0 && (
             <Empty
               title="Nothing has settled yet"
@@ -99,7 +98,7 @@ export default function LedgerPage() {
           )}
           {rows.length > 0 && (
             <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Balances by machine">
-              <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
+              <table className="w-full whitespace-nowrap text-[12px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
                 <thead>
                   <tr className="border-b border-[var(--line)] text-left">
                     {["Node", "Balance (credits)", "Verified (credits)", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
@@ -142,7 +141,7 @@ export default function LedgerPage() {
         <div className="space-y-4">
           <Card title="Share of the work" note="who actually did it">
             {earners.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-muted)]">{data ? "Nothing earned yet." : "Reading the ledger."}</p>
+              <p className="text-[13px] text-[var(--ink-muted)]">{data ? "Nothing earned yet." : "Reading the ledger."}</p>
             ) : (
               <>
                 <Span
@@ -173,7 +172,7 @@ export default function LedgerPage() {
             )}
           </Card>
 
-          <Card title="The unit" bodyClass="p-4 text-[12px] leading-relaxed text-[var(--ink-2)]">
+          <Card title="The unit" bodyClass="p-4 text-[13px] leading-relaxed text-[var(--ink-2)]">
             <p>
               One credit is one PFLOP of finished work. A stage holding{" "}
               <span className="num text-[var(--ink)]">L</span> layers over{" "}
