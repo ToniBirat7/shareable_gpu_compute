@@ -7,9 +7,10 @@ import { Card, Chip, Empty, Row, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
 import { ProblemList } from "@/components/problems";
 import { useNodeColor } from "@/components/fleet";
+import { useOwner } from "@/components/operator";
 import { served } from "@/components/runs";
 import {
-  OWNER_ONLY, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, jobTone,
+  OWNER_ONLY, OWNER_SHORT, V1, VERIFIED_MEANS, ago, authHeaders, compact, download, fetcher, isGone, jobTone,
   stepsDone,
   type Job, type PlanStage,
 } from "@/lib/orchestrator";
@@ -90,6 +91,7 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
 }
 
 export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void }) {
+  const owner = useOwner();
   const [model, setModel] = useState("");
   const [cfg, setCfg] = useState("");
   const [dtype, setDtype] = useState("nf4");
@@ -297,9 +299,12 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           </div>
         )}
 
-        <button type="submit" disabled={busy} className="btn btn-primary w-full">
+        <button type="submit" disabled={busy || owner === false} className="btn btn-primary w-full">
           {busy ? "Working" : task === "serve" ? "Serve this model" : "Plan this job"}
         </button>
+        {owner === false && (
+          <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
+        )}
 
         {msg && (
           <p className={`text-[11.5px] ${msg.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
@@ -684,6 +689,7 @@ function AdapterCard({ job }: { job: Job }) {
 
 /** Stop a job that is still going. Everything terminal is left alone. */
 function CancelJob({ job }: { job: Job }) {
+  const owner = useOwner();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Every state that is not over: `JobQueue.cancel` takes them all, and an
@@ -726,7 +732,8 @@ function CancelJob({ job }: { job: Job }) {
   return (
     <div className="flex items-center gap-2">
       {err && <span className="text-[10.5px] text-[var(--crit)]">cancel failed: {err}</span>}
-      <button type="button" onClick={() => void cancel()} disabled={busy} className="btn btn-ghost">
+      <button type="button" onClick={() => void cancel()} disabled={busy || owner === false}
+              title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
         {busy ? "stopping..." : "Cancel job"}
       </button>
     </div>
@@ -737,6 +744,7 @@ function CancelJob({ job }: { job: Job }) {
  *  point, to wake when the pool can hold it (D24's way back). Offered only when
  *  the coordinator says it would act; the pilot week did it with `op.py` (F1). */
 function ReviveJob({ job }: { job: Job }) {
+  const owner = useOwner();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (!job.revivable) return null;
@@ -772,7 +780,8 @@ function ReviveJob({ job }: { job: Job }) {
   return (
     <div className="flex items-center gap-2">
       {err && <span className="text-[10.5px] text-[var(--crit)]">revive failed: {err}</span>}
-      <button type="button" onClick={() => void revive()} disabled={busy} className="btn btn-ghost">
+      <button type="button" onClick={() => void revive()} disabled={busy || owner === false}
+              title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
         {busy ? "reviving..." : `Revive at step ${job.resume_step}`}
       </button>
     </div>
@@ -782,13 +791,15 @@ function ReviveJob({ job }: { job: Job }) {
 /** One file of a job's artefact. A button rather than a link: the artefact is
  *  the owner's, and a link cannot carry their token. */
 function SaveButton({ url, name, primary }: { url: string; name: string; primary?: boolean }) {
+  const owner = useOwner();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
     <span className="flex flex-col gap-1">
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || owner === false}
+        title={owner === false ? OWNER_SHORT : undefined}
         className={`btn ${primary ? "btn-primary" : "btn-ghost"} focusable`}
         onClick={() => {
           setBusy(true);

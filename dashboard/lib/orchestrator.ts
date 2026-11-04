@@ -52,7 +52,21 @@ export function adoptOperatorLink(): boolean {
     return false;
   }
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  window.dispatchEvent(new Event(OPERATOR_EVENT));
   return true;
+}
+
+/** Said on `window` when this browser gains or drops the owner's token. */
+export const OPERATOR_EVENT = "dscp-operator";
+
+/** Sign out: forget the owner's token in this browser. */
+export function forgetOperator(): void {
+  try {
+    window.localStorage.removeItem(OPERATOR_KEY);
+  } catch {
+    // Nothing kept, nothing to forget.
+  }
+  window.dispatchEvent(new Event(OPERATOR_EVENT));
 }
 
 export function authHeaders(): Record<string, string> {
@@ -62,6 +76,7 @@ export function authHeaders(): Record<string, string> {
 
 /** What to say when the orchestrator answers 401 to something only the pool's
  *  owner may do. */
+export const OWNER_SHORT = "Only the pool's owner can do this.";
 export const OWNER_ONLY =
   "Only the pool's owner can do this. On the coordinating machine run `dscp coordinator link` and open the link it prints in this browser.";
 

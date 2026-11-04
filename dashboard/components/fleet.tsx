@@ -3,9 +3,10 @@
 import { useMemo, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Gauge } from "@/components/ui";
+import { useOwner } from "@/components/operator";
 import { ProblemList } from "@/components/problems";
 import {
-  OWNER_ONLY, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput, yieldText,
+  OWNER_ONLY, OWNER_SHORT, V1, ago, authHeaders, fetcher, gb, healthTone, nodeColors, shortGpu, throughput, yieldText,
   type DeviceList, type Fleet, type Job, type Worker,
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
@@ -26,6 +27,7 @@ export function useNodeColor(): (nodeId: string) => string {
  *  the card shows the new tier at its next heartbeat, and says so meanwhile.
  */
 function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
+  const owner = useOwner();
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -76,7 +78,9 @@ function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span role="status" className="min-w-0 text-[var(--ink-muted)]">{note}</span>
-          <button type="button" className="btn btn-ghost" onClick={() => { setNote(""); setAsking(true); }}>
+          <button type="button" className="btn btn-ghost" disabled={owner === false}
+                  title={owner === false ? OWNER_SHORT : undefined}
+                  onClick={() => { setNote(""); setAsking(true); }}>
             {to === 1 ? "Make anchor" : "Make contributor"}
           </button>
         </div>

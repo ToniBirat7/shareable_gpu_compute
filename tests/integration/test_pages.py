@@ -21,6 +21,7 @@ import math
 import os
 import random
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -76,8 +77,12 @@ def _free_port() -> int:
 class DemoPool:
     """A coordinator on a free port with the demo pool in it, heartbeating."""
 
-    def __init__(self, work: Path) -> None:
+    def __init__(self, work: Path, *, operator_token: str = "", seed: bool = True) -> None:
         self.work = work
+        # A pool secured with this owner's token, made for this scratch
+        # coordinator alone; empty is an open pool, as a checkout runs.
+        self.operator_token = operator_token
+        self.seed = seed
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.jobs: dict[str, dict[str, Any]] = {}
@@ -87,7 +92,11 @@ class DemoPool:
     def __enter__(self) -> DemoPool:
         home = self.work / "home"
         home.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "DSCP_LOAD_MODEL": "0", "DSCP_HOME": str(home)}
+        env = {**os.environ, "DSCP_LOAD_MODEL": "0", "DSCP_HOME": str(home),
+               "DSCP_OPERATOR_TOKEN": self.operator_token,
+               # Operator routes are enforced only once machines must enrol,
+               # so a secured pool has both; this one, made up here, admits none.
+               "DSCP_ENROLMENT_SECRET": secrets.token_urlsafe(24) if self.operator_token else ""}
         self._log = open(self.work / "coordinator.log", "wb")  # noqa: SIM115 - closed in __exit__
         self._proc = subprocess.Popen(
             [sys.executable, "-m", "daemon.coordinator", "--host", "127.0.0.1",
@@ -97,7 +106,8 @@ class DemoPool:
         try:
             self._wait_up()
             self.api = httpx.Client(base_url=self.url + "/api/v1", timeout=30)
-            self._seed()
+            if self.seed:
+                self._seed()
         except BaseException:
             self.__exit__()
             raise
@@ -354,6 +364,22 @@ def test_every_page_names_its_pool(pool: DemoPool) -> None:
     name = pool.api.get("/pool").json()["name"]
     dom = pool.dom("/ledger/", name)
     assert name in dom
+
+
+def _disabled(dom: str, label: str) -> bool:
+    return re.search(rf"<button(?=[^>]*\sdisabled)[^>]*>\s*{re.escape(label)}", dom) is not None
+
+
+def test_a_visitor_is_not_offered_what_only_the_owner_may_do(tmp_path: Path) -> None:
+    """On a secured pool every visitor was offered Submit, Cancel and Invite,
+    and learned that only the owner may after acting; nothing said whether this
+    browser held the owner's token (F3)."""
+    token = secrets.token_urlsafe(24)
+    with DemoPool(tmp_path, operator_token=token, seed=False) as pool:
+        visitor = pool.dom("/jobs/", "Only the pool's owner can do this", "Plan this job")
+        assert _disabled(visitor, "Plan this job") and "sign out" not in visitor
+        owner = pool.dom(f"/jobs/#operator={token}", "sign out", "Plan this job")
+        assert "sign out" in owner and not _disabled(owner, "Plan this job")
 
 
 @pytest.mark.parametrize(("page", "claims"), [

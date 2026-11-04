@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 import { Live } from "@/components/live";
-import { OperatorLink } from "@/components/operator";
+import { OperatorLink, OwnerChip } from "@/components/operator";
 import { PoolName, Rail, RailStrip } from "@/components/rail";
 import { ThemeScript, ThemeToggle } from "@/components/theme";
 import { Transport } from "@/components/transport";
@@ -57,6 +57,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <header className="sticky top-0 z-30 flex h-11 items-center justify-between gap-4 border-b border-[var(--line)] bg-[var(--bg)]/85 px-4 backdrop-blur-xl lg:px-6">
               <PoolName />
               <span className="flex shrink-0 items-center gap-2">
+                <OwnerChip />
                 <Transport />
                 <ThemeToggle />
               </span>

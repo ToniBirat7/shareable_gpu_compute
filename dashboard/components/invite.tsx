@@ -16,6 +16,7 @@ import { useRef, useState } from "react";
 
 import { CopyButton } from "@/components/copy";
 import { Card } from "@/components/ui";
+import { useOwner } from "@/components/operator";
 import { OWNER_ONLY, V1, authHeaders } from "@/lib/orchestrator";
 
 interface Invitation {
@@ -60,6 +61,7 @@ function hours(expiresAt: number): string {
 }
 
 export function InviteCard() {
+  const owner = useOwner();
   const [busy, setBusy] = useState(0);
   const [error, setError] = useState("");
   const [inv, setInv] = useState<Invitation | null>(null);
@@ -105,10 +107,10 @@ export function InviteCard() {
       delay={40}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="btn btn-primary" disabled={busy !== 0} onClick={() => void invite(2)}>
+        <button type="button" className="btn btn-primary" disabled={busy !== 0 || owner === false} onClick={() => void invite(2)}>
           {busy === 2 ? "Making one..." : "Invite a contributor"}
         </button>
-        <button type="button" className="btn btn-ghost" disabled={busy !== 0} onClick={() => void invite(1)}>
+        <button type="button" className="btn btn-ghost" disabled={busy !== 0 || owner === false} onClick={() => void invite(1)}>
           {busy === 1 ? "Making one..." : "Invite an anchor"}
         </button>
         <p className="min-w-0 flex-1 basis-64 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
@@ -117,6 +119,9 @@ export function InviteCard() {
         </p>
       </div>
 
+      {owner === false && !error && (
+        <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
+      )}
       {error && (
         <p role="alert" className="mt-3 text-[12px] leading-relaxed text-[var(--crit)]">
           {error}

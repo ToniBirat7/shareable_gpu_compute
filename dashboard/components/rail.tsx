@@ -179,7 +179,7 @@ export function PoolName() {
   }
   return (
     <span className="flex min-w-0 items-baseline gap-2">
-      <span className="overline shrink-0">pool</span>
+      <span className="overline hidden shrink-0 sm:inline">pool</span>
       <span className="truncate text-[12.5px] font-medium text-[var(--ink)]">{pool.name}</span>
     </span>
   );
