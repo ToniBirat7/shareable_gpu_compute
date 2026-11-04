@@ -381,6 +381,15 @@ def test_a_refused_machine_is_told_so_on_its_page(pool: DemoPool) -> None:
     assert "Turned away" in dom and "Not connected" not in dom
 
 
+def test_a_machine_page_is_never_blank(pool: DemoPool) -> None:
+    """Your machine's page drew nothing while it asked the browser and then
+    the pool, and a machine's page with no id drew nothing for good (U18)."""
+    said = pool.measure("/me/device/", "document.body.innerText", "This address names no machine")
+    assert "Go to Fleet" in said
+    # The first paint, before any script has run: the page as exported.
+    assert "Fetching your machine." in httpx.get(f"{pool.url}/me/").text
+
+
 def test_a_failed_spot_check_is_drawn_as_a_refusal(tmp_path: Path) -> None:
     """A stage whose recomputed step did not match was paid nothing, and the
     page drew its `rejected` entry as an ordinary green 0, under a footer saying
@@ -743,6 +752,39 @@ def test_a_served_model_says_how_full_it_is(tmp_path: Path) -> None:
     assert "0 of 2 conversations being answered, nobody waiting." in shown
 
 
+def test_a_model_served_while_chat_is_open_is_offered_at_once(tmp_path: Path) -> None:
+    """The model list's key was an array, which no event of the stream
+    matched, so a model served while Chat was open appeared at the next slow
+    poll, 30 s with the stream open (U17)."""
+    with DemoPool(tmp_path) as p:
+        config = json.loads(CONFIG.read_text())
+        posted: list[float] = []
+
+        def serve() -> None:
+            posted.append(time.time() * 1000)
+            p.post("/jobs", {"model_name": "Late-Model", "config": config, "dtype": "bfloat16",
+                             "seq_len": 1024, "mode": "generate", "serve": True})
+
+        later = threading.Timer(8.0, serve)
+        later.start()
+        try:
+            loaded, found = p.measure("/chat/", (
+                "(async () => {"
+                " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+                " const has = () => [...document.querySelectorAll('select option')]"
+                ".some((o) => o.value === 'Late-Model');"
+                " const loaded = Date.now();"
+                " for (let i = 0; i < 700 && !has(); i++) await sleep(50);"
+                " return [loaded, has() ? Date.now() : null];"
+                "})()"), "Ask it something")
+        finally:
+            later.cancel()
+    # Open, and asked once, before the model was served: else it is in the
+    # first answer and says nothing of the stream.
+    assert posted and loaded < posted[0], (loaded, posted)
+    assert found is not None and found - posted[0] < 5000, (found, posted)
+
+
 def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:
     """A key for the served models was `dscp coordinator key add` in a
     terminal, so an owner handed out the operator token, which opens
@@ -855,6 +897,7 @@ SCANNED = {
     "/chat/": "Ask it something",
     "/join/": "Three steps",
     "/me/": "not paired",
+    "/me/device/": "This address names no machine",
 }
 
 

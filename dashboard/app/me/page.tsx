@@ -33,7 +33,14 @@ export default function Me() {
   );
   const now = Date.now() / 1000;
 
-  if (id === undefined) return null;      // still asking the browser
+  // Never a blank page (U18): still asking the browser, then the pool.
+  if (id === undefined) {
+    return (
+      <Page eyebrow="Your machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching your machine." /></Card>
+      </Page>
+    );
+  }
 
   if (!id) {
     return (
@@ -81,7 +88,13 @@ export default function Me() {
       </Page>
     );
   }
-  if (!device) return null;
+  if (!device) {
+    return (
+      <Page eyebrow="Your machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching your machine." /></Card>
+      </Page>
+    );
+  }
 
   const st = deviceState(device, now);
   const totals = device.totals;

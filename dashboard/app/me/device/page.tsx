@@ -35,6 +35,21 @@ function DeviceDetail() {
   const { data: fleet } = useSWR<Fleet>(`${V1}/workers`, fetcher, { refreshInterval: every(30_000) });
   const now = Date.now() / 1000;
 
+  // An address with no id asked for nothing and stayed blank for good (U18).
+  if (!id) {
+    return (
+      <Page eyebrow="Machine" title="No machine named">
+        <Card>
+          <Empty
+            title="This address names no machine"
+            body="A machine's page opens from Fleet, or from your own machine's page."
+            action={<Link className="btn" href="/fleet">Go to Fleet</Link>}
+          />
+        </Card>
+      </Page>
+    );
+  }
+
   if (error && isGone(error)) {
     return (
       <Page eyebrow="Machine" title="Not on record">
@@ -60,7 +75,13 @@ function DeviceDetail() {
       </Page>
     );
   }
-  if (!device) return null;
+  if (!device) {
+    return (
+      <Page eyebrow="Machine" title="Reading">
+        <Card><Empty title="One moment" body="Fetching this machine." /></Card>
+      </Page>
+    );
+  }
 
   const st = deviceState(device, now);
   // Undefined when the machine is not attached: there is no card then, rather

@@ -10,7 +10,7 @@
 // query goes back to its own interval until the browser reconnects it.
 
 import { mutate } from "swr";
-import { V1 } from "@/lib/orchestrator";
+import { MODELS, V1 } from "@/lib/orchestrator";
 
 /** How often a query is asked while the stream says what changed. */
 export const SLOW_MS = 30_000;
@@ -32,7 +32,7 @@ export function setLive(now: boolean): void {
   due.clear();
   for (const t of later.values()) clearTimeout(t);
   later.clear();
-  void mutate((key) => typeof key === "string" && key.startsWith(V1));
+  void mutate((key) => typeof key === "string" && (key.startsWith(V1) || key.startsWith(MODELS)));
 }
 
 /** A query's interval: `ms` without the stream, and at most every `SLOW_MS`
@@ -53,7 +53,9 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
       return [under(`${V1}/workers`), under(`${V1}/devices`), under(`${V1}/dispatcher`), under(`${V1}/credits`)];
     case "job_state":
       // `/devices` too: a job settling pays the devices that took part (U4).
-      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`), under(`${V1}/devices`)];
+      // And the served models: a job that serves is one of them (U17).
+      return [under(`${V1}/jobs`), under(`${V1}/credits`), under(`${V1}/dispatcher`), under(`${V1}/devices`),
+        under(MODELS)];
     case "job_progress": {
       // The list is every job, and progress arrives from every stage of every
       // group: it is asked again at most every `LIST_MS`, and the job's own

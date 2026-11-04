@@ -22,6 +22,8 @@ export const BASE =
   process.env.NEXT_PUBLIC_DAEMON_URL ??
   (process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN === "1" ? "" : "/api/daemon");
 export const V1 = `${BASE}/api/v1`;
+/** The served models, as an OpenAI client lists them. */
+export const MODELS = `${BASE}/v1/models`;
 
 /** The address an OpenAI client points its base URL at: this coordinator's
  *  /v1, whole, since that is what a person pastes into another program. */

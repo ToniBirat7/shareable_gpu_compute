@@ -21,7 +21,7 @@ import useSWR from "swr";
 import { KeysCard } from "@/components/keys";
 import { useOwner } from "@/components/operator";
 import { Card, Empty, Page } from "@/components/ui";
-import { BASE, operatorToken } from "@/lib/orchestrator";
+import { BASE, MODELS, operatorToken } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 type Turn = { role: "user" | "assistant"; content: string; note?: string; failed?: boolean };
@@ -70,9 +70,13 @@ export default function Chat() {
   useEffect(() => setKey(storedKey()), []);
 
   const { data: models, error: modelsError } = useSWR<Models, Error>(
-    [`${BASE}/v1/models`, key],
-    ([url, k]: [string, string]) =>
-      fetch(url, { headers: bearer(k) }).then((r) => {
+    // A string, as every key the stream marks stale is: an array matched none,
+    // so a model served while this page was open waited out the slow poll
+    // (U17). The key follows `?as=` only to keep one person's list apart
+    // from another's; it is sent as a header, never in the address.
+    key ? `${MODELS}?as=${encodeURIComponent(key)}` : MODELS,
+    () =>
+      fetch(MODELS, { headers: bearer(key) }).then((r) => {
         if (!r.ok) throw new Error(String(r.status));
         return r.json();
       }),
@@ -81,6 +85,9 @@ export default function Chat() {
   const names = (models?.data ?? []).map((m) => m.id);
   // Before the pool has answered, nothing is known to be served or not (U36).
   const reading = !models && !modelsError;
+  const needsKey = modelsError?.message === "401";
+  // Down, or answering with an error: not the same as serving nothing (U17).
+  const unreachable = !models && !!modelsError && !needsKey;
   const chosen = names.includes(model) ? model : (names[0] ?? "");
 
   useEffect(() => {
@@ -171,8 +178,6 @@ export default function Chat() {
     }
   }, [draft, busy, chosen, turns, key]);
 
-  const needsKey = modelsError?.message === "401";
-
   return (
     <Page
       eyebrow="SERVED MODELS"
@@ -203,7 +208,8 @@ export default function Chat() {
               >
                 {names.length === 0 && (
                   <option value="">
-                    {reading ? "asking the pool" : needsKey ? "a key is needed to see them" : "nothing is being served"}
+                    {reading ? "asking the pool" : needsKey ? "a key is needed to see them"
+                      : unreachable ? "the pool is not answering" : "nothing is being served"}
                   </option>
                 )}
                 {names.map((n) => (
@@ -239,6 +245,11 @@ export default function Chat() {
             {turns.length === 0 ? (
               reading ? (
                 <Empty title="One moment" body="Asking the pool what it serves." />
+              ) : unreachable ? (
+                <Empty
+                  title="The coordinator is not answering"
+                  body="It may be off, or you may be off the campus network. This page asks again by itself."
+                />
               ) : names.length === 0 && !needsKey ? (
                 <Empty
                   title="Nothing is being served"
