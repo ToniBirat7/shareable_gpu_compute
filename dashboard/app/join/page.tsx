@@ -21,9 +21,9 @@
  */
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { CopyButton } from "@/components/copy";
+import { Command } from "@/components/copy";
 import { Card, Page } from "@/components/ui";
 import { rememberDevice, V1 } from "@/lib/orchestrator";
 
@@ -36,27 +36,6 @@ const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/ToniBirat7/" +
   "shareable_gpu_compute/master/scripts/install.sh | sh";
-
-function Command({ text }: { text: string }) {
-  const code = useRef<HTMLElement>(null);
-  return (
-    <div className="mt-2 flex items-start gap-2">
-      {/* Wrapped, not scrolled. A command with its middle off the edge of a
-          box is one somebody copies half of, and this is the first thing
-          they do. */}
-      <code
-        ref={code}
-        translate="no"
-        className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
-                   border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
-                   text-[11.5px] leading-relaxed text-[var(--ink-2)]"
-      >
-        {text}
-      </code>
-      <CopyButton text={text} target={code} />
-    </div>
-  );
-}
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
@@ -173,14 +152,14 @@ export default function Join() {
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the program">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
-              <Command text={INSTALL} />
+              <Command text={INSTALL} className="mt-2" />
             </Step>
             <Step n={2} title="Join with the link you opened">
               <p>
                 It finds the pool, checks it is the one this link names, and gives your machine a
                 key of its own. There is no address to type and nothing secret is kept.
               </p>
-              <Command text={`dscp join ${invited}`} />
+              <Command text={`dscp join ${invited}`} className="mt-2" />
               {/* The desktop app registers `dscp://`, and fills its Join card with
                   what follows; the person still presses Join there. */}
               <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
@@ -196,7 +175,7 @@ export default function Join() {
                 Start it now with <span className="font-semibold text-[var(--ink)]">dscp agent</span>,
                 or have it start whenever you log in:
               </p>
-              <Command text="dscp service install" />
+              <Command text="dscp service install" className="mt-2" />
             </Step>
           </ol>
         </Card>
@@ -205,7 +184,7 @@ export default function Join() {
           <ol className="flex flex-col gap-5">
             <Step n={1} title="Install the worker">
               <p>Paste this into a terminal. It checks the download&rsquo;s signature before it installs anything.</p>
-              <Command text={INSTALL} />
+              <Command text={INSTALL} className="mt-2" />
             </Step>
 
             <Step n={2} title="Read the code it prints">

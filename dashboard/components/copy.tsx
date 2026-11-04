@@ -37,7 +37,7 @@ async function copy(text: string): Promise<boolean> {
 
 /** Copy, or, where the browser will not, select the text for the person to
  *  copy themselves and say so. */
-export function CopyButton({ text, target }: { text: string; target: RefObject<HTMLElement | null> }) {
+function CopyButton({ text, target }: { text: string; target: RefObject<HTMLElement | null> }) {
   const [said, setSaid] = useState<"" | "copied" | "selected">("");
   return (
     <>
@@ -67,26 +67,35 @@ export function CopyButton({ text, target }: { text: string; target: RefObject<H
   );
 }
 
-/** A labelled line to copy: a command, an address, a model's name. */
-export function Copyable({ label, text }: { label: string; text: string }) {
+/** A line to copy beside its button: a command, an address, a model's name. */
+export function Command({ text, className = "" }: { text: string; className?: string }) {
   const code = useRef<HTMLElement>(null);
+  return (
+    <div className={`flex items-start gap-2 ${className}`}>
+      {/* Wrapped, not scrolled: a command with its middle off the edge of a
+          box is one somebody copies half of. Not translated: a page put into
+          Nepali turned `dscp join` into words, and the box is what people
+          read before they paste. */}
+      <code
+        ref={code}
+        translate="no"
+        className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
+                   border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
+                   text-[11.5px] leading-relaxed text-[var(--ink-2)]"
+      >
+        {text}
+      </code>
+      <CopyButton text={text} target={code} />
+    </div>
+  );
+}
+
+/** A Command under a label. */
+export function Copyable({ label, text }: { label: string; text: string }) {
   return (
     <div>
       <div className="overline">{label}</div>
-      <div className="mt-1.5 flex items-start gap-2">
-        {/* Wrapped, not scrolled: a command with its middle off the edge of a
-            box is one somebody copies half of. */}
-        <code
-          ref={code}
-          translate="no"
-          className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
-                     border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
-                     text-[11.5px] leading-relaxed text-[var(--ink-2)]"
-        >
-          {text}
-        </code>
-        <CopyButton text={text} target={code} />
-      </div>
+      <Command text={text} className="mt-1.5" />
     </div>
   );
 }
