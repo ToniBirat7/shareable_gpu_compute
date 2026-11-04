@@ -3848,14 +3848,16 @@ _health_said: dict[str, str] = {}
 def _after_tick(report: Any) -> None:
     """What the dispatcher's thread does once a pass has released the lock.
 
-    A served model the pass placed again, or failed, has clients waiting on
-    it here and nowhere else: without this, an answer the old placement was
-    giving waited out its two-minute token timeout, and every request for a
-    failed model its five-minute pickup timeout (I3).
+    A served model the pass placed again, put to sleep or failed, has clients
+    waiting on it here and nowhere else: without this, an answer the old
+    placement was giving waited out its two-minute token timeout, and every
+    request for a failed model its five-minute pickup timeout (I3, I16).
     """
     global _health_said
     for job_id, _ in report.recovered:
         _serving.replaced(job_id)
+    for job_id, _ in report.hibernated:
+        _serving.replaced(job_id, "the machines serving the model went quiet mid-answer; ask again")
     for job_id, _ in report.failed:
         _serving.forget(job_id)
     _publish_tick(report)

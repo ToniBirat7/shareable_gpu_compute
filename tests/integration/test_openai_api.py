@@ -413,6 +413,27 @@ async def test_a_served_model_with_nowhere_to_go_tells_whoever_was_waiting():
         assert "stopped being served" in r.json()["error"]["message"]
 
 
+async def test_a_served_model_that_sleeps_ends_what_it_was_answering():
+    """Every machine of a served model went quiet, so the dispatcher put it
+    to sleep, and an answer its first stage was giving waited out the
+    two-minute token timeout for a 504 (I16). It ends at once as a 503, as
+    on a re-placement; a request nobody had taken waits for the wake."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        talking = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+        await _stage(c, job_id, first, [{"event": "token", "text": "Hel"}])
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        r = await asyncio.wait_for(talking, 5)
+        assert r.status_code == 503, r.text
+        assert "ask again" in r.json()["error"]["message"]
+
+
 async def test_a_full_queue_is_a_429_not_a_connection_left_open():
     from daemon.api.orchestrator import get_serving
     from daemon.scheduler.serving import MAX_WAITING_EACH

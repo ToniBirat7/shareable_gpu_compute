@@ -185,16 +185,18 @@ class Serving:
             self._left = {k: a for k, a in self._left.items() if a.job_id != job_id}
         self._end(gone, "the model stopped being served")
 
-    def replaced(self, job_id: str) -> None:
-        """A job was placed on other machines (I3). What its old first stage was
-        answering will never finish, so it ends now, as a 503 a client may
-        retry; what nobody had taken yet stays queued for the new first stage."""
+    def replaced(self, job_id: str,
+                 why: str = "the model moved to other machines mid-answer; ask again") -> None:
+        """A job was placed on other machines (I3), or put to sleep (I16). What
+        its old first stage was answering will never finish, so it ends now, as
+        a 503 a client may retry; what nobody had taken yet stays queued for the
+        next first stage."""
         with self._lock:
             gone = [a for a in self._open.values() if a.job_id == job_id and a.taken_by]
             for a in gone:
                 del self._open[a.id]
             self._left = {k: a for k, a in self._left.items() if a.job_id != job_id}
-        self._end(gone, "the model moved to other machines mid-answer; ask again", 503)
+        self._end(gone, why, 503)
 
     def forget_person(self, person: str) -> None:
         """A key was taken back: what it had waiting or in progress ends now.
