@@ -115,3 +115,40 @@ async def test_a_dry_run_says_a_job_would_wait(client):
     second = (await client.post("/api/v1/jobs", json=BODY)).json()
     assert second["state"] == "admitted"
     assert second["reason"] == told["reason"]
+
+
+async def test_a_job_waits_for_a_machine_evaluating_a_finished_one(client):
+    """A finished job keeps one of its machines a few minutes to run its
+    benchmarks, and the planner left that machine out. The next job that needed
+    it was refused outright rather than waiting for it, found by
+    `netns_pair.py --scenario pipeline`: two machines, a fine-tune done, and
+    the next pre-train rejected because the one machine left could not hold it
+    alone."""
+    from daemon.api.orchestrator import get_queue
+    from daemon.scheduler.jobs import JobState
+
+    # As few machines as the model fits on, so the next job needs every one.
+    for n in range(1, 9):
+        await machines(client, [f"lab{n - 1}"])
+        if (await client.post("/api/v1/jobs/plan", json=BODY)).json()["fits"]:
+            break
+    first = (await client.post("/api/v1/jobs", json=BODY)).json()
+    held = sorted(nodes(first))
+    assert len(held) == n, (held, n)
+    q = get_queue()
+    done = q.get(first["job_id"])
+    done.state = JobState.DONE
+    done.evaluator = held[0]
+
+    r = await client.post("/api/v1/jobs", json=BODY)
+    assert r.status_code == 200, r.text
+    second = r.json()
+    assert second["state"] == "admitted", second
+    assert second["problem"]["code"] == "job-waits-for-machines"
+    assert held[0] in second["reason"], second["reason"]
+
+    # The benchmarks are in, the machine is free, and the next tick places it.
+    done.eval_unavailable = "no benchmarks here"
+    tick()
+    placed = (await client.get(f"/api/v1/jobs/{second['job_id']}")).json()
+    assert placed["state"] == "planned", placed

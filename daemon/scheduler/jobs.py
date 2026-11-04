@@ -990,10 +990,21 @@ class JobQueue:
         a planned job has it. Two jobs submitted back to back were both planned
         on the same machines (BACKLOG D25); a machine polls for one assignment,
         so the other job waited out `start_within_s` and went to recovery.
+
+        A machine running a finished job's benchmarks is held by that job too,
+        for the few minutes it takes: left out of the plan rather than waited
+        for, the next job that needed it was refused outright.
         """
         out: dict[str, str] = {}
         for other in self._jobs.values():
-            if other.job_id == job.job_id or other.plan is None or other.state not in (
+            if other.job_id == job.job_id:
+                continue
+            if other.state is JobState.DONE:
+                self._check_evaluator_health(other)
+                if other.evaluator and not other.eval_benchmarks and not other.eval_unavailable:
+                    out.setdefault(other.evaluator, other.job_id)
+                continue
+            if other.plan is None or other.state not in (
                 JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
             ):
                 continue
@@ -1124,7 +1135,8 @@ class JobQueue:
                     "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
                 ), owed)
 
-        avoid = self.evaluators()
+        # An evaluator is among `held`: waited for, not left out.
+        avoid: set[str] = set()
         held = self._held_elsewhere(job)
         peers = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
@@ -1271,9 +1283,10 @@ class JobQueue:
         if job.state is JobState.REJECTED:
             return job
 
-        avoid = set(avoid or ()) | self.evaluators()
-        # A machine is in one job at a time (BACKLOG D25): what another holds is
-        # not offered, and a job that fits only with it waits for it.
+        avoid = set(avoid or ())
+        # A machine is in one job at a time (BACKLOG D25): what another holds,
+        # a finished job's evaluator included, is not offered, and a job that
+        # fits only with it waits for it.
         held = self._held_elsewhere(job)
         peers = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
