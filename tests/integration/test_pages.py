@@ -1,0 +1,212 @@
+"""The pages, read in a real browser from a demo pool (F0).
+
+Four machines, a training job hundreds of steps in with a loss spike and
+held-out evaluations, a served model queued behind it, an invitation and a key:
+the pool the UX review of 2026-11-04 was made on. The coordinator is this
+checkout's, serving the static export, and Chromium is driven by `dom.mjs`, so
+nothing here needs a package the tests do not already have.
+
+    cd dashboard && DSCP_EXPORT=1 npx next build && cd ..
+    uv run --extra dev pytest tests/integration/test_pages.py -q
+    uv run --extra dev python tests/integration/test_pages.py   # browse it; Ctrl-C ends it
+
+Skipped where there is no export, no Node or no Chromium, as in the test image.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+WEB = ROOT / "dashboard" / "out"
+DOM = Path(__file__).with_name("dom.mjs")
+BROWSER = next(
+    (b for b in (shutil.which(n) for n in ("chromium", "chromium-browser", "google-chrome")) if b),
+    None,
+)
+CONFIG = ROOT / "tests" / "fixtures" / "configs" / "smollm2-135m.json"
+
+TRAINING = "SmolLM2-135M"
+SERVED = "SmolLM2-135M-Instruct"
+MACHINES = [
+    # node, tier, VRAM GB, GPU, TFLOPS, address
+    ("lab-a", 1, 12.0, "NVIDIA GeForce RTX 3060", 12.7, "10.0.0.11"),
+    ("lab-b", 1, 12.0, "NVIDIA GeForce RTX 3060", 12.7, "10.0.0.12"),
+    ("asha-laptop", 2, 8.0, "NVIDIA GeForce RTX 4060 Laptop GPU", 15.1, "10.0.0.31"),
+    ("bikash-laptop", 2, 6.0, "NVIDIA GeForce RTX 3050 Laptop GPU", 9.1, "10.0.0.32"),
+]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class DemoPool:
+    """A coordinator on a free port with the demo pool in it, heartbeating."""
+
+    def __init__(self, work: Path) -> None:
+        self.work = work
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self._stop = threading.Event()
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def __enter__(self) -> DemoPool:
+        home = self.work / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "DSCP_LOAD_MODEL": "0", "DSCP_HOME": str(home)}
+        self._log = open(self.work / "coordinator.log", "wb")  # noqa: SIM115 - closed in __exit__
+        self._proc = subprocess.Popen(
+            [sys.executable, "-m", "daemon.coordinator", "--host", "127.0.0.1",
+             "--port", str(self.port), "--db", str(self.work / "demo.db"), "--web", str(WEB)],
+            cwd=ROOT, env=env, stdout=self._log, stderr=subprocess.STDOUT,
+        )
+        try:
+            self._wait_up()
+            self.api = httpx.Client(base_url=self.url + "/api/v1", timeout=30)
+            self._seed()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        if self._proc is not None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+        self._log.close()
+
+    def _wait_up(self) -> None:
+        for _ in range(150):
+            assert self._proc is not None and self._proc.poll() is None, (
+                (self.work / "coordinator.log").read_text())
+            try:
+                if httpx.get(self.url + "/health", timeout=1).status_code < 500:
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.2)
+        raise TimeoutError((self.work / "coordinator.log").read_text())
+
+    def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = self.api.post(path, json=body)
+        assert r.status_code < 300, f"{path}: {r.status_code} {r.text}"
+        return dict(r.json())
+
+    def _seed(self) -> None:
+        rng = random.Random(7)
+        for node, tier, vram, gpu, tflops, host in MACHINES:
+            self.post("/workers/register", {
+                "node_id": node, "tier": tier, "vram_free_gb": vram, "vram_total_gb": vram,
+                "tflops": tflops, "gpu_name": gpu, "host": host})
+        for a, *_ in MACHINES:
+            for b, *_ in MACHINES:
+                if a != b:
+                    lab = a.startswith("lab") and b.startswith("lab")
+                    self.post("/workers/link", {"src": a, "dst": b, "mb_s": 110.0 if lab else 22.0})
+        threading.Thread(target=self._beat, daemon=True).start()
+
+        config = json.loads(CONFIG.read_text())
+        train = self.post("/jobs", {"model_name": TRAINING, "config": config, "dtype": "bfloat16",
+                                    "seq_len": 512, "steps": 3000, "batch": 4})
+        # Submitted after the training job, so the newest job is one that is
+        # not training: what a pool with a model being served looks like.
+        served = self.post("/jobs", {"model_name": SERVED, "config": config, "dtype": "bfloat16",
+                                     "seq_len": 1024, "mode": "generate", "serve": True})
+        self.jobs = {"train": train, "served": served}
+
+        nodes = [s["node_id"] for g in (train.get("plan") or {}).get("assignments", [])
+                 for s in g["stages"]]
+        assert nodes, train
+        for n in nodes:
+            self.progress(train, n, [{"event": "ready", "microbatches": 2, "tokens_per_step": 2048},
+                                     {"event": "connected"}])
+        for first in range(0, 900, 100):
+            for n in nodes:
+                events: list[dict[str, Any]] = []
+                for i in range(first, first + 100):
+                    loss = 3.1 * math.exp(-i / 380) + 1.55 + rng.uniform(-0.06, 0.06)
+                    events.append({"event": "step", "step": i, "loss": round(loss, 4),
+                                   "ms": 880 + rng.uniform(-60, 120), "vram_mb": 7100})
+                if first % 200 == 0:
+                    events.append({"event": "eval", "step": first + 99,
+                                   "loss": round(3.1 * math.exp(-(first + 99) / 380) + 1.75, 4)})
+                events.append({"event": "synced", "waited_s": rng.uniform(4, 30)})
+                self.progress(train, n, events)
+        self.post("/invites", {"tier": 2})
+        self.post("/keys", {"name": "asha", "daily_tokens": 200000})
+
+    def progress(self, job: dict[str, Any], node: str, events: list[dict[str, Any]]) -> None:
+        self.post(f"/jobs/{job['job_id']}/progress", {"node_id": node, "events": events})
+
+    def _beat(self) -> None:
+        with httpx.Client(base_url=self.url + "/api/v1", timeout=10) as c:
+            while not self._stop.is_set():
+                for node, *_ in MACHINES:
+                    with contextlib.suppress(httpx.HTTPError):
+                        c.post("/workers/heartbeat", json={"node_id": node})
+                self._stop.wait(4)
+
+    def dom(self, path: str, text: str = "", ms: int = 8000) -> str:
+        """The page's DOM as soon as it holds `text`, else after `ms`."""
+        assert BROWSER is not None
+        with tempfile.TemporaryDirectory(dir=self.work) as profile:
+            out = subprocess.run(
+                ["node", str(DOM), BROWSER, profile, self.url + path, text, str(ms)],
+                capture_output=True, timeout=60, check=True,
+            )
+        return out.stdout.decode()
+
+
+ready = WEB.joinpath("index.html").is_file() and BROWSER is not None and shutil.which("node")
+pytestmark = pytest.mark.skipif(
+    not ready, reason="needs dashboard/out (DSCP_EXPORT=1 npx next build), Node and Chromium")
+
+
+@pytest.fixture(scope="module")
+def pool(tmp_path_factory: pytest.TempPathFactory) -> Iterator[DemoPool]:
+    with DemoPool(tmp_path_factory.mktemp("pages")) as p:
+        yield p
+
+
+def test_the_desk_opens_on_the_job_that_is_training(pool: DemoPool) -> None:
+    """The Desk picked the newest job, so a served model submitted after a
+    training run hid its curve under "Nothing training right now" while it
+    trained (U26)."""
+    dom = pool.dom("/", f"{TRAINING} loss")
+    assert f"{TRAINING} loss" in dom
+    assert "Nothing training right now" not in dom
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as work, DemoPool(Path(work)) as demo:
+        print(f"the demo pool is at {demo.url}/ ; Ctrl-C ends it")
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
