@@ -93,6 +93,35 @@ async def test_a_listening_port_is_reached_and_a_closed_one_is_said_to_be(client
     assert carries(orchestrator._registry.ports(), "lab1", "lab0", 47600)
 
 
+async def test_a_probe_that_found_no_path_closes_the_pair_until_one_is_measured(client):
+    """A failed link probe was printed and dropped, and a pair never measured is
+    assumed usable, so two laptops on Wi-Fi with client isolation were planned
+    across a boundary that could never connect (S11). Said, it is closed in that
+    direction on every port a boundary could use, and only in that one."""
+    from daemon.api import orchestrator
+
+    await enrol(client, "lab0")
+    await enrol(client, "lab1")
+    await client.post("/api/v1/workers/port",
+                      json={"src": "lab0", "dst": "lab1", "port": 47603, "ok": True})
+    r = await client.post("/api/v1/workers/unreached", json={"src": "lab0", "dst": "lab1"})
+    assert r.status_code == 200, r.text
+    ports = orchestrator._registry.ports()
+    assert not carries(ports, "lab0", "lab1", 47600)
+    assert not carries(ports, "lab0", "lab1", 47619)
+    # A port a stage measured open is not overruled by a probe that found none.
+    assert carries(ports, "lab0", "lab1", 47603)
+    assert carries(ports, "lab1", "lab0", 47600)
+    assert (await client.post("/api/v1/workers/unreached",
+                              json={"src": "lab0", "dst": "nobody"})).status_code == 404
+
+    # A later probe that gets through opens it again.
+    r = await client.post("/api/v1/workers/link",
+                          json={"src": "lab0", "dst": "lab1", "mb_s": 12.0})
+    assert r.status_code == 200, r.text
+    assert carries(orchestrator._registry.ports(), "lab0", "lab1", 47600)
+
+
 async def test_only_this_programs_ports_are_dialled_and_only_for_a_known_machine(client):
     """Anything else is a port scanner lent to whoever holds a worker's token."""
     await enrol(client, "lab0")

@@ -17,6 +17,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /workers/register`, `/heartbeat`, `/link` | join the pool, stay in it, report a measured hop |
 | `GET /workers`, `DELETE /workers/{id}` | who is here, every interface each advertised, and evict |
 | `GET /workers/{id}/probe-targets` | which peers an idle worker should measure its link to, with every address to try (D28) |
+| `POST /workers/unreached` | a probe found no path to that peer: the pair is closed in that direction on every boundary port until a probe gets through (S11) |
 | `POST /workers/{id}/reachable` | the machine asks to be dialled back on ports it is listening on, and is told which answered (Sprint O) |
 | `GET /workers/links` | every measured link, which address and kind of path carried it, and the wired islands |
 | `GET /endpoints` | every address the orchestrator answers on, so a worker on a cable to it can send the heavy transfers there |

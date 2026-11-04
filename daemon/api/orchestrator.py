@@ -332,6 +332,11 @@ class HeartbeatBody(BaseModel):
     standby: dict[str, Any] | None = None
 
 
+class UnreachedBody(BaseModel):
+    src: str
+    dst: str
+
+
 class LinkBody(BaseModel):
     src: str
     dst: str
@@ -770,6 +775,19 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
         )
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port,
             "via_addr": body.via_addr, "via_kind": body.via_kind}
+
+
+@router.post("/workers/unreached")
+def record_unreached(body: UnreachedBody, request: Request) -> dict[str, Any]:
+    """`src` probed `dst` and no path answered as it (S11): closed, until measured.
+
+    Bound to `src` as `/workers/link` is: a node that could report pairs it is
+    not an end of could close every path but its own.
+    """
+    auth.verify_worker(request, body.src)
+    _known_peer(body.dst)
+    _registry.record_unreached(body.src, body.dst)
+    return {"src": body.src, "dst": body.dst, "reached": False}
 
 
 @router.get("/workers/{node_id}/probe-targets")

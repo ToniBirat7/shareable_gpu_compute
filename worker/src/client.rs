@@ -1632,6 +1632,21 @@ impl Client {
         Ok(())
     }
 
+    /// Report that no path to `dst` answered as `dst` (S11), so the pool does
+    /// not plan a boundary this machine would dial and never reach.
+    pub fn record_unreached(&self, dst: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "src": self.node_id, "dst": dst });
+        let resp = self
+            .authed(self.http().post(self.url("/workers/unreached")))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("unreached report: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("unreached report rejected with {}", resp.status()));
+        }
+        Ok(())
+    }
+
     /// One heartbeat. Refreshes free VRAM, because it moves.
     pub fn heartbeat(&self, verdict: Option<&guard::Verdict>) -> Result<(), String> {
         let facts = probe_host();

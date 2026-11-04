@@ -2934,7 +2934,12 @@ fn probe_round(base: &str, node_id: &str, tier: u8) {
                     warn!("  {e}");
                 }
             }
-            None => println!("  link to {:<12} no path answered as that peer", t.node_id),
+            None => {
+                println!("  link to {:<12} no path answered as that peer; told the pool", t.node_id);
+                if let Err(e) = c.record_unreached(&t.node_id) {
+                    warn!("  {e}");
+                }
+            }
         }
     }
 }
