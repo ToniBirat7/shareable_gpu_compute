@@ -138,6 +138,7 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md) | Literature review (2024 to late 2025) on training over slow networks: Streaming DiLoCo, INTELLECT-1/2, SparseLoCo, and Zero Bubble schedules read against D21, D28, D32, D34, D35, D37, D38, D39 |
 | [`RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) | A machine that reaches the pool only through a relay: what the pilot measured, what crosses the link per workload, the owner's three ways to a direct path, placement by measured uplink, and SparseLoCo as the experiment for pre-training |
 | [`AUDIT_2026-11-03.md`](research/AUDIT_2026-11-03.md) | The six read-only audits behind the backlog (worker, coordinator, training, inference, UI, install), each finding with its scenario and quoted line; evidence, not status |
+| [`UX_2026-11-04.md`](research/UX_2026-11-04.md) | The web and desktop read as the student, the researcher and the operator use them, with a seeded demo pool screenshotted at phone and desk width: the false screens, the missing features, a phased plan and the owner's questions |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
 
 ### `spikes/` - what we actually measured
