@@ -39,7 +39,7 @@ export function RailStrip() {
           nothing to say they were there (F25). It breaks where the rail's two
           halves meet, so a phone shows the operator's row and the public one. */}
       {[NAV.slice(0, PUBLIC), NAV.slice(PUBLIC)].map((half) => (
-        <div key={half[0].href} className="flex gap-1">
+        <div key={half[0].href} className="flex flex-wrap gap-1">
           {half.map(({ href, label, icon: Icon }) => {
             const active = href === "/" ? path === "/" : path.startsWith(href);
             return (
@@ -47,7 +47,7 @@ export function RailStrip() {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-[12px] transition-colors ${
+                className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[12px] sm:px-2.5 transition-colors ${
                   active
                     ? "bg-[var(--surface-3)] text-[var(--ink)]"
                     : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"

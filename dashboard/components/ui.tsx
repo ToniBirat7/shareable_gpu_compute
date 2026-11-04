@@ -22,7 +22,7 @@ export function Page({
           )}
           {notes && (
             <details className="group mt-3 max-w-2xl">
-              <summary className="focusable inline-flex cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
+              <summary className="focusable inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
                 <span aria-hidden className="inline-block transition-transform group-open:rotate-90">&#9656;</span>
                 How this works
               </summary>
@@ -57,7 +57,9 @@ export function Card({
             {title && <h2 className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{title}</h2>}
             {note && <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)] [overflow-wrap:anywhere]">{note}</p>}
           </div>
-          {right && <div className="shrink-0">{right}</div>}
+          {/* Capped at the card's width, so a row of chips wraps inside it
+              rather than pushing the page sideways (46 px at 320 px). */}
+          {right && <div className="max-w-full shrink-0">{right}</div>}
         </div>
       )}
       <div className={bodyClass}>{children}</div>
@@ -168,7 +170,9 @@ export function Empty({
 }: { title: string; body: string; hint?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-      <h3 className="text-[14px] font-semibold text-[var(--ink-2)]">{title}</h3>
+      {/* A message, not a section: as an h3 it sat under an h1 with no h2
+          between them on Chat and Mine, a skipped level to a screen reader. */}
+      <p className="text-[14px] font-semibold text-[var(--ink-2)]">{title}</p>
       <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[var(--ink-muted)]">{body}</p>
       {hint && (
         <div className="num mt-3.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1.5 text-[11.5px] text-[var(--ink-3)]">

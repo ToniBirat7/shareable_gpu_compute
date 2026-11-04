@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
@@ -93,6 +93,7 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
 
 export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void }) {
   const owner = useOwner();
+  const f = useId();
   const [model, setModel] = useState("");
   const [cfg, setCfg] = useState("");
   const [dtype, setDtype] = useState("nf4");
@@ -186,13 +187,17 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       note="Planned from config.json alone. No weights are fetched to decide whether it can run."
     >
       <form onSubmit={submit} className="space-y-3">
+        {/* Every label names its control: they sat beside their fields, tied
+            to nothing, so a screen reader read the select and the number
+            fields with no name at all. */}
         <div className="space-y-1.5">
-          <label className="overline text-[9px]">Start from</label>
-          <div className="flex flex-wrap gap-1.5">
+          <div id={`${f}-from`} className="overline text-[9px]">Start from</div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby={`${f}-from`}>
             {PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
+                aria-pressed={model === preset.id}
                 title={`${preset.id} · ${preset.note}`}
                 onClick={() => {
                   setModel(preset.id);
@@ -212,10 +217,10 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         </div>
 
         <div className="space-y-1">
-          <label className="overline text-[9px]">Model</label>
+          <label htmlFor={`${f}-model`} className="overline text-[9px]">Model</label>
           <div className="flex gap-2">
             <input
-              className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              id={`${f}-model`} className="field" value={model} onChange={(e) => setModel(e.target.value)}
               placeholder="HuggingFaceTB/SmolLM2-1.7B"
             />
             <button type="button" onClick={() => void load()} disabled={busy} className="btn btn-ghost shrink-0">
@@ -225,9 +230,9 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         </div>
 
         <div className="space-y-1">
-          <label className="overline text-[9px]">config.json</label>
+          <label htmlFor={`${f}-config`} className="overline text-[9px]">config.json</label>
           <textarea
-            className="field num h-24 text-[11px]" value={cfg} required
+            id={`${f}-config`} className="field num h-24 text-[11px]" value={cfg} required
             onChange={(e) => setCfg(e.target.value)}
             placeholder='{"model_type": "llama", "num_hidden_layers": 30, ...}'
           />
@@ -235,8 +240,8 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
 
         <div className="grid grid-cols-3 gap-2.5">
           <div className="space-y-1">
-            <label className="overline text-[9px]">Precision</label>
-            <select className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
+            <label htmlFor={`${f}-dtype`} className="overline text-[9px]">Precision</label>
+            <select id={`${f}-dtype`} className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
               {DTYPES.map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
@@ -245,26 +250,26 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           <div className="space-y-1">
             {/* D12: the submitter's own node holds layers 0..k, so activations
                 close to the raw data never leave the machine that owns it. */}
-            <label className="overline text-[9px]" title="D12: layers kept on the submitter">
+            <label htmlFor={`${f}-pin`} className="overline text-[9px]" title="D12: layers kept on the submitter">
               Keep local
             </label>
             <input
-              className="field num" type="number" min={0} value={pinK}
+              id={`${f}-pin`} className="field num" type="number" min={0} value={pinK}
               onChange={(e) => setPinK(Number(e.target.value))}
             />
           </div>
           <div className="space-y-1">
-            <label className="overline text-[9px]">Submitter</label>
+            <label htmlFor={`${f}-submitter`} className="overline text-[9px]">Submitter</label>
             <input
-              className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
+              id={`${f}-submitter`} className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
               placeholder="node id"
             />
           </div>
         </div>
 
         <div className="space-y-1">
-          <span className="overline text-[9px]">What for</span>
-          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="What for">
+          <div id={`${f}-task`} className="overline text-[9px]">What for</div>
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby={`${f}-task`}>
             {([["tune", "Fine-tune it"], ["serve", "Serve it"]] as const).map(([value, label]) => (
               <button
                 key={value} type="button" role="radio" aria-checked={task === value}
@@ -280,20 +285,20 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         {task === "serve" && (
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <label className="overline text-[9px]" title="Conversations answered in one pass; a request past this waits for a row">
+              <label htmlFor={`${f}-slots`} className="overline text-[9px]" title="Conversations answered in one pass; a request past this waits for a row">
                 At once
               </label>
               <input
-                className="field num" type="number" min={1} max={64} value={slots}
+                id={`${f}-slots`} className="field num" type="number" min={1} max={64} value={slots}
                 onChange={(e) => setSlots(Number(e.target.value))}
               />
             </div>
             <div className="space-y-1">
-              <label className="overline text-[9px]" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
+              <label htmlFor={`${f}-context`} className="overline text-[9px]" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
                 Context
               </label>
               <input
-                className="field num" type="number" min={128} step={128} value={context}
+                id={`${f}-context`} className="field num" type="number" min={128} step={128} value={context}
                 onChange={(e) => setContext(Number(e.target.value))}
               />
             </div>
@@ -448,8 +453,10 @@ export function StageTable({ job }: { job: Job }) {
   const planned = new Map(
     (job.plan?.assignments ?? []).flatMap((g) => g.stages).map((s) => [s.node_id, s]),
   );
+  // Focusable, so a keyboard can scroll what does not fit; named, so a screen
+  // reader says what it has landed in.
   return (
-    <div className="scroll-x -mx-4 px-4">
+    <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Stages">
       <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
         <thead>
           <tr className="border-b border-[var(--line)] text-left">
@@ -870,7 +877,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
           </>
         }
         right={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <CancelJob job={job} />
             <ReviveJob job={job} />
             <Chip>{job.layers} layers</Chip>

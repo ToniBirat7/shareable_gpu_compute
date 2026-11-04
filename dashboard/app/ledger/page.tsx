@@ -98,7 +98,7 @@ export default function LedgerPage() {
             />
           )}
           {rows.length > 0 && (
-            <div className="scroll-x -mx-4 px-4">
+            <div className="scroll-x -mx-4 px-4" tabIndex={0} role="region" aria-label="Balances by machine">
               <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
                 <thead>
                   <tr className="border-b border-[var(--line)] text-left">

@@ -59,6 +59,9 @@
   --signal-hover: #7ad3ff;
   --signal-soft: #0e2c3e;
   --signal-ink: #a6dfff;
+  /* Text on a signal fill. Near-black on the dark theme's light blue, white
+     on the light theme's deeper one: near-black there was 3.97:1. */
+  --on-signal: #04121b;
 
   /* --- hot: held, contended, spent. Sodium, because it reads as occupied.
          The pairing matters more than either colour: free is cold and taken is
@@ -114,6 +117,7 @@
   --signal-hover: #095c99;
   --signal-soft: #dceefb;
   --signal-ink: #08496f;
+  --on-signal: #ffffff;
 
   --hot: #a35809;  --hot-soft: #fbeadb;
   --good: #12744c;  --good-soft: #dcf1e7;
@@ -151,7 +155,7 @@ body {
   background-size: 22px 22px;
 }
 
-::selection { background: var(--signal); color: #04121b; }
+::selection { background: var(--signal); color: var(--on-signal); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -300,7 +304,7 @@ body {
   font-size: 12.5px; font-weight: 500;
   transition: background 160ms, border-color 160ms, color 160ms;
 }
-.btn-primary { background: var(--signal); color: #04121b; }
+.btn-primary { background: var(--signal); color: var(--on-signal); }
 .btn-primary:hover:not(:disabled) { background: var(--signal-hover); }
 .btn-ghost { border: 1px solid var(--line); color: var(--ink-2); background: var(--surface-2); }
 .btn-ghost:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }

@@ -272,16 +272,19 @@ class DemoPool:
                         c.post("/workers/heartbeat", json={"node_id": node})
                 self._stop.wait(4)
 
-    def dom(self, path: str, *texts: str, ms: int = 20000, width: int = 0, expr: str = "") -> str:
+    def dom(self, path: str, *texts: str, ms: int = 20000, width: int = 0, expr: str = "",
+            script: Path | None = None) -> str:
         """The page's DOM as soon as it holds every one of `texts`, else after
         `ms`. All of them, not the first: a page fills from several requests.
         Twenty seconds, not eight: this machine is shared, and at a load of 12
         to 36 a page that was right took longer than eight to say so. A page
         that is right returns at once, so only a failure pays for the wait.
         With `width` the window is that wide; with `expr` the result is that
-        expression's value, as JSON, instead of the DOM."""
+        expression's value, as JSON, instead of the DOM; `script` is run in the
+        page before it."""
         assert BROWSER is not None
-        args = [str(ms)] + ([str(width), expr] if width or expr else [])
+        args = [str(ms)] + ([str(width), expr] if width or expr or script else [])
+        args += [str(script)] if script else []
         with tempfile.TemporaryDirectory(dir=self.work) as profile:
             out = subprocess.run(
                 ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), *args],
@@ -289,10 +292,11 @@ class DemoPool:
             )
         return out.stdout.decode()
 
-    def measure(self, path: str, expr: str, *texts: str, width: int = PHONE) -> Any:
+    def measure(self, path: str, expr: str, *texts: str, width: int = PHONE,
+                script: Path | None = None) -> Any:
         """What `expr` says of `path` laid out `width` pixels wide, once the
         page holds every one of `texts`."""
-        return json.loads(self.dom(path, *texts, width=width, expr=expr))
+        return json.loads(self.dom(path, *texts, width=width, expr=expr, script=script))
 
 
 ready = WEB.joinpath("index.html").is_file() and BROWSER is not None and shutil.which("node")
@@ -588,3 +592,49 @@ def test_a_served_model_and_an_adapter_say_how_to_ask_for_them(pool: DemoPool) -
     assert f"{pool.url}/v1" in serving and f">{SERVED}<" in serving
     adapter = pool.dom(f"/jobs/?job={trained}", "Ask for it as")
     assert f">{TRAINING}:{trained}<" in adapter
+
+
+AXE = ROOT / "dashboard" / "node_modules" / "axe-core" / "axe.min.js"
+# What a rule engine can decide of WCAG 2.2 A and AA. The rest (keyboard
+# order, focus, reflow, target size) was walked by hand on 2026-11-04; this
+# keeps what the engine can see from coming back.
+WCAG = "['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']"
+# Cards fade in. Read mid-fade, a chip's text is blended into its card and
+# fails a contrast it passes at rest. The fades, not the live dot's pulse,
+# which never finishes.
+AFTER_ANIMATIONS = ("Promise.all(document.getAnimations()"
+                    ".filter(a => a.effect?.getTiming().iterations !== Infinity)"
+                    ".map(a => a.finished)).then(() => ")
+SCANNED = {
+    "/": f"{TRAINING} loss",
+    "/fleet/": "lab-a",
+    "/jobs/": f">{TRAINING}</h2>",
+    "/ledger/": "Balanced",
+    "/runs/": SERVED,
+    "/chat/": "Ask it something",
+    "/join/": "Three steps",
+    "/me/": "not paired",
+}
+
+
+@pytest.mark.skipif(not AXE.is_file(), reason="needs dashboard/node_modules (npm ci in dashboard)")
+@pytest.mark.parametrize("width", [PHONE, 1280])
+@pytest.mark.parametrize("path", sorted(SCANNED))
+def test_no_page_breaks_a_rule_an_engine_can_check(pool: DemoPool, path: str, width: int) -> None:
+    """Form fields with no name, a scroll box no keyboard could reach, the
+    primary button's text at 3.97:1 in the light theme, and a skipped heading
+    level: what axe found on 2026-11-04, fixed, and kept fixed (F26)."""
+    found = pool.measure(path, AFTER_ANIMATIONS + (
+        f"axe.run(document, {{runOnly: {{type: 'tag', values: {WCAG}}}}}))"
+        ".then(r => r.violations.map(v => v.id + ': ' + v.nodes.slice(0, 3)"
+        ".map(n => n.target.join(' ')).join(' | ')))"), SCANNED[path], width=width, script=AXE)
+    assert found == []
+
+
+def test_a_run_page_breaks_no_rule_an_engine_can_check(pool: DemoPool) -> None:
+    """The same, on a run's own page, the one the board links to."""
+    path = f"/runs/view/?job={pool.jobs['train']['job_id']}"
+    found = pool.measure(path, AFTER_ANIMATIONS + (
+        f"axe.run(document, {{runOnly: {{type: 'tag', values: {WCAG}}}}}))"
+        ".then(r => r.violations.map(v => v.id))"), "Who is carrying it", script=AXE)
+    assert found == []

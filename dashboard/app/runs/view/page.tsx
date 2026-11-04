@@ -64,7 +64,7 @@ function Run() {
       eyebrow={
         <Link
           href="/runs"
-          className="focusable inline-flex items-center gap-1 hover:text-[var(--ink-2)]"
+          className="focusable inline-flex min-h-6 items-center gap-1 hover:text-[var(--ink-2)]"
         >
           <ArrowLeft size={11} aria-hidden /> Board
         </Link>
@@ -76,7 +76,7 @@ function Run() {
           {job.mode === "pretrain" && <Chip>from scratch</Chip>}
           <Chip tone={s.tone}>{s.label}</Chip>
           {/* The same job as its operator sees it (F10). */}
-          <Link href={`/jobs/?job=${job.job_id}`} className="focusable text-[12px] text-[var(--ink-3)] underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
+          <Link href={`/jobs/?job=${job.job_id}`} className="focusable inline-flex min-h-6 items-center text-[12px] text-[var(--ink-3)] underline-offset-2 hover:text-[var(--ink-2)] hover:underline">
             Job detail
           </Link>
         </>

@@ -1,7 +1,7 @@
 // The DOM of a page after its scripts have run, from a headless Chromium
 // driven over the DevTools protocol. No dependency: Node's own WebSocket.
 //
-//   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>] [<width>] [<expr>]
+//   node tests/integration/dom.mjs <chromium> <profile> <url> [<text>] [<ms>] [<width>] [<expr>] [<script>]
 //
 // Prints the DOM as soon as <text> is in it, else after <ms> (20000) with
 // whatever it holds. <text> may be several lines, each of which must be there:
@@ -9,14 +9,15 @@
 // asserting on another is a race. With <width>, the page is laid out in a
 // window that wide (a phone, say); with <expr>, what is printed is that
 // expression's value, as JSON, instead of the DOM, which is how a layout is
-// measured. `chromium --dump-dom --virtual-time-budget` cannot do this for a
+// measured; a promise is awaited. <script> is a file run in the page first,
+// such as a rule engine the expression then calls. `chromium --dump-dom --virtual-time-budget` cannot do this for a
 // page that keeps an event stream open: virtual time does not advance while a
 // request is pending, and that one never ends.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-const [browser, profile, url, text = "", ms = "20000", width = "", expr = ""] = process.argv.slice(2);
+const [browser, profile, url, text = "", ms = "20000", width = "", expr = "", script = ""] = process.argv.slice(2);
 const sleep = (t) => new Promise((r) => setTimeout(r, t));
 const deadline = Date.now() + Number(ms);
 const wanted = text.split("\n").filter(Boolean);
@@ -69,8 +70,11 @@ for (;;) {
   dom = got?.result?.value ?? "";
   if ((wanted.length && wanted.every((w) => dom.includes(w))) || Date.now() > deadline) break;
 }
+if (script) await send("Runtime.evaluate", { expression: readFileSync(script, "utf8") });
 if (expr) {
-  const got = await send("Runtime.evaluate", { expression: `JSON.stringify(${expr})`, returnByValue: true });
+  const got = await send("Runtime.evaluate", {
+    expression: `Promise.resolve(${expr}).then((v) => JSON.stringify(v))`, returnByValue: true, awaitPromise: true,
+  });
   dom = got?.result?.value ?? "null";
 }
 process.stdout.write(dom);

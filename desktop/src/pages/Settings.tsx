@@ -273,7 +273,7 @@ function Toggle({
       <span className="relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors"
             style={{ background: on ? "var(--signal)" : "var(--surface-3)", boxShadow: "inset 0 0 0 1px var(--line)" }}>
         <span className="absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[var(--ink)] transition-[left] duration-200"
-              style={{ left: on ? 16 : 2, background: on ? "#04121b" : "var(--ink-3)" }} />
+              style={{ left: on ? 16 : 2, background: on ? "var(--on-signal)" : "var(--ink-3)" }} />
       </span>
       <span>
         <span className="block text-[12.5px] text-[var(--ink)]">{label}</span>
