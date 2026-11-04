@@ -2085,10 +2085,51 @@ def test_the_streaming_loader_is_skipped_for_a_from_scratch_run(monkeypatch, tmp
         trainer, "_load_stage_streaming",
         lambda *a, **k: called.append(1) or (Tiny(), Tiny().layers, 4),
     )
+    monkeypatch.setattr(trainer, "_scratch_stage", lambda *a, **k: None)
     monkeypatch.setattr(trainer, "_from_scratch", lambda *a, **k: Tiny())
     monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
     trainer.load_stage(tmp_path, torch.device("cpu"), 0, 4, "bfloat16", init="random")
     assert not called, "the streaming loader read a checkpoint for a scratch run"
+
+
+def test_a_from_scratch_stage_holds_only_its_part_and_agrees_with_every_split(tmp_path, monkeypatch):
+    """`--init random` built the whole model in host RAM on every stage (T15):
+    a 2B pre-train at float32 is 8 GB, on a machine with 7. A stage now makes
+    only what it holds, and a layer comes out the same whatever split it is in,
+    because DiLoCo averages the groups from the first interval."""
+    pytest.importorskip("accelerate")
+    from transformers import LlamaConfig
+
+    LlamaConfig(
+        hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=4,
+        num_key_value_heads=2, vocab_size=128, tie_word_embeddings=True,
+    ).save_pretrained(tmp_path)
+    monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
+    cpu = torch.device("cpu")
+    before = torch.get_rng_state()
+    whole, _, total = trainer.load_stage(tmp_path, cpu, 0, 4, "float32", init="random")
+    assert torch.equal(torch.get_rng_state(), before), "the run's generator was drawn from"
+    assert total == 4
+
+    head, _, _ = trainer.load_stage(tmp_path, cpu, 0, 2, "float32", init="random")
+    middle, mlayers, _ = trainer.load_stage(tmp_path, cpu, 1, 3, "float32", init="random")
+    tail, _, _ = trainer.load_stage(tmp_path, cpu, 2, 4, "float32", init="random")
+    w = dict(whole.named_parameters())
+    for stage, held in ((head, (0, 1)), (middle, (1, 2)), (tail, (2, 3))):
+        mine = {n: p for n, p in stage.named_parameters() if not p.is_meta}
+        for n, p in mine.items():
+            assert torch.equal(p, w[n]), n
+        assert {int(n.split(".")[2]) for n in mine if ".layers." in n} == set(held)
+    # A middle stage embeds and decodes nothing, so it holds neither.
+    assert middle.get_input_embeddings().weight.is_meta
+    assert isinstance(mlayers[0], nn.Identity) and isinstance(mlayers[3], nn.Identity)
+    # The tied head is the embedding the first stage starts from.
+    assert torch.equal(tail.get_output_embeddings().weight, head.get_input_embeddings().weight)
+    # The family's own init: a norm at one, a projection at its range.
+    q = w["model.layers.1.self_attn.q_proj.weight"]
+    assert torch.equal(w["model.norm.weight"], torch.ones(32))
+    assert 0.01 < q.std().item() < 0.03
+    assert not torch.equal(q, w["model.layers.2.self_attn.q_proj.weight"])
 
 
 # ───────────────────────── the generators ─────────────────────────

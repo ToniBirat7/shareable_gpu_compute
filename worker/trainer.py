@@ -974,6 +974,82 @@ def _load_stage_streaming(
     return model, layers, total
 
 
+def _scratch_stage(
+    model_dir: Path, device: torch.device, start: int, end: int, dtype: str
+) -> tuple[Any, Any, int] | None:
+    """`--init random` for one stage, built on meta (T15).
+
+    `_from_scratch` builds and initialises the whole model in host memory on
+    every stage before any of it can be dropped: a 2B pre-train at float32 is
+    8 GB of RAM on a machine with 7, and every stage of a pipeline paid it.
+    This builds on meta as `_load_stage_streaming` does, drops what the stage
+    does not hold, and then makes and initialises its own modules one at a
+    time, by the architecture's own `_init_weights`.
+
+    **Each module from a seed of its own name, on the CPU.** Groups split the
+    model in different places, and DiLoCo averages them from the start, so
+    layer 7 has to come out the same on a stage holding 0-9 as on one holding
+    6-11. A whole-model init got that from the order it drew in; drawn a
+    module at a time, the name is what every split has in common, and the CPU
+    because a CUDA generator draws different numbers from the same seed.
+    None when accelerate is missing, and `_from_scratch` builds it the old way.
+    """
+    if dtype not in TORCH_DTYPES:
+        return None
+    try:
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig, AutoModelForCausalLM
+    except ImportError:
+        return None
+    import zlib
+
+    cfg = AutoConfig.from_pretrained(model_dir)
+    cfg._attn_implementation = ATTENTION_IMPL
+    with init_empty_weights():
+        model = AutoModelForCausalLM.from_config(cfg, attn_implementation=ATTENTION_IMPL)
+    pin_attention(model)
+    _, layers = find_decoder_layers(model)
+    total = len(layers)
+    if not 0 <= start < end <= total:
+        raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
+    for i in range(total):
+        if not start <= i < end:
+            layers[i] = nn.Identity()
+
+    tied = bool(getattr(cfg, "tie_word_embeddings", False))
+    need_head = end == total
+    need_embed = start == 0 or (tied and need_head)
+    skip = _unused_embedding_keys(model, need_embed=need_embed, need_head=need_head)
+    torch_dtype = TORCH_DTYPES[dtype]
+    made = 0
+    # Forked, so the seeds drawn here leave the run's own generator as it was.
+    with torch.random.fork_rng(devices=[]):
+        for name, mod in model.named_modules():
+            own = [k for k, p in mod.named_parameters(recurse=False)
+                   if p.is_meta and (f"{name}.{k}" if name else k) not in skip]
+            if not own:
+                continue
+            for k in own:
+                shape = mod._parameters[k].shape
+                mod._parameters[k] = nn.Parameter(torch.empty(shape, dtype=torch.float32), requires_grad=False)
+            torch.manual_seed(SEED + zlib.crc32(name.encode()) % (1 << 30))
+            model._init_weights(mod)
+            for k in own:
+                made += mod._parameters[k].numel()
+                mod._parameters[k] = nn.Parameter(
+                    mod._parameters[k].detach().to(device=device, dtype=torch_dtype), requires_grad=False)
+    if tied and need_head:
+        model.tie_weights()
+    # Moved and not cast, for the reason `_load_stage_streaming` gives.
+    for name, buf in list(model.named_buffers()):
+        if buf.device != device:
+            _set_tensor(model, name, buf.to(device=device))
+    model.eval()
+    note(f"initialised layers [{start}:{end}] of {cfg.model_type} from config, untrained "
+         f"({made / 1e6:.1f}M parameters on this stage)")
+    return model, layers, total
+
+
 def _from_scratch(model_dir: Path, kwargs: dict[str, Any]) -> Any:
     """A model with this architecture and no trained weights (D21, `--init random`).
 
@@ -1029,6 +1105,10 @@ def load_stage(
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
             return streamed
+    if init == "random":
+        scratch = _scratch_stage(model_dir, device, start, end, dtype)
+        if scratch is not None:
+            return scratch
 
     kwargs: dict[str, Any] = {"attn_implementation": ATTENTION_IMPL}
     if dtype in QUANTISED:
