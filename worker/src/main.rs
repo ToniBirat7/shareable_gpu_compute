@@ -2522,6 +2522,7 @@ fn agent() -> Result<(), String> {
     };
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
+    let mut unfinished = Unfinished::default();
 
     let poller = client::Client::new(&base, &node_id, tier, data_port())?.with_device(&device_id);
     // D18's guards (#35). Started before the first assignment poll, so a
@@ -2738,6 +2739,7 @@ fn agent() -> Result<(), String> {
                 // as nothing to do, so a laptop does not log a refusal every
                 // five seconds for doing exactly what D16 says it should.
                 match poller.verification_work() {
+                    Ok(Some(ch)) if !unfinished.due(&ch, Instant::now()) => {}
                     Ok(Some(ch)) => {
                         println!(
                             "\n  spot-checking {} step {} micro-batch {} of {}",
@@ -2754,7 +2756,10 @@ fn agent() -> Result<(), String> {
                             // finding about the node being checked. Saying so
                             // quietly beats leaving somebody to read "could not
                             // verify" as "did not verify".
-                            warn!("  spot-check not completed: {e}");
+                            let wait = unfinished.failed(&ch, Instant::now());
+                            warn!("  spot-check not completed: {e}; asked again in {} min", wait.as_secs() / 60);
+                        } else {
+                            unfinished.done(&ch);
                         }
                     }
                     Ok(None) => {}
@@ -5192,6 +5197,42 @@ fn main() {
     }
 }
 
+/// Checks this machine could not complete, and when each may be tried again
+/// (D20). One was asked again on every idle poll, and each try fetched the
+/// claim's weights and loaded the model: eleven tries of one claim in seven
+/// minutes of `netns_chaos.py` 9, for an argument the verifier never got.
+#[derive(Default)]
+struct Unfinished {
+    tries: std::collections::HashMap<String, (Instant, u32)>,
+}
+
+/// The first wait after a check could not be completed; it doubles to the cap.
+const UNFINISHED_FIRST: Duration = Duration::from_secs(5 * 60);
+const UNFINISHED_CAP: Duration = Duration::from_secs(60 * 60);
+
+impl Unfinished {
+    fn key(ch: &client::Challenge) -> String {
+        format!("{}/{}/{}/{}", ch.job_id, ch.node_id, ch.step, ch.microbatch)
+    }
+
+    /// Whether `ch` may be tried at `now`: never tried, or its wait is over.
+    fn due(&self, ch: &client::Challenge, now: Instant) -> bool {
+        self.tries.get(&Self::key(ch)).is_none_or(|(after, _)| now >= *after)
+    }
+
+    /// `ch` could not be completed at `now`. How long until it is tried again.
+    fn failed(&mut self, ch: &client::Challenge, now: Instant) -> Duration {
+        let tries = self.tries.get(&Self::key(ch)).map_or(0, |(_, n)| *n);
+        let wait = UNFINISHED_FIRST.saturating_mul(1 << tries.min(4)).min(UNFINISHED_CAP);
+        self.tries.insert(Self::key(ch), (now + wait, tries + 1));
+        wait
+    }
+
+    fn done(&mut self, ch: &client::Challenge) {
+        self.tries.remove(&Self::key(ch));
+    }
+}
+
 /// Which trainer lines this agent's own output repeats.
 ///
 /// Under the desktop app that output is `agent.log`, emptied only when the
@@ -5248,6 +5289,39 @@ fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
             None
         }
     })
+}
+
+#[cfg(test)]
+mod unfinished_tests {
+    use super::*;
+
+    fn challenge(step: u32) -> client::Challenge {
+        serde_json::from_value(serde_json::json!({
+            "job_id": "j", "node_id": "lab-a", "step": step, "microbatch": 0,
+            "layers": [0, 2], "indices": [1], "weights_at": 20, "count": 8,
+            "model_name": "m", "microbatches": 1, "batch": 1, "seq_len": 8,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_check_that_could_not_be_completed_waits_longer_each_time() {
+        let mut u = Unfinished::default();
+        let (ch, other, t0) = (challenge(40), challenge(80), Instant::now());
+        assert!(u.due(&ch, t0));
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_FIRST);
+        // Not on the next poll, five seconds on, and not for another claim.
+        assert!(!u.due(&ch, t0 + Duration::from_secs(5)));
+        assert!(u.due(&other, t0 + Duration::from_secs(5)));
+        assert!(u.due(&ch, t0 + UNFINISHED_FIRST));
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_FIRST * 2);
+        for _ in 0..8 {
+            u.failed(&ch, t0);
+        }
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_CAP);
+        u.done(&ch);
+        assert!(u.due(&ch, t0));
+    }
 }
 
 #[cfg(test)]
