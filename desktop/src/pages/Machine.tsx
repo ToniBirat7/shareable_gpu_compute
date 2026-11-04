@@ -1,4 +1,4 @@
-import { Pause, Play, Power } from "lucide-react";
+import { Link2, Pause, Play, Power } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
@@ -15,10 +15,10 @@ import {
 } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, untilWords, usePoll } from "../parts";
 
-export function Machine({ status, onChange, onSettings }: {
-  status: LocalStatus | null | undefined; onChange: () => void; onSettings?: () => void;
+export function Machine({ status, hasPool = true, onChange, onSettings }: {
+  status: LocalStatus | null | undefined; hasPool?: boolean; onChange: () => void; onSettings?: () => void;
 }) {
-  const st = describe(status);
+  const st = describe(status, hasPool);
   const live = !!status && status.fresh && !status.stopped;
   const deviceId = live ? status.device_id : "";
   const jobId = live ? status.job?.job_id ?? "" : "";
@@ -62,7 +62,12 @@ export function Machine({ status, onChange, onSettings }: {
     }
   };
 
-  const action = !live ? (
+  // In no pool, starting is not the next step: joining is (U33).
+  const action = !live && !hasPool ? (
+    <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" onClick={onSettings}>
+      <Link2 size={15} strokeWidth={2.2} /> Join a pool
+    </button>
+  ) : !live ? (
     inApp && (
       <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(startAgent)}>
         <Power size={15} strokeWidth={2.2} /> Start sharing

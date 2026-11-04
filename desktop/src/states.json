@@ -1,5 +1,6 @@
 {
   "states": {
+    "no-pool": { "word": "No pool yet", "tone": "neutral", "tray": "No pool yet - join one to share" },
     "not-running": { "word": "Not running", "tone": "neutral", "tray": "Not running - nothing is shared" },
     "not-responding": { "word": "Not responding", "tone": "crit", "tray": "Not responding - the worker may have crashed" },
     "setting-up": { "word": "Setting up", "tone": "signal", "tray": "Setting up - {phase}" },

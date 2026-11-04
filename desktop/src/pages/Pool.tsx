@@ -8,7 +8,9 @@ import { Frame, usePoll } from "../parts";
 
 /** The pool, from the same endpoints the web dashboard reads - which is what
  *  keeps the two in agreement: neither holds state of its own. */
-export function Pool({ status }: { status: LocalStatus | null | undefined }) {
+export function Pool({ status, hasPool = true, onSettings }: {
+  status: LocalStatus | null | undefined; hasPool?: boolean; onSettings?: () => void;
+}) {
   const { data: fleet, error } = usePoll<Fleet>(() => api<Fleet>("workers"), 5_000, "", (e) => e.kind === "cluster");
   const { data: jobs } = usePoll<{ jobs: Job[] }>(() => api<{ jobs: Job[] }>("jobs"), 8_000, "", (e) => e.kind !== "cluster");
   const me = status?.node_id;
@@ -20,6 +22,18 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
   const running = all.filter((j) => j.state === "running").length;
   const active = all.filter((j) => runRank(j) < 3).sort((a, b) => runRank(a) - runRank(b));
   const recent = all.filter((j) => runRank(j) === 3).slice(-4).reverse();
+
+  if (!hasPool) {
+    return (
+      <Frame eyebrow="Pool" title="No pool yet">
+        <Card>
+          <Empty title="This machine is in no pool"
+                 body="Join one with the link or code you were given; its machines and runs appear here then."
+                 action={<button className="btn btn-primary" onClick={onSettings}>Join a pool</button>} />
+        </Card>
+      </Frame>
+    );
+  }
 
   if (error && !fleet) {
     return (

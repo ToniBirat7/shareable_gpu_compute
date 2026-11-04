@@ -318,6 +318,27 @@ def test_the_window_says_each_state_in_the_tables_words(desk: Desk) -> None:
         assert f'role="status" class="truncate text-[12px] text-[var(--ink-2)]">{word}<' in dom, key
 
 
+def test_a_machine_in_no_pool_says_so_and_takes_you_to_join(desk: Desk) -> None:
+    """The first launch started the worker against 127.0.0.1:8000, building
+    gigabytes of runtime for no pool, and the window read "Starting" for
+    good with Join on its fourth page (U33, S10). A machine in no pool says
+    so on its first page, and one press opens Join."""
+    word = json.loads((DESK / "src" / "states.json").read_text())["states"]["no-pool"]["word"]
+    (desk.home / "status.json").unlink(missing_ok=True)
+    saved = desk.home / "desktop.json"
+    saved.write_text(json.dumps({"orchestrator": ""}))
+    try:
+        dom = desk.page("This machine", f">{word}<", "nothing is downloaded", press=("Join a pool",))
+        assert f'role="status" class="truncate text-[12px] text-[var(--ink-2)]">{word}<' in dom
+        here = re.search(r'<button[^>]*aria-current="page"[^>]*>(.*?)</button>', dom, re.S)
+        assert here is not None and "Settings" in here.group(1)
+        assert "Paste the link you were sent" in dom
+        dom = desk.page("Pool", "This machine is in no pool")
+        assert "The coordinator did not answer" not in dom
+    finally:
+        saved.unlink()
+
+
 def test_the_worker_can_be_read_without_a_terminal(desk: Desk) -> None:
     """When the worker misbehaved, what it said was in agent.log, a file a
     student with the app does not know of, and Quit did not say whether it

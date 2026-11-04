@@ -14,8 +14,20 @@ const dashboard = path.resolve(__dirname, "../dashboard");
  *  a real agent. `vite build` does not include it. */
 function devBridge(): Plugin {
   const home = process.env.DSCP_HOME ?? path.join(os.homedir(), ".dscp");
-  const orchestrator = process.env.DSCP_ORCHESTRATOR ?? "http://127.0.0.1:8000";
+  const orchestrator = process.env.DSCP_ORCHESTRATOR ?? "";
   let devPool: Record<string, unknown> | null = null;
+  // As `agent::load_settings`: what the app saved, over the defaults.
+  const settings = (): Record<string, unknown> & { orchestrator: string } => {
+    const defaults = {
+      orchestrator, web_url: orchestrator.replace(/\/$/, ""), node_name: "",
+      enrolment_secret: "", vram_limit_gb: null, manage_agent: true,
+    };
+    try {
+      return { ...defaults, ...JSON.parse(fs.readFileSync(path.join(home, "desktop.json"), "utf8")) };
+    } catch {
+      return defaults;
+    }
+  };
   const pausedUntil = (): number | undefined => {
     try {
       return JSON.parse(fs.readFileSync(path.join(home, "paused"), "utf8")).until;
@@ -79,12 +91,9 @@ function devBridge(): Plugin {
             fs.writeFileSync(path.join(home, "clear.request"), "");
             return send(200, {});
           }
-          if (url.pathname === "/settings") {
-            return send(200, {
-              orchestrator, web_url: orchestrator.replace(/:8000\b/, ":3000"), node_name: "",
-              enrolment_secret: "", vram_limit_gb: null, manage_agent: true,
-            });
-          }
+          if (url.pathname === "/settings") return send(200, settings());
+          // As `agent::has_pool`: joined, or a coordinator set by hand.
+          if (url.pathname === "/has-pool") return send(200, devPool !== null || settings().orchestrator.trim() !== "");
           // Joining is the worker's, and the dev bridge runs no worker: these
           // keep a pretend pool in memory so the screens can be built.
           if (url.pathname === "/pool") return send(200, devPool);

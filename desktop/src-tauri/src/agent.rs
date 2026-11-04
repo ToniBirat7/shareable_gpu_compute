@@ -15,6 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Said where something needs a pool and this machine is in none.
+pub const NO_POOL: &str = "This machine is in no pool yet. Join one in Settings.";
+
 /// A status older than this was written by an agent that is no longer running.
 /// The agent rewrites it at least every heartbeat (30 s).
 const FRESH_S: u64 = 75;
@@ -46,7 +49,9 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let orchestrator = std::env::var("DSCP_ORCHESTRATOR").unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
+        // No coordinator until one is joined or set (S10): a guessed address
+        // started an agent that built gigabytes of runtime for no pool.
+        let orchestrator = std::env::var("DSCP_ORCHESTRATOR").unwrap_or_default();
         Self {
             web_url: default_web(&orchestrator),
             orchestrator,
@@ -58,10 +63,20 @@ impl Default for Settings {
     }
 }
 
-/// The dashboard, guessed from the orchestrator: the repository's compose file
-/// serves them on 3000 and 8000 of one host. Anything else is set by hand.
+/// The dashboard: the coordinator serves its own pages (D36). Anything else,
+/// the compose file's port 3000 among them, is set by hand.
 fn default_web(orchestrator: &str) -> String {
-    orchestrator.trim_end_matches('/').replace(":8000", ":3000")
+    orchestrator.trim_end_matches('/').to_string()
+}
+
+/// Whether this machine has a pool to work for: one joined by link, or a
+/// coordinator set by hand. No agent is started without one (S10).
+pub fn has_pool(s: &Settings) -> bool {
+    has_pool_from(pool(), s)
+}
+
+fn has_pool_from(pool: Option<Value>, s: &Settings) -> bool {
+    pool.is_some() || !s.orchestrator.trim().is_empty()
 }
 
 fn settings_file() -> PathBuf {
@@ -376,6 +391,9 @@ impl Agent {
             // Somebody else's agent - a service - is already sharing this GPU.
             // Two would take turns yielding to each other's load.
             return Ok(());
+        }
+        if !has_pool(s) {
+            return Err(NO_POOL.into());
         }
         let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
         let home = home();
@@ -813,6 +831,17 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"orchestrator": "http://pool:8000"}"#).unwrap();
         assert_eq!(s.orchestrator, "http://pool:8000");
         assert!(s.manage_agent);
-        assert_eq!(default_web("http://pool:8000/"), "http://pool:3000");
+        assert_eq!(default_web("http://pool:47615/"), "http://pool:47615");
+    }
+
+    #[test]
+    fn a_machine_in_no_pool_has_nothing_to_start_an_agent_for() {
+        // The first launch started one against 127.0.0.1:8000, which built
+        // gigabytes of runtime before any pool existed (S10).
+        let none = Settings { orchestrator: " ".into(), ..Default::default() };
+        assert!(!has_pool_from(None, &none));
+        assert!(has_pool_from(Some(json!({"pool_id": "p"})), &none));
+        let by_hand = Settings { orchestrator: "http://10.0.0.5:47615".into(), ..Default::default() };
+        assert!(has_pool_from(None, &by_hand));
     }
 }

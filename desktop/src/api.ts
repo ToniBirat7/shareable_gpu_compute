@@ -131,6 +131,10 @@ export interface JoinedPool {
 export const getPool = (): Promise<JoinedPool | null> =>
   inApp ? invoke<JoinedPool | null>("get_pool") : dev<JoinedPool | null>("pool");
 
+/** Whether there is a pool to work for, joined or set by hand (S10). */
+export const hasPool = (): Promise<boolean> =>
+  inApp ? invoke<boolean>("has_pool") : dev<boolean>("has-pool");
+
 /** Join from a pasted link, or a code and the coordinator's address. */
 export const joinPool = (link: string, at: string): Promise<JoinedPool> =>
   inApp

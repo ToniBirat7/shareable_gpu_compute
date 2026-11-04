@@ -96,6 +96,8 @@ Checked: the `.deb`'s entry, the Join card through the dev bridge (`?offer=<link
 ## Who runs the agent
 
 With *Run the worker from this app* on (the default), the app starts the bundled `dscp-worker agent` at launch when no live agent is publishing, with the settings as environment (`DSCP_ORCHESTRATOR`, `DSCP_NODE_ID`, `DSCP_VRAM_LIMIT_GB`, `DSCP_ENROLMENT_SECRET`, `DSCP_TIER=2`).
+It starts nothing for no pool: until one is joined by link or a coordinator is set by hand, the window, the Pool page and the tray say *No pool yet* and offer Join, and no runtime is built (S10, U33).
+There is no default coordinator, and the web address defaults to the coordinator's own, which serves its pages (D36).
 On a machine that joined by link only the memory limit is passed, and the other four are removed from the agent's environment, since any of them would win over `pool.json`.
 Quit in the tray, or SIGTERM to the app (a logout), asks the agent to stop by SIGTERM on Unix or the `agent-stop-<pid>` file on Windows; the agent stops its trainer and detaches from the orchestrator.
 An agent that something else started - a lab machine's service - is watched and never started twice or stopped.

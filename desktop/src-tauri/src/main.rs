@@ -114,7 +114,8 @@ fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> 
         || before.node_name != settings.node_name
         || before.vram_limit_gb != settings.vram_limit_gb
         || before.enrolment_secret != settings.enrolment_secret;
-    match (settings.manage_agent, agent.managed()) {
+    // Run only for a pool (S10): clearing the coordinator by hand stops it.
+    match (settings.manage_agent && agent::has_pool(&settings), agent.managed()) {
         (true, true) if restart_worthy => agent.restart(&settings),
         (true, false) => agent.start(&settings),
         (false, true) => {
@@ -129,6 +130,12 @@ fn save_settings(settings: Settings, agent: State<Agent>) -> Result<(), String> 
 #[tauri::command]
 fn get_pool() -> Option<Value> {
     agent::pool()
+}
+
+/// Whether there is a pool to work for, joined or set by hand (S10).
+#[tauri::command]
+fn has_pool() -> bool {
+    agent::has_pool(&agent::load_settings())
 }
 
 /// Join from what was pasted: a link, or a code and the coordinator's address.
@@ -178,6 +185,9 @@ fn agent_log() -> String {
 async fn api_get(path: String, http: State<'_, Http>) -> Result<Value, String> {
     let path = agent::api_path(&path)?;
     let at = agent::endpoint(&agent::load_settings());
+    if at.url.is_empty() {
+        return Err(agent::NO_POOL.into());
+    }
     let url = format!("{}/api/v1/{path}", at.url);
     let r = http.for_pin(&at.pin)?.get(&url).send().await.map_err(|e| format!("cannot reach the coordinator: {e}"))?;
     let status = r.status();
@@ -221,8 +231,10 @@ fn reasons() -> &'static Value {
 }
 
 /// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
-fn state_key(v: Option<&Value>) -> &'static str {
-    let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else { return "not-running" };
+fn state_key(v: Option<&Value>, has_pool: bool) -> &'static str {
+    let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else {
+        return if has_pool { "not-running" } else { "no-pool" };
+    };
     if v["fresh"].as_bool() != Some(true) {
         return "not-responding";
     }
@@ -241,8 +253,8 @@ fn state_key(v: Option<&Value>) -> &'static str {
 }
 
 /// The tray's first line: the table's, with what it names filled in.
-fn tray_line(v: Option<&Value>) -> String {
-    let line = states()["states"][state_key(v)]["tray"].as_str().unwrap_or("Starting");
+fn tray_line(v: Option<&Value>, has_pool: bool) -> String {
+    let line = states()["states"][state_key(v, has_pool)]["tray"].as_str().unwrap_or("Starting");
     let Some(v) = v else { return line.into() };
     let reasons = v["yield_reason"]
         .as_str()
@@ -366,7 +378,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = quit.set_text(if stops { "Quit DSCP and stop sharing" } else { "Quit DSCP" });
                 quit_stops = stops;
             }
-            let text = tray_line(v.as_ref());
+            let text = tray_line(v.as_ref(), agent::has_pool(&agent::load_settings()));
             if text != last {
                 let _ = line.set_text(&text);
                 let _ = tray.set_tooltip(Some(format!("DSCP - {text}")));
@@ -415,6 +427,7 @@ fn main() {
             agent_log,
             api_get,
             get_pool,
+            has_pool,
             join_pool,
             leave_pool,
             take_offered,
@@ -451,7 +464,8 @@ fn main() {
                 });
             }
             let settings = agent::load_settings();
-            if settings.manage_agent {
+            // Nothing is started, or built, for no pool (S10).
+            if settings.manage_agent && agent::has_pool(&settings) {
                 if let Err(e) = app.state::<Agent>().start(&settings) {
                     eprintln!("worker not started: {e}");
                 }
@@ -518,38 +532,40 @@ mod tests {
 
     #[test]
     fn the_tray_says_what_the_window_says() {
-        assert_eq!(tray_line(None), "Not running - nothing is shared");
+        assert_eq!(tray_line(None, true), "Not running - nothing is shared");
+        // A machine in no pool has nothing to run, and the tray says what to do.
+        assert_eq!(tray_line(None, false), "No pool yet - join one to share");
         let v = serde_json::json!({"fresh": true, "state": "training", "job": {"model": "SmolLM2-360M"}});
-        assert_eq!(tray_line(Some(&v)), "Sharing - SmolLM2-360M");
+        assert_eq!(tray_line(Some(&v), true), "Sharing - SmolLM2-360M");
         let v = serde_json::json!({"fresh": false, "stopped": true, "state": "training"});
-        assert_eq!(tray_line(Some(&v)), "Not running - nothing is shared");
+        assert_eq!(tray_line(Some(&v), true), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
-        assert_eq!(tray_line(Some(&v)), "Paused by you");
+        assert_eq!(tray_line(Some(&v), true), "Paused by you");
     }
 
     #[test]
     fn the_tray_says_a_guards_reasons_in_words_and_never_its_codes() {
         let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "gpu-busy,thermal"});
-        assert_eq!(tray_line(Some(&v)), "Stepped aside - another program is using the GPU, running hot");
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - another program is using the GPU, running hot");
         let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery"});
-        assert_eq!(tray_line(Some(&v)), "Stepped aside - on battery");
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - on battery");
         // A code this app has not heard of is said as it came, not dropped.
         let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery,lid-closed"});
-        assert_eq!(tray_line(Some(&v)), "Stepped aside - on battery, lid-closed");
+        assert_eq!(tray_line(Some(&v), true), "Stepped aside - on battery, lid-closed");
     }
 
     #[test]
     fn the_tray_tells_every_state_the_window_tells() {
         let build = serde_json::json!({"fresh": true, "state": "starting",
                                        "runtime_build": {"phase": "installing PyTorch", "step": 2, "steps": 4}});
-        assert_eq!(tray_line(Some(&build)), "Setting up - installing PyTorch");
+        assert_eq!(tray_line(Some(&build), true), "Setting up - installing PyTorch");
         // A status no live agent wrote: stopped, or gone quiet.
         let stopped = serde_json::json!({"fresh": false, "stopped": true, "state": "stopped"});
-        assert_eq!(tray_line(Some(&stopped)), "Not running - nothing is shared");
+        assert_eq!(tray_line(Some(&stopped), true), "Not running - nothing is shared");
         let quiet = serde_json::json!({"fresh": false, "stopped": false, "state": "training"});
-        assert_eq!(tray_line(Some(&quiet)), "Not responding - the worker may have crashed");
+        assert_eq!(tray_line(Some(&quiet), true), "Not responding - the worker may have crashed");
         let offline = serde_json::json!({"fresh": true, "state": "offline"});
-        assert_eq!(tray_line(Some(&offline)), "Can't reach the pool");
+        assert_eq!(tray_line(Some(&offline), true), "Can't reach the pool");
         // One table: every line the tray prints begins with the window's word.
         for (key, s) in states()["states"].as_object().unwrap() {
             let word = s["word"].as_str().unwrap();
@@ -584,6 +600,6 @@ mod tests {
         let until = chrono::Local::now().timestamp() as u64 + 3600;
         let v = serde_json::json!({"fresh": true, "state": "paused", "paused_until": until});
         let words = agent::until_words(agent::local(until), chrono::Local::now());
-        assert_eq!(tray_line(Some(&v)), format!("Paused until {words}"));
+        assert_eq!(tray_line(Some(&v), true), format!("Paused until {words}"));
     }
 }

@@ -133,8 +133,8 @@ export type Tone = "good" | "signal" | "warn" | "crit" | "neutral" | "hot";
 /** Which row of the one table of states (`./states.json`, F18) a status is.
  *  The tray picks its line from the same table by the same rule
  *  (`state_key` in `src-tauri/src/main.rs`), so the two cannot disagree. */
-export function stateKey(s: LocalStatus | null): string {
-  if (s === null || s.stopped) return "not-running";
+export function stateKey(s: LocalStatus | null, hasPool = true): string {
+  if (s === null || s.stopped) return hasPool ? "not-running" : "no-pool";
   if (!s.fresh) return "not-responding";
   if (s.runtime_build) return "setting-up";
   switch (s.state) {
@@ -155,14 +155,16 @@ const STATES = table.states as Record<string, { word: string; tone: Tone; tray: 
 /** One sentence and one word for what the machine is doing. Never colour
  *  alone: every state carries a word. The word and its colour are the
  *  table's; the sentence, which names this machine's particulars, is here. */
-export function describe(s: LocalStatus | null | undefined): {
+export function describe(s: LocalStatus | null | undefined, hasPool = true): {
   word: string; tone: Tone; says: string; live: boolean;
 } {
   if (s === undefined) return { word: "Looking", tone: "neutral", says: "Reading the worker's status.", live: false };
-  const key = stateKey(s);
+  const key = stateKey(s, hasPool);
   const { word, tone } = STATES[key] ?? STATES.starting;
   const said = (says: string, live = false) => ({ word, tone, says, live });
   switch (key) {
+    case "no-pool":
+      return said("This machine is in no pool, so nothing runs on it and nothing is downloaded. Join one with the link or code you were given.");
     case "not-running":
       return said("The worker is not running on this machine, so nothing is shared.");
     case "not-responding":
