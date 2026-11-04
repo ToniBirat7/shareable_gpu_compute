@@ -18,11 +18,11 @@ export function Page({
           <div className="overline">{eyebrow}</div>
           <h1 className="display mt-2.5 text-[38px] text-[var(--ink)] lg:text-[46px]">{title}</h1>
           {lede && (
-            <p className="mt-3 max-w-2xl text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>
+            <p className="mt-3 max-w-[72ch] text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>
           )}
           {notes && (
-            <details className="group mt-3 max-w-2xl">
-              <summary className="focusable inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
+            <details className="group mt-3 max-w-[72ch]">
+              <summary className="focusable reach inline-flex min-h-6 cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
                 <span aria-hidden className="inline-block transition-transform group-open:rotate-90">&#9656;</span>
                 How this works
               </summary>

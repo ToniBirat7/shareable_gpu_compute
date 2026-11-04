@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
@@ -91,6 +91,23 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
   );
 }
 
+/** What the form said, and what about: the model, the config, or the job. */
+type Said = { bad: boolean; text: string; at: "model" | "config" | "job" };
+
+/** The form's answer under the thing it is about, in a region present before
+ *  its words, so a screen reader is listening when they arrive. Every answer
+ *  was under the submit button: "Enter a Hub id" sat a screen below the Hub
+ *  id field on a phone. */
+function SaidUnder({ id, said, at }: { id: string; said: Said | null; at: Said["at"] }) {
+  const mine = said?.at === at ? said : null;
+  return (
+    <p id={id} role="status"
+       className={`text-[11.5px] leading-relaxed empty:!mt-0 ${mine?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
+      {mine?.text}
+    </p>
+  );
+}
+
 export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void }) {
   const owner = useOwner();
   const f = useId();
@@ -107,7 +124,9 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   const [slots, setSlots] = useState(8);
   const [context, setContext] = useState(2048);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
+  const [msg, setMsg] = useState<Said | null>(null);
+  const modelField = useRef<HTMLInputElement>(null);
+  const configField = useRef<HTMLTextAreaElement>(null);
 
   // Hugging Face serves config.json over plain HTTPS, so the browser can fetch
   // it directly. Pasting still works when it cannot: a private repo, no network,
@@ -115,7 +134,8 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
   async function load(override?: string) {
     const repo = (override ?? model).trim();
     if (!repo.includes("/")) {
-      setMsg({ bad: true, text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
+      setMsg({ bad: true, at: "model", text: "Enter a Hub id, like HuggingFaceTB/SmolLM2-1.7B" });
+      modelField.current?.focus();
       return;
     }
     setBusy(true);
@@ -129,9 +149,9 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       }
       if (!r.ok) throw new Error(`Hugging Face returned ${r.status}`);
       setCfg(JSON.stringify(await r.json(), null, 2));
-      setMsg({ bad: false, text: "Loaded. Paste over it for a different config." });
+      setMsg({ bad: false, at: "config", text: "Loaded. Paste over it for a different config." });
     } catch (e) {
-      setMsg({ bad: true, text: `${e instanceof Error ? e.message : e}. Paste the config instead.` });
+      setMsg({ bad: true, at: "model", text: `${e instanceof Error ? e.message : e}. Paste the config instead.` });
     } finally {
       setBusy(false);
     }
@@ -139,6 +159,19 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    // Read before anything is sent. The parser's own words ("Unexpected token
+    // } in JSON at position 812") were the whole message, under the button.
+    let config: unknown;
+    try {
+      config = JSON.parse(cfg);
+    } catch (err) {
+      setMsg({
+        bad: true, at: "config",
+        text: `This is not JSON (${err instanceof Error ? err.message : err}). Load it from the Hub, or paste the file as it is.`,
+      });
+      configField.current?.focus();
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -147,7 +180,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         headers: { "content-type": "application/json", ...authHeaders() },
         body: JSON.stringify({
           model_name: model.trim() || "unnamed",
-          config: JSON.parse(cfg),
+          config,
           dtype,
           pinned_first_k: pinK,
           submitter_id: submitter.trim() || null,
@@ -169,13 +202,13 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
       // (U7).
       void mutate(`${V1}/jobs`);
       setMsg({
-        bad: false,
+        bad: false, at: "job",
         text: task === "serve"
           ? `Planned as ${body.job_id}. Once its machines have loaded it, it answers on the Chat page.`
           : `Planned as ${body.job_id}`,
       });
     } catch (e) {
-      setMsg({ bad: true, text: e instanceof Error ? e.message : String(e) });
+      setMsg({ bad: true, at: "job", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -204,7 +237,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
                   setDtype(preset.dtype);
                   void load(preset.id);
                 }}
-                className={`focusable rounded-[3px] border px-2 py-1 text-[11px] transition-colors ${
+                className={`focusable press rounded-[3px] border px-2 py-1 text-[11px] transition-colors ${
                   model === preset.id
                     ? "border-[var(--signal)] text-[var(--signal)]"
                     : "border-[var(--line)] text-[var(--ink-3)] hover:border-[var(--line-strong)] hover:text-[var(--ink-2)]"
@@ -220,24 +253,28 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           <label htmlFor={`${f}-model`} className="overline">Model</label>
           <div className="flex gap-2">
             <input
-              id={`${f}-model`} className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              id={`${f}-model`} ref={modelField} className="field" value={model} onChange={(e) => setModel(e.target.value)}
               autoComplete="off" spellCheck={false} autoCapitalize="none"
+              aria-describedby={`${f}-model-said`} aria-invalid={msg?.at === "model" && msg.bad}
               placeholder="HuggingFaceTB/SmolLM2-1.7B"
             />
             <button type="button" onClick={() => void load()} disabled={busy} className="btn btn-ghost shrink-0">
               Load config
             </button>
           </div>
+          <SaidUnder id={`${f}-model-said`} said={msg} at="model" />
         </div>
 
         <div className="space-y-1">
           <label htmlFor={`${f}-config`} className="overline">config.json</label>
           <textarea
-            id={`${f}-config`} className="field num h-24 text-[11px]" value={cfg} required
+            id={`${f}-config`} ref={configField} className="field num h-24 text-[11px]" value={cfg} required
             autoComplete="off" spellCheck={false} autoCapitalize="none"
+            aria-describedby={`${f}-config-said`} aria-invalid={msg?.at === "config" && msg.bad}
             onChange={(e) => setCfg(e.target.value)}
-            placeholder='{"model_type": "llama", "num_hidden_layers": 30, ...}'
+            placeholder='{"model_type": "llama", "num_hidden_layers": 30, …}'
           />
+          <SaidUnder id={`${f}-config-said`} said={msg} at="config" />
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
@@ -315,11 +352,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
         )}
 
-        {/* Always there, so a screen reader is listening before the words
-            arrive: a region inserted with its text in it is often not read. */}
-        <p role="status" className={`text-[11.5px] empty:!mt-0 ${msg?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
-          {msg?.text}
-        </p>
+        <SaidUnder id={`${f}-job-said`} said={msg} at="job" />
       </form>
     </Card>
   );

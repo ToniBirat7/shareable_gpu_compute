@@ -9,8 +9,10 @@ import {
 } from "recharts";
 import { CAT } from "@/lib/orchestrator";
 
+/* Text, so no stroke: one here outlined every tick label in the grid line's
+   colour, and the axis numbers read bold and smeared. The axis line sets its
+   own. */
 const AXIS = {
-  stroke: "var(--line-strong)",
   fontSize: 11,
   fontFamily: "var(--font-data)",
   fill: "var(--ink-muted)",

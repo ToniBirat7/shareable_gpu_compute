@@ -612,6 +612,34 @@ def test_a_figure_stays_on_the_line_of_its_label(pool: DemoPool, width: int) -> 
     assert [label for label, drop in drops if abs(drop) > 4] == []
 
 
+def test_a_config_that_is_not_json_is_said_under_it(pool: DemoPool) -> None:
+    """The parser's own words were the whole message ("Unexpected token"),
+    under the submit button, a screen below the field on a phone, and the
+    focus stayed on the button.
+
+    The form is in the page's HTML before React owns it, and text typed then
+    is lost: React puts its empty value back, and the click meets the
+    browser's own check on a required field, which focuses it and sends
+    nothing. So the test types once React holds the field."""
+    focused, said = pool.measure("/jobs/", (
+        "(async () => {"
+        " const area = document.querySelector('textarea[aria-describedby]');"
+        " for (let i = 0; i < 200 && !Object.keys(area).some((k) => k.startsWith('__reactProps')); i++)"
+        " await new Promise((r) => setTimeout(r, 50));"
+        " Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')"
+        ".set.call(area, '{\"model_type\": ');"
+        " area.dispatchEvent(new Event('input', {bubbles: true}));"
+        " await new Promise((r) => setTimeout(r, 100));"
+        " [...document.querySelectorAll('button')].find((b) => b.textContent === 'Plan this job').click();"
+        " await new Promise((r) => setTimeout(r, 300));"
+        " return [document.activeElement === area,"
+        " document.getElementById(area.getAttribute('aria-describedby')).textContent];"
+        "})()"), "Plan this job")
+    assert focused
+    assert said.startswith("This is not JSON"), said
+    assert "paste the file" in said
+
+
 AXE = ROOT / "dashboard" / "node_modules" / "axe-core" / "axe.min.js"
 # What a rule engine can decide of WCAG 2.2 A and AA. The rest (keyboard
 # order, focus, reflow, target size) was walked by hand on 2026-11-04; this

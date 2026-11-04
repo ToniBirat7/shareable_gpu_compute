@@ -70,7 +70,7 @@ export function ThemeToggle() {
     <button
       onClick={flip}
       aria-label={theme === "light" ? "Use the dark theme" : theme === "dark" ? "Use the light theme" : "Change the theme"}
-      className="focusable grid h-7 w-7 place-items-center rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-3)] transition-colors hover:text-[var(--ink)]"
+      className="focusable reach grid h-7 w-7 place-items-center rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-3)] transition-colors hover:text-[var(--ink)]"
     >
       {theme === "light" ? <Moon size={13} strokeWidth={1.9} /> : <Sun size={13} strokeWidth={1.9} />}
     </button>

@@ -47,7 +47,7 @@ export function RailStrip() {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`focusable flex shrink-0 items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[12px] sm:px-2.5 transition-colors ${
+                className={`focusable press flex shrink-0 items-center gap-1.5 rounded-[4px] px-2 py-1.5 text-[12px] sm:px-2.5 transition-colors ${
                   active
                     ? "bg-[var(--surface-3)] text-[var(--ink)]"
                     : "text-[var(--ink-3)] hover:text-[var(--ink-2)]"

@@ -320,6 +320,22 @@ body {
 .btn-ghost:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
+/* A thumb, not a pointer. On a touch screen a press target is 44 px, as both
+   phone platforms ask: the buttons, fields, section links and presets were 27
+   to 36 px on a phone, the theme button 28 and How this works 24. Only where
+   the pointer is coarse, so the console keeps its density on a desk. `.press`
+   grows a control; `.reach` keeps a small one's look and widens where a press
+   lands on it. */
+@media (pointer: coarse) {
+  .btn, .field, .press, .skip { min-height: 44px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; }
+  .reach { position: relative; }
+  .reach::after {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+  }
+}
+
 /* **Every interactive element, not the ones that remembered a class.**
    `.focusable` was opt-in, so the ring appeared on the job rows and the rail and
    not on either button of the join page - the one screen a person reaches with
