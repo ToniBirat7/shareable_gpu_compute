@@ -144,6 +144,9 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Then F9 (an Evaluation card on the job and the run pages) and the queue's state filter (`32465a1`), F12 (keys made, shown once and taken back from Chat, `e72346c`), F11 (a served model's `serve` carries `answering` and `waiting`, `34610aa`) and F28's first-run card on a pool that never had a job (`fdfc207`).
   F6 and the job timeline answer the UX review's questions 4 and 6 as recommended (invitations listable, revocable, with a lifetime; the record of what happened kept by the coordinator); they are on the branch only, and come out before the merge if the owner says no.
   More daemon changes for tonight's validation: `fetch.py --total-file`, `serve.answering` and `serve.waiting`.
+  Then F21 on the desktop (`93806e1`: The worker card in Settings with Restart and its last 200 lines of log, a tray Quit that says it stops sharing when the app runs the worker, a note on the window's first close) and F16 (`0896a44`: an `action` in `daemon/problems.json` for `disk-low`, `runtime-failed` and `pool-forgot`, carried by the worker into `status.json`, a button in the app; the page shows none).
+  Start-at-login's offer and Leave wait for the owner (questions 9 and 13); F27's visuals need step times kept over time, which the coordinator does not keep (the last nine only).
+  The validation binary is a static release build of `0896a44` in `$DATA/dscp/val-target`, apart from the shared one.
 
 ### Phase 2: after the verdict
 
