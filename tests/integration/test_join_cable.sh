@@ -181,6 +181,62 @@ for ns in "$A" "$B"; do
   nsenter -t "$ns" -n sh -c 'echo 0 > /proc/sys/net/ipv6/conf/air0/disable_ipv6'
 done
 
+# S3: two laptops and a cable, nothing else. The cable rung found the
+# coordinator, but the link it claimed leaves link-local addresses out, so
+# joining dialled nothing, and a pool.json with no zone could not be reached.
+for ns in "$A" "$B"; do
+  nsenter -t "$ns" -n ip link set air0 down
+done
+( exec nsenter -t "$A" -n env DSCP_HOME="$HA" DSCP_REPO="$(pwd)" DSCP_WIRED_IFACES=wire0 \
+  "$BIN" coordinator --host 0.0.0.0 --port 47615 ) >"$WORK/coord5.log" 2>&1 &
+COORD=$!
+PIDS="$PIDS $COORD"
+ready=0
+for _ in $(seq 1 60); do
+  nsenter -t "$A" -n curl -fsS -m 1 -o /dev/null http://127.0.0.1:47615/health && { ready=1; break; }
+  kill -0 "$COORD" 2>/dev/null || break
+  sleep 1
+done
+[ "$ready" = 1 ] || { echo "coordinator failed:"; tail -20 "$WORK/coord5.log"; exit 1; }
+invite=$(nsenter -t "$A" -n env DSCP_HOME="$HA" "$BIN" coordinator invite 2>&1)
+code=$(printf '%s\n' "$invite" | sed -n 's/^  dscp join \(GPU-[A-Z0-9-]*\) --at.*/\1/p' | head -1)
+join y "$WORK/cable-home" >"$WORK/cable.log" 2>&1
+cabled=$?
+# Kept as the bare link-local address, which the agent scopes through its
+# cables, and never by the name only this one process resolved.
+if [ "$cabled" -eq 0 ] && grep -qF "$words" "$WORK/cable.log" && grep -q '"https://\[fe80::' "$WORK/cable-home/pool.json" \
+    && ! grep -q 'dscp.invalid' "$WORK/cable-home/pool.json"; then
+  echo "ok: a cable alone joins the pool it found"
+else
+  echo "FAIL: joining over a bare cable"; cat "$WORK/cable.log" "$WORK/cable-home/pool.json"; exit 1
+fi
+node=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node_id"])' "$WORK/cable-home/pool.json")
+( exec nsenter -t "$B" -n env -u DSCP_ORCHESTRATOR -u DSCP_REPO -u DSCP_ENROLMENT_SECRET \
+    -u DSCP_OPERATOR_TOKEN -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 \
+    DSCP_HOME="$WORK/cable-home" DSCP_WIRED_IFACES=wire0 "$BIN" agent ) >"$WORK/cable-agent.log" 2>&1 &
+AGENT=$!
+PIDS="$PIDS $AGENT"
+seen=0
+for _ in $(seq 1 40); do
+  nsenter -t "$A" -n curl -fsS -m 2 http://127.0.0.1:47615/api/v1/workers 2>/dev/null | grep -qF "\"$node\"" \
+    && { seen=1; break; }
+  kill -0 "$AGENT" 2>/dev/null || break
+  sleep 1
+done
+kill -TERM "$AGENT" 2>/dev/null; wait "$AGENT" 2>/dev/null
+if [ "$seen" = 1 ]; then
+  echo "ok: its agent reaches the pool over the cable alone and registers"
+else
+  echo "FAIL: the agent did not register over the cable"; tail -15 "$WORK/cable-agent.log"; exit 1
+fi
+kill -TERM "$COORD" 2>/dev/null || true
+wait "$COORD" 2>/dev/null || true
+for ns in "$A" "$B"; do
+  nsenter -t "$ns" -n ip link set air0 up
+done
+nsenter -t "$A" -n ip route replace default via 10.9.0.2 dev air0
+nsenter -t "$B" -n ip route replace default via 10.9.0.1 dev air0
+
 cat >"$WORK/forged.py" <<'PY'
 import http.server, json, socket, struct, sys, threading
 

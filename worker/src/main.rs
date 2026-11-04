@@ -2206,6 +2206,9 @@ fn answers(base: &str) -> bool {
         return true;
     };
     let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Some(at) = discovery::scoped(host, port) {
+        return TcpStream::connect_timeout(&at, Duration::from_secs(3)).is_ok();
+    }
     // Through hickory, never std: the static release core-dumped here on the
     // first pool named by hostname (`Cargo.toml`, the reqwest line).
     client::resolve_all(host)

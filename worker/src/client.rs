@@ -868,6 +868,9 @@ pub fn resolve_all(host: &str) -> Vec<IpAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return vec![ip];
     }
+    if let Some(at) = crate::discovery::scoped(host, 0) {
+        return vec![at.ip()];
+    }
     // hickory is async and this supervisor is not, so the runtime exists for
     // the length of one lookup. Built inside it, because the resolver registers
     // with the reactor it is created under.
@@ -886,10 +889,18 @@ pub fn resolve_all(host: &str) -> Vec<IpAddr> {
 /// the point. Asking the hostname resolver instead returns whatever /etc/hosts
 /// says, which on a laptop is usually 127.0.0.1.
 pub fn local_address_towards(orchestrator: &str) -> String {
-    let Some(ip) = pool_ip(orchestrator) else { return String::new() };
-    let any = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    // A link-local pool needs its zone to route to, which only its scoped
+    // address keeps (S3).
+    let to = match crate::discovery::scoped(pool_host(orchestrator), 9) {
+        Some(at) => at,
+        None => {
+            let Some(ip) = pool_ip(orchestrator) else { return String::new() };
+            SocketAddr::new(ip, 9)
+        }
+    };
+    let any = if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
     if let Ok(sock) = UdpSocket::bind(any) {
-        if sock.connect((ip, 9)).is_ok() {
+        if sock.connect(to).is_ok() {
             if let Ok(addr) = sock.local_addr() {
                 return addr.ip().to_string();
             }
@@ -898,16 +909,20 @@ pub fn local_address_towards(orchestrator: &str) -> String {
     String::new()
 }
 
-/// The address the orchestrator's URL names.
-pub fn pool_ip(orchestrator: &str) -> Option<IpAddr> {
+/// The host the orchestrator's URL names, unbracketed.
+fn pool_host(orchestrator: &str) -> &str {
     let authority =
         orchestrator.trim_start_matches("http://").trim_start_matches("https://").split('/').next().unwrap_or("");
     // An IPv6 host is bracketed, and holds the colons a port is split at (S24).
-    let host = match authority.strip_prefix('[') {
+    match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => authority.split(':').next().unwrap_or(""),
-    };
-    resolve(host)
+    }
+}
+
+/// The address the orchestrator's URL names.
+pub fn pool_ip(orchestrator: &str) -> Option<IpAddr> {
+    resolve(pool_host(orchestrator))
 }
 
 /// One spot-check the orchestrator wants run (#33).
@@ -1057,7 +1072,8 @@ pub fn follow(base: &str) -> bool {
 /// A client builder for talking to the pool: pinned to it when there is a pin.
 pub(crate) fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
     let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
-    let b = reqwest::blocking::Client::builder();
+    // A pool reached over a bare cable is known by a name only this resolves (S3).
+    let b = crate::discovery::resolving(reqwest::blocking::Client::builder());
     if pool_id.is_empty() {
         return Ok(b);
     }
