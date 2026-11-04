@@ -142,9 +142,15 @@ export function WorkerCard({ w, device }: { w: Worker; device?: { device_id: str
         <span className="num text-right text-[var(--ink-3)]">
           {w.host ? `${w.host}:${w.port}` : "no dial address"}
         </span>
-        {/* Suspicion is continuous (D13). The raw phi is shown because the band
-            it falls in is what drives dispatch, drain and promotion. */}
-        <span className="num text-[var(--ink-muted)]">phi {w.phi.toFixed(2)}</span>
+        {/* Suspicion is continuous (D13), and the band it falls in is what
+            drives dispatch, drain and promotion. Called phi it meant nothing to
+            a reader (U25); the title says what moves it. */}
+        <span
+          className="num text-[var(--ink-muted)]"
+          title="How overdue this machine's heartbeat is, against its own rhythm. Past one mark it is given no new work; past a higher one its group is drained (D13)."
+        >
+          suspicion {w.phi.toFixed(2)}
+        </span>
         <span className="num text-right text-[var(--ink-muted)]">
           {ago(w.seconds_since_heartbeat)}
         </span>
@@ -242,7 +248,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
           : undefined
       }
     >
-      {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} hint="uv run scripts/ops/orchestrator.py" />}
+      {error && !data && <Empty title="Cannot reach the coordinator" body={`Nothing is answering at ${V1}.`} hint="dscp coordinator" />}
       {!error && !data && <p className="text-[12.5px] text-[var(--ink-muted)]">Loading</p>}
       {data?.workers.length === 0 && jobs?.count === 0 && (
         <Empty

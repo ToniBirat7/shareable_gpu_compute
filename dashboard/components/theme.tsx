@@ -4,12 +4,22 @@ import { useEffect, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
 /** Runs before paint. Dark is the default here, so without this a reader who
- *  chose light gets a dark flash on every navigation. */
+ *  chose light gets a dark flash on every navigation. With no choice made, the
+ *  system's own setting decides: a reader whose system is light was given dark
+ *  regardless (U25). */
 export function ThemeScript() {
   const js =
-    `(function(){try{var t=localStorage.getItem('dscp-theme');` +
-    `if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}})()`;
+    `(function(){var t=null;try{t=localStorage.getItem('dscp-theme')}catch(e){}` +
+    `if(!t&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)t='light';` +
+    `if(t)document.documentElement.setAttribute('data-theme',t)})()`;
   return <script dangerouslySetInnerHTML={{ __html: js }} />;
+}
+
+/** What the system prefers, when this browser holds no choice. */
+function system(): "light" | "dark" {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches
+    ? "light"
+    : "dark";
 }
 
 /** The stored choice. A browser that keeps no site data throws on any access
@@ -27,7 +37,7 @@ export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark" | null>(null);
 
   useEffect(() => {
-    setTheme(stored() ?? "dark");
+    setTheme(stored() ?? system());
   }, []);
 
   const flip = () => {

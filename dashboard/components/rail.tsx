@@ -162,7 +162,7 @@ export function Rail() {
               : problem
                 ? problem
                 : disp?.running
-                ? `watching · ${disp.ticks} ticks`
+                ? `watching · every ${disp.interval_s}s`
                 : "not watching"}
           </span>
         </div>

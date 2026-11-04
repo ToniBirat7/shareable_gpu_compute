@@ -51,8 +51,8 @@ export default function LedgerPage() {
         <Stat label="Micro-batches" value={data ? microbatches.toLocaleString() : "-"} delay={120}
               sub="the unit D14 actually pays for" />
         <Stat
-          label="Ledger balances"
-          value={data ? (data.net === 0 ? "yes" : "no") : "-"}
+          label="Ledger"
+          value={data ? (data.net === 0 ? "Balanced" : "Out of balance") : "-"}
           tone={!data ? "ink" : data.net !== 0 ? "crit" : "good"}
           delay={180}
           // Every job debits its submitter exactly what it credited the pool.
@@ -102,7 +102,7 @@ export default function LedgerPage() {
               <table className="w-full whitespace-nowrap text-[11.5px] [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4">
                 <thead>
                   <tr className="border-b border-[var(--line)] text-left">
-                    {["Node", "Balance", "Verified", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
+                    {["Node", "Balance (credits)", "Verified (credits)", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
                       <th key={h} className={`overline pb-1.5 text-[9px] font-medium ${i > 0 ? "text-right" : ""}`}>
                         {h}
                       </th>

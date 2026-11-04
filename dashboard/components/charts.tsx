@@ -52,10 +52,12 @@ export function LossChart({
   evalLosses?: Record<string, LossCurve>;
   height?: number;
 }) {
-  const groups = Object.keys(losses).sort();
+  // As numbers: as text, group 10 came before group 2 (U25).
+  const byNumber = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+  const groups = Object.keys(losses).sort(byNumber);
   if (groups.length === 0) return null;
 
-  const evals = Object.keys(evalLosses ?? {}).sort();
+  const evals = Object.keys(evalLosses ?? {}).sort(byNumber);
 
   const rows: Record<number, Record<string, number>> = {};
   for (const g of groups) {

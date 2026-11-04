@@ -531,3 +531,16 @@ def test_a_machine_paused_and_one_that_stepped_aside_are_told_apart(tmp_path: Pa
     assert "Paused" in fleet
     assert "another program is using the GPU, running hot" in fleet
     assert not re.search(r">[^<]*\b(yielded|gpu-busy)\b[^<]*<", fleet)
+
+
+def test_a_figure_says_what_it_measures(pool: DemoPool) -> None:
+    """"phi 0.28", "watching · 1234 ticks", "Ledger balances: yes" and
+    "Drift 0.001234" each needed the design notes to read (U25, F24)."""
+    fleet = pool.dom("/fleet/", "lab-a", "every 10s")
+    assert "suspicion 0." in fleet
+    assert not re.search(r">phi [0-9]", fleet)
+    assert "ticks" not in fleet
+    ledger = pool.dom("/ledger/", "Balanced")
+    assert ">yes<" not in ledger
+    job = pool.dom("/jobs/", "Moved at the last sync")
+    assert ">Drift<" not in job

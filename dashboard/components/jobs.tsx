@@ -344,13 +344,16 @@ function OuterSync({ job }: { job: Job }) {
       <RowPairs>
         <Row label="Outer steps applied" value={sync.outer_step ?? 0} />
         <Row
-          label="Drift"
+          // The outer step's size: the root mean square, per weight, of how far
+          // the groups' average moved the shared weights (diloco.py). "Drift"
+          // and six decimals said nothing to a reader (U25).
+          label="Moved at the last sync"
           // Null until a step closes. A number there would imply the groups
           // have been compared, and before the first sync they have not.
           value={
             sync.drift === null || sync.drift === undefined
               ? "not yet measured"
-              : sync.drift.toFixed(6)
+              : `${sync.drift.toPrecision(2)} per weight (RMS)`
           }
           tone={sync.drift === null || sync.drift === undefined ? "warn" : "ink"}
         />
