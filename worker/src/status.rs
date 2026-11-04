@@ -22,10 +22,11 @@
 //! half a document.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::netif;
 use crate::problems::Problem;
@@ -60,6 +61,22 @@ pub struct Job {
     pub total_stages: u32,
     pub layers: [u32; 2],
     pub started_at: u64,
+}
+
+/// The job this machine held last, and how its part in it ended (F19): what
+/// the app says happened while nobody was looking. Carried across a restart of
+/// the agent, read back from the file the one before wrote.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LastJob {
+    pub job_id: String,
+    pub model: String,
+    pub mode: String,
+    /// Steps this machine ran of it.
+    pub steps: u64,
+    /// `finished`, `cancelled`, `failed`, `stepped-aside` or `stopped`; see `how`.
+    pub ended: String,
+    pub started_at: u64,
+    pub ended_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -110,6 +127,8 @@ pub struct Status {
     pub yield_reason: String,
     pub stopped: bool,
     pub job: Option<Job>,
+    /// The job before this one, once one has ended; see `LastJob`.
+    pub last_job: Option<LastJob>,
     pub gpu_name: String,
     pub vram_total_gb: f64,
     pub vram_free_gb: f64,
@@ -157,6 +176,7 @@ impl Status {
             yield_reason: String::new(),
             stopped: false,
             job: None,
+            last_job: None,
             gpu_name: String::new(),
             vram_total_gb: 0.0,
             vram_free_gb: 0.0,
@@ -195,8 +215,11 @@ static CURRENT: Mutex<Option<(PathBuf, Status)>> = Mutex::new(None);
 /// Start publishing to `home`. Until this is called, `update` does nothing, so
 /// the one-shot subcommands never write a status for an agent that is not
 /// running.
-pub fn start(home: &Path, status: Status) {
+pub fn start(home: &Path, mut status: Status) {
     sweep(home);
+    if status.last_job.is_none() {
+        status.last_job = previous(home);
+    }
     if let Ok(mut slot) = CURRENT.lock() {
         *slot = Some((file(home), status));
     }
@@ -239,6 +262,76 @@ pub fn building(phase: &'static str) {
 /// The build is over, either way.
 pub fn built() {
     update(|s| s.runtime_build = None);
+}
+
+/// Steps the trainer has reported of the job in hand. Counted here and
+/// written when the job ends: written as they came, it would be a write a
+/// second for the whole of a run.
+static STEPS: AtomicU64 = AtomicU64::new(0);
+
+/// What the pool said of the job in hand as it stopped it: `cancelled` or
+/// `failed`, else empty.
+static TOLD: Mutex<&'static str> = Mutex::new("");
+
+/// The trainer reported a step.
+pub fn stepped() {
+    STEPS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The pool answered that the job in hand is `state`. Only an end is kept.
+pub fn told(state: &str) {
+    let word = match state {
+        "cancelled" => "cancelled",
+        "failed" => "failed",
+        _ => return,
+    };
+    if let Ok(mut t) = TOLD.lock() {
+        *t = word;
+    }
+}
+
+/// How this machine's part in a job ended. Its own going and its guard come
+/// first: a trainer stopped under a yield or a shutdown exits on a signal,
+/// which is not the job failing. Then what the pool said, which stopped it;
+/// then the trainer's own exit.
+pub fn how(ok: bool, yielded: bool, stopping: bool, told: &str) -> &'static str {
+    if stopping {
+        "stopped"
+    } else if yielded {
+        "stepped-aside"
+    } else if told == "cancelled" {
+        "cancelled"
+    } else if told == "failed" || !ok {
+        "failed"
+    } else {
+        "finished"
+    }
+}
+
+/// The job in hand is over, as `how` says from these: it becomes `last_job`.
+pub fn ended(ok: bool, yielded: bool, stopping: bool) {
+    let steps = STEPS.swap(0, Ordering::Relaxed);
+    let told = TOLD.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or("");
+    let ended = how(ok, yielded, stopping, told).to_string();
+    update(|s| {
+        if let Some(j) = s.job.take() {
+            s.last_job = Some(LastJob {
+                job_id: j.job_id,
+                model: j.model,
+                mode: j.mode,
+                steps,
+                ended,
+                started_at: j.started_at,
+                ended_at: now(),
+            });
+        }
+    });
+}
+
+/// The last job the agent before this one wrote, if it wrote one.
+fn previous(home: &Path) -> Option<LastJob> {
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(file(home)).ok()?).ok()?;
+    serde_json::from_value(v.get_mut("last_job")?.take()).ok()
 }
 
 /// Write the status again unchanged, so a reader that judges an agent by how
@@ -293,6 +386,9 @@ fn write(path: &Path, status: &Status) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The tests that publish go through the one `CURRENT`, one at a time.
+    static PUBLISHING: Mutex<()> = Mutex::new(());
+
     fn base() -> Status {
         let mut s = Status::new("lab0", "http://o:8000", 2);
         s.connected = true;
@@ -344,6 +440,7 @@ mod tests {
 
     #[test]
     fn a_runtime_build_is_published_by_step_and_keeps_its_start() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("dscp-status-build-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         start(&dir, base());
@@ -359,6 +456,80 @@ mod tests {
         assert_eq!(second["started_at"], first["started_at"], "the build's start is kept across steps");
         built();
         assert!(read()["runtime_build"].is_null());
+        if let Ok(mut slot) = CURRENT.lock() {
+            *slot = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn a_job(id: &str) -> Job {
+        Job {
+            job_id: id.into(),
+            model: "SmolLM2-135M".into(),
+            mode: "lora".into(),
+            group: 0,
+            stage: 1,
+            total_stages: 2,
+            layers: [15, 30],
+            started_at: 100,
+        }
+    }
+
+    #[test]
+    fn a_part_ends_as_the_machine_then_the_pool_then_the_trainer_say() {
+        assert_eq!(how(true, false, false, ""), "finished");
+        assert_eq!(how(false, false, false, ""), "failed");
+        // Stopped by the pool: the trainer's exit on the signal says nothing.
+        assert_eq!(how(false, false, false, "cancelled"), "cancelled");
+        assert_eq!(how(true, false, false, "cancelled"), "cancelled");
+        assert_eq!(how(true, false, false, "failed"), "failed");
+        // A yield or a shutdown stops the trainer too, and is not a failure.
+        assert_eq!(how(false, true, false, ""), "stepped-aside");
+        assert_eq!(how(false, true, false, "cancelled"), "stepped-aside");
+        assert_eq!(how(false, true, true, ""), "stopped");
+        assert_eq!(how(true, false, true, "failed"), "stopped");
+    }
+
+    #[test]
+    fn a_job_that_ends_is_the_last_job_with_its_steps_and_how() {
+        let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dscp-status-last-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        start(&dir, base());
+        let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap() };
+        assert!(read()["last_job"].is_null());
+
+        update(|s| s.job = Some(a_job("j1")));
+        for _ in 0..412 {
+            stepped();
+        }
+        told("running");
+        told("cancelled");
+        ended(false, false, false);
+        let v = read();
+        assert!(v["job"].is_null());
+        assert_eq!(v["state"], "idle");
+        let last = &v["last_job"];
+        assert_eq!((last["job_id"].as_str(), last["model"].as_str()), (Some("j1"), Some("SmolLM2-135M")));
+        assert_eq!((last["steps"].as_u64(), last["ended"].as_str()), (Some(412), Some("cancelled")));
+        assert_eq!(last["started_at"], 100);
+        assert!(last["ended_at"].as_u64().unwrap() >= 100);
+
+        // The next job counts from nothing, and the pool's word went with the last.
+        update(|s| s.job = Some(a_job("j2")));
+        stepped();
+        ended(true, false, false);
+        let last = read()["last_job"].clone();
+        assert_eq!((last["job_id"].as_str(), last["steps"].as_u64()), (Some("j2"), Some(1)));
+        assert_eq!(last["ended"], "finished");
+
+        // With no job in hand there is nothing to end: the last one stays.
+        ended(true, false, false);
+        assert_eq!(read()["last_job"]["job_id"], "j2");
+
+        // The next agent on this home starts with it.
+        start(&dir, base());
+        assert_eq!(read()["last_job"]["job_id"], "j2");
         if let Ok(mut slot) = CURRENT.lock() {
             *slot = None;
         }

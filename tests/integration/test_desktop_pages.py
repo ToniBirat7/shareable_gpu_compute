@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -27,7 +28,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration.test_pages import BROWSER, DOM, DemoPool, _free_port
+from tests.integration.test_pages import BROWSER, DOM, SERVED, TRAINING, DemoPool, _free_port
 
 ROOT = Path(__file__).resolve().parents[2]
 DESK = ROOT / "desktop"
@@ -35,17 +36,22 @@ VITE = DESK / "node_modules" / ".bin" / "vite"
 # A laptop of the demo pool that holds no stage: the run took the two lab
 # machines, so it stands by for the next sync.
 ME = "asha-laptop"
+# The key it enrolled, which its credit hangs off (D24).
+DEVICE = "d3v1ce0a5ha"
 STANDING_BY = "Standing by: a run takes new machines at its next sync"
 
 ready = BROWSER is not None and shutil.which("node") and VITE.exists()
 pytestmark = pytest.mark.skipif(not ready, reason="needs Node, Chromium and desktop/node_modules")
 
-# Opens a page from the side bar, then waits for every one of `want`.
+# Opens a page from the side bar, then waits for every one of `want`. On the
+# page asked for: the one it opened on stays in the DOM until React draws the
+# next, and it may hold the same words.
 GO = """(async (label, want) => {
   const b = [...document.querySelectorAll('nav button')].find((e) => e.textContent.startsWith(label));
   b.click();
-  for (let i = 0; i < 80 && !want.every((w) => document.documentElement.outerHTML.includes(w)); i++)
-    await new Promise((r) => setTimeout(r, 250));
+  const there = () => b.getAttribute('aria-current') === 'page'
+    && want.every((w) => document.documentElement.outerHTML.includes(w));
+  for (let i = 0; i < 80 && !there(); i++) await new Promise((r) => setTimeout(r, 250));
   return document.documentElement.outerHTML;
 })(%s, %s)"""
 
@@ -99,6 +105,19 @@ class Desk:
         (self.home / "status.json").write_text(json.dumps(status))
         return status
 
+    def credit(self, job_id: str, credits: float, *, verified: bool, at: float) -> None:
+        """Settle `credits` of `job_id` to this machine's device, as the
+        ledger does at a run's end. Written straight into the pool's database:
+        the demo pool's machines enrolled no key, and settling for real is a
+        run that ends."""
+        with sqlite3.connect(self.pool.work / "demo.db", timeout=30) as db:
+            db.execute(
+                "INSERT INTO credits (entry_id, job_id, node_id, kind, flops, microbatches, credits,"
+                " verified, at, device_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (os.urandom(8).hex(), job_id, ME, "earned", credits * 1e15, 8, credits, int(verified),
+                 at, DEVICE),
+            )
+
     def page(self, label: str, *want: str, ms: int = 30000) -> str:
         """The window's DOM on the page named `label` in the side bar, as soon
         as it holds every one of `want`, else after twenty seconds."""
@@ -149,3 +168,36 @@ def test_this_machine_says_why_it_has_no_work(desk: Desk) -> None:
     dom = desk.page("This machine", STANDING_BY)
     assert STANDING_BY in dom
     assert "When a job fits this GPU" not in dom
+
+
+def test_this_machine_shows_how_its_last_runs_ended_and_what_they_earned(desk: Desk) -> None:
+    """A run that ended while nobody watched left nothing in the window: the
+    work card went back to "Nothing running", and credit was one total that
+    no run could be found in (F19)."""
+    train, served = desk.pool.jobs["train"]["job_id"], desk.pool.jobs["served"]["job_id"]
+    now = time.time()
+    desk.credit(train, 0.04564, verified=True, at=now - 300)
+    desk.credit(served, 0.01234, verified=False, at=now - 7200)
+    desk.agent(device_id=DEVICE, last_job={
+        "job_id": train, "model": TRAINING, "mode": "lora", "steps": 412, "ended": "stepped-aside",
+        "started_at": int(now) - 3600, "ended_at": int(now) - 300})
+    dom = desk.page("This machine", "Recent runs", "412 steps", "0.046", SERVED)
+    # What this machine knows of its last run: how its part ended, and how far.
+    assert "Stepped aside" in dom and "412 steps" in dom
+    # What the pool credited for it, and the run's own page on the pool.
+    assert "0.046" in dom
+    assert f'href="{desk.pool.url}/runs/view?job={train}"' in dom
+    # A run the pool remembers and this agent does not, named from the pool.
+    assert SERVED in dom and "0.012" in dom
+    assert f'href="{desk.pool.url}/runs/view?job={served}"' in dom
+
+
+def test_a_last_run_shows_before_the_machine_has_enrolled(desk: Desk) -> None:
+    """With no device there is no credit to ask for, and the run is still the
+    agent's to tell (F19)."""
+    now = int(time.time())
+    desk.agent(last_job={
+        "job_id": "f00dfeed0001", "model": "Qwen2.5-0.5B", "mode": "lora", "steps": 37, "ended": "failed",
+        "started_at": now - 900, "ended_at": now - 60})
+    dom = desk.page("This machine", "Recent runs", "Qwen2.5-0.5B")
+    assert "Failed" in dom and "37 steps" in dom

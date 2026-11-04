@@ -2344,7 +2344,7 @@ fn agent() -> Result<(), String> {
                     })
                 });
                 let outcome = launch_trainer(&a, &base, &node_id, tier, Some(&guards));
-                status::update(|s| s.job = None);
+                status::ended(outcome.is_ok(), guards.yielded(), shutting_down());
                 guards.uncommit();
                 match outcome {
                     Ok(()) => println!("\n  {job} finished; waiting for the next"),
@@ -2390,7 +2390,7 @@ fn agent() -> Result<(), String> {
                     })
                 });
                 let outcome = launch_eval(&e, &base, &node_id, tier, Some(&guards));
-                status::update(|s| s.job = None);
+                status::ended(outcome.is_ok(), guards.yielded(), shutting_down());
                 guards.uncommit();
                 match outcome {
                     Ok(()) => println!("\n  {job} evaluation finished; waiting for the next"),
@@ -3473,6 +3473,9 @@ fn launch_trainer(
                 if releases_checkpoints(v["event"].as_str().unwrap_or_default()) {
                     checkpoints.release();
                 }
+                if v["event"] == "step" {
+                    status::stepped();
+                }
                 if v["event"] == "sync" {
                     // On a thread: the trainer is blocked waiting for the file
                     // this produces, and doing it here would stop draining its
@@ -4495,6 +4498,7 @@ fn spawn_reporter(
                 // nothing on a card somebody else could use.
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
+                    status::told(&reply.state);
                     ended.store(true, Ordering::Relaxed);
                     stop_trainer(pid, &job_id, &gone, &format!("the job is {} at the orchestrator", reply.state));
                 }

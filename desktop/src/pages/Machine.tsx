@@ -1,15 +1,15 @@
 import { Pause, Play, Power } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Timeline } from "@dash/components/devices";
 import { ProblemList } from "@dash/components/problems";
 import { StorageCard } from "@dash/components/storage";
 import { Card, Chip, Empty, Gauge, Row, Span, Stat } from "@dash/components/ui";
-import type { Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
-import { duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
-import { idleWhy, runState } from "@dash/lib/words";
+import type { CreditEntry, Device, DeviceSessions, Fleet, Job } from "@dash/lib/orchestrator";
+import { ago, duration, nodeColors, shortGpu } from "@dash/lib/orchestrator";
+import { idleWhy, runState, type Tone } from "@dash/lib/words";
 
-import { api, inApp, setPaused, startAgent, type LocalStatus } from "../api";
+import { api, getPool, getSettings, inApp, openUrl, setPaused, startAgent, type LastJob, type LocalStatus } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
 
 export function Machine({ status, onChange }: { status: LocalStatus | null | undefined; onChange: () => void }) {
@@ -148,8 +148,127 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
         </Card>
       </div>
 
+      {status && <RecentRuns local={status} />}
+
       {live && <StorageCard className="mt-4" storage={status.storage} />}
     </Frame>
+  );
+}
+
+/** How this machine's part in a run ended, in the agent's words (`status::how`). */
+const ENDED: Record<LastJob["ended"], { label: string; tone: Tone }> = {
+  finished: { label: "Finished", tone: "good" },
+  cancelled: { label: "Cancelled", tone: "neutral" },
+  failed: { label: "Failed", tone: "crit" },
+  "stepped-aside": { label: "Stepped aside", tone: "warn" },
+  stopped: { label: "Stopped", tone: "neutral" },
+};
+
+type Entry = Pick<CreditEntry, "entry_id" | "job_id" | "kind" | "credits" | "microbatches" | "verified" | "at">;
+
+/** A run this machine had a part in: as its agent remembers the last one, and
+ *  as the pool credited each. */
+interface Run {
+  job_id: string;
+  last?: LastJob;
+  /** Credit settled to this device for it; null before the run is settled. */
+  credits: number | null;
+  verified: boolean;
+  /** Paid nothing: a spot-check of its arithmetic failed (#33). */
+  refused: boolean;
+  at: number;
+}
+
+/** The runs this machine took part in, newest first (F19). A run ending while
+ *  nobody watched left nothing in this window, and credit was one total no
+ *  run could be found in. */
+function RecentRuns({ local }: { local: LocalStatus }) {
+  const deviceId = local.device_id;
+  const { data: ledger } = usePoll<{ entries: Entry[] } | null>(
+    () => (deviceId ? api<{ entries: Entry[] }>(`devices/${deviceId}/credits`) : Promise.resolve(null)),
+    60_000, deviceId,
+  );
+  // The pool's own page for a run: where a joined pool answered, else the
+  // address set by hand, as Settings links it.
+  const [web, setWeb] = useState("");
+  useEffect(() => {
+    void Promise.all([getPool(), getSettings()])
+      .then(([pool, settings]) => setWeb((pool?.bases[0] ?? settings.web_url ?? "").replace(/\/$/, "")))
+      .catch(() => {});
+  }, []);
+
+  const runs = new Map<string, Run>();
+  // The job in hand is not over: a run restarted after a rewind or a recovery
+  // is the same job again.
+  const last = local.last_job && local.last_job.job_id !== local.job?.job_id ? local.last_job : undefined;
+  if (last) runs.set(last.job_id, { job_id: last.job_id, last, credits: null, verified: true, refused: false, at: last.ended_at });
+  for (const e of ledger?.entries ?? []) {
+    if (e.kind === "spent") continue;
+    const r = runs.get(e.job_id) ?? { job_id: e.job_id, credits: null, verified: true, refused: false, at: e.at };
+    r.credits = (r.credits ?? 0) + e.credits;
+    r.verified &&= e.verified;
+    r.refused ||= e.kind === "rejected";
+    r.at = Math.max(r.at, e.at);
+    runs.set(e.job_id, r);
+  }
+  const shown = [...runs.values()].sort((a, b) => b.at - a.at).slice(0, 5);
+  // Named from the pool where the agent does not remember them.
+  const unnamed = shown.filter((r) => !r.last).map((r) => r.job_id);
+  const { data: jobs } = usePoll<Record<string, Job | null>>(
+    async () => Object.fromEntries(
+      await Promise.all(unnamed.map(async (id) => [id, await api<Job>(`jobs/${id}`).catch(() => null)] as const)),
+    ),
+    300_000, unnamed.join(","),
+  );
+  const now = Date.now() / 1000;
+
+  return (
+    <Card className="mt-4" title="Recent runs" bodyClass="p-0"
+          note={deviceId ? "Credit is settled when a run ends." : "Credit is shown once this machine has enrolled."}>
+      {shown.length === 0 ? (
+        <Empty title="No runs yet" body="A run this machine takes part in is listed here once it ends, with what it earned." />
+      ) : (
+        <ul>
+          {shown.map((r) => {
+            const job = jobs?.[r.job_id];
+            const chip = r.last ? ENDED[r.last.ended] ?? { label: r.last.ended, tone: "neutral" as Tone }
+              : job ? { label: runState(job).label, tone: runState(job).tone } : null;
+            const href = web ? `${web}/runs/view?job=${r.job_id}` : "";
+            return (
+              <li key={r.job_id} className="flex items-center gap-4 border-b border-[var(--line)] px-4 py-2.5 last:border-0">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-[13px] text-[var(--ink)]">{r.last?.model ?? job?.model_name ?? r.job_id}</span>
+                    {chip && <Chip tone={chip.tone}>{chip.label}</Chip>}
+                  </div>
+                  <div className="num mt-0.5 truncate text-[11px] text-[var(--ink-3)]">
+                    {r.last
+                      ? `${r.last.steps.toLocaleString()} ${r.last.steps === 1 ? "step" : "steps"} on this machine - ended ${ago(Math.max(0, now - r.last.ended_at))}`
+                      : `credited ${ago(Math.max(0, now - r.at))}`}
+                  </div>
+                </div>
+                {deviceId && (
+                  <div className="shrink-0 text-right">
+                    <div className={`num text-[13px] ${r.credits === null ? "text-[var(--ink-muted)]" : "text-[var(--good)]"}`}>
+                      {r.credits === null ? "-" : r.credits.toFixed(3)}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      {r.credits === null ? "not settled yet" : r.refused ? "a spot-check failed" : r.verified ? "verified" : "unverified"}
+                    </div>
+                  </div>
+                )}
+                {href && (
+                  <a href={href} className="btn btn-ghost shrink-0"
+                     onClick={(e) => { e.preventDefault(); void openUrl(href); }}>
+                    View run
+                  </a>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
   );
 }
 

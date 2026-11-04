@@ -34,6 +34,8 @@ export interface LocalStatus {
     job_id: string; model: string; mode: string; group: number;
     stage: number; total_stages: number; layers: [number, number]; started_at: number;
   } | null;
+  /** The job before, once one has ended (F19). Absent from an older worker. */
+  last_job?: LastJob | null;
   gpu_name: string;
   vram_total_gb: number;
   vram_free_gb: number;
@@ -51,6 +53,18 @@ export interface LocalStatus {
   fresh: boolean;
   /** This app started the agent, so quitting it stops sharing. */
   managed: boolean;
+}
+
+/** The job this machine held last, and how its part in it ended. */
+export interface LastJob {
+  job_id: string;
+  model: string;
+  mode: string;
+  /** Steps this machine ran of it. */
+  steps: number;
+  ended: "finished" | "cancelled" | "failed" | "stepped-aside" | "stopped";
+  started_at: number;
+  ended_at: number;
 }
 
 export interface Settings {
