@@ -302,8 +302,8 @@ pub fn built() {
 /// second for the whole of a run.
 static STEPS: AtomicU64 = AtomicU64::new(0);
 
-/// What the pool said of the job in hand as it stopped it: `cancelled` or
-/// `failed`, else empty.
+/// What the pool said of the job in hand as it stopped it: `cancelled`,
+/// `failed`, or `rewound` for a loss spike's rewind, else empty.
 static TOLD: Mutex<&'static str> = Mutex::new("");
 
 /// The trainer reported a step.
@@ -311,11 +311,13 @@ pub fn stepped() {
     STEPS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The pool answered that the job in hand is `state`. Only an end is kept.
+/// The pool answered that the job in hand is `state`, or `rewound` when it
+/// asked for a rewind. Only these are kept.
 pub fn told(state: &str) {
     let word = match state {
         "cancelled" => "cancelled",
         "failed" => "failed",
+        "rewound" => "rewound",
         _ => return,
     };
     if let Ok(mut t) = TOLD.lock() {
@@ -342,12 +344,16 @@ pub fn how(ok: bool, yielded: bool, stopping: bool, told: &str) -> &'static str 
 }
 
 /// The job in hand is over, as `how` says from these: it becomes `last_job`.
+/// Not after a rewind, which stops the trainer only to start it again at an
+/// earlier step: the job comes straight back, and has not ended.
 pub fn ended(ok: bool, yielded: bool, stopping: bool) {
     let steps = STEPS.swap(0, Ordering::Relaxed);
     let told = TOLD.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or("");
     let ended = how(ok, yielded, stopping, told).to_string();
+    let rewound = told == "rewound" && !stopping && !yielded;
     update(|s| {
-        if let Some(j) = s.job.take() {
+        let job = s.job.take();
+        if let Some(j) = job.filter(|_| !rewound) {
             s.last_job = Some(LastJob {
                 job_id: j.job_id,
                 model: j.model,
@@ -574,9 +580,25 @@ mod tests {
         ended(true, false, false);
         assert_eq!(read()["last_job"]["job_id"], "j2");
 
+        // A rewind stops the trainer to start it again: not an ending.
+        update(|s| s.job = Some(a_job("j3")));
+        stepped();
+        told("rewound");
+        ended(false, false, false);
+        let v = read();
+        assert!(v["job"].is_null());
+        assert_eq!(v["last_job"]["job_id"], "j2");
+        // And the word goes with that attempt: the next one ends as it ends.
+        update(|s| s.job = Some(a_job("j3")));
+        ended(true, false, false);
+        assert_eq!(
+            (read()["last_job"]["job_id"].as_str(), read()["last_job"]["steps"].as_u64()),
+            (Some("j3"), Some(0))
+        );
+
         // The next agent on this home starts with it.
         start(&dir, base());
-        assert_eq!(read()["last_job"]["job_id"], "j2");
+        assert_eq!(read()["last_job"]["job_id"], "j3");
         if let Ok(mut slot) = CURRENT.lock() {
             *slot = None;
         }

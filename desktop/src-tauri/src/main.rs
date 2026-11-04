@@ -253,6 +253,27 @@ fn aligned_note(v: &Value) -> Option<(u64, String)> {
     Some((v["pid"].as_u64()?, format!("Updated itself from {from} to {to}, the version your pool runs.")))
 }
 
+/// What to tell the person when a run's part on this machine has ended
+/// (F19), once per run: which run and when it ended, and the words. Not for a
+/// part the agent's own stop ended, which the person did or saw.
+fn ended_note(v: &Value) -> Option<(String, String)> {
+    let last = &v["last_job"];
+    let key = format!("{}@{}", last["job_id"].as_str()?, last["ended_at"].as_u64()?);
+    let model = last["model"].as_str().unwrap_or("A run");
+    let steps = match last["steps"].as_u64().unwrap_or(0) {
+        1 => "1 step".to_string(),
+        n => format!("{n} steps"),
+    };
+    let said = match last["ended"].as_str()? {
+        "finished" => format!("{model} finished. This machine ran {steps} of it."),
+        "cancelled" => format!("{model} was cancelled. This machine ran {steps} of it."),
+        "failed" => format!("{model} failed on this machine after {steps}."),
+        "stepped-aside" => format!("This machine stepped aside from {model} after {steps}."),
+        _ => return None,
+    };
+    Some((key, said))
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
     // A pause that ends by itself, or one until resumed (F17). Only one of
@@ -300,12 +321,19 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         let mut last = String::new();
         let mut told = 0u64;
         let mut shows_resume = false;
+        // The run that had ended when the tray started is not news.
+        let mut ended = agent::read_status().as_ref().and_then(ended_note).map(|(key, _)| key);
         loop {
             let v = agent::read_status();
             if let Some((pid, said)) = v.as_ref().and_then(aligned_note).filter(|(pid, _)| *pid != told) {
                 use tauri_plugin_notification::NotificationExt;
                 let _ = notes.notification().builder().title("DSCP").body(said).show();
                 told = pid;
+            }
+            if let Some((key, said)) = v.as_ref().and_then(ended_note).filter(|(key, _)| ended.as_ref() != Some(key)) {
+                use tauri_plugin_notification::NotificationExt;
+                let _ = notes.notification().builder().title("DSCP").body(said).show();
+                ended = Some(key);
             }
             let text = tray_line(v.as_ref());
             if text != last {
@@ -492,6 +520,28 @@ mod tests {
             let key = if code.contains('-') { format!("\"{code}\"") } else { code.clone() };
             assert!(words.contains(&format!("{key}: {word}")), "{code} is not {word} on the web");
         }
+    }
+
+    #[test]
+    fn a_run_that_ends_is_told_once_and_one_the_agent_stopped_is_not() {
+        let last = |ended: &str, steps: u64| {
+            serde_json::json!({"fresh": true, "last_job": {"job_id": "j1", "model": "SmolLM2-135M", "mode": "lora",
+                               "steps": steps, "ended": ended, "started_at": 100, "ended_at": 900}})
+        };
+        let (key, said) = ended_note(&last("finished", 412)).unwrap();
+        assert_eq!(key, "j1@900");
+        assert_eq!(said, "SmolLM2-135M finished. This machine ran 412 steps of it.");
+        assert_eq!(
+            ended_note(&last("stepped-aside", 1)).unwrap().1,
+            "This machine stepped aside from SmolLM2-135M after 1 step."
+        );
+        assert_eq!(ended_note(&last("failed", 37)).unwrap().1, "SmolLM2-135M failed on this machine after 37 steps.");
+        assert!(ended_note(&last("stopped", 5)).is_none());
+        assert!(ended_note(&serde_json::json!({"fresh": true, "last_job": null})).is_none());
+        // The same run, ended again after a rewind, is another ending.
+        let mut again = last("finished", 500);
+        again["last_job"]["ended_at"] = serde_json::json!(1900);
+        assert_ne!(ended_note(&again).unwrap().0, key);
     }
 
     #[test]

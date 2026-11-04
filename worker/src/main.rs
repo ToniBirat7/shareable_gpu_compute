@@ -4546,6 +4546,7 @@ fn spawn_reporter(
                 // windows to skip. Nothing here decides either.
                 if reply.restart_at > client::NO_RESTART && !stopping {
                     stopping = true;
+                    status::told("rewound");
                     stop_trainer(
                         pid,
                         &job_id,
