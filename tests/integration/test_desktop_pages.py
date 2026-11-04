@@ -302,3 +302,17 @@ def test_a_timed_pause_says_when_it_ends(desk: Desk) -> None:
     dom = desk.page("This machine", "You paused sharing until")
     assert "It resumes by itself then" in dom
     pause.unlink()
+
+
+def test_the_window_says_each_state_in_the_tables_words(desk: Desk) -> None:
+    """The tray and the window each had their own words for the same state,
+    and the tray printed a guard's codes as they came (F18). Both read
+    `desktop/src/states.json` now."""
+    table = json.loads((DESK / "src" / "states.json").read_text())["states"]
+    for key, fields in [("yielded", {"state": "yielded", "yielded": True, "yield_reason": "gpu-busy,thermal"}),
+                        ("offline", {"state": "offline", "connected": False}),
+                        ("not-running", {"state": "stopped", "stopped": True})]:
+        desk.agent(**fields)
+        word = table[key]["word"]
+        dom = desk.page("This machine", f">{word}<")
+        assert f'role="status" class="truncate text-[12px] text-[var(--ink-2)]">{word}<' in dom, key

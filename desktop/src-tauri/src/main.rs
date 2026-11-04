@@ -188,22 +188,57 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-/// The tray's first line, in the words the window uses.
-fn tray_line(v: Option<&Value>) -> String {
-    let Some(v) = v.filter(|v| v["fresh"].as_bool() == Some(true)) else {
-        return "Not sharing - worker not running".into();
-    };
-    match v["state"].as_str().unwrap_or("") {
-        "training" => format!("Sharing - {}", v["job"]["model"].as_str().unwrap_or("a job"),),
-        "idle" => "Ready - waiting for work".into(),
-        "paused" => match v["paused_until"].as_u64() {
-            Some(until) => format!("Paused until {}", agent::until_words(agent::local(until), chrono::Local::now())),
-            None => "Paused by you".into(),
-        },
-        "yielded" => format!("Stepped aside - {}", v["yield_reason"].as_str().unwrap_or("")),
-        "offline" => "Can't reach the pool".into(),
-        _ => "Starting".into(),
+/// The one table of what this machine is doing (F18), `src/states.json`: the
+/// window's word and tone for each state, and the tray's line. The window
+/// reads the same file (`describe` in `src/parts.tsx`), so the two cannot say
+/// different things; the tray used to print a guard's raw codes.
+fn states() -> &'static Value {
+    static TABLE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| serde_json::from_str(include_str!("../../src/states.json")).unwrap_or(Value::Null))
+}
+
+/// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
+fn state_key(v: Option<&Value>) -> &'static str {
+    let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else { return "not-running" };
+    if v["fresh"].as_bool() != Some(true) {
+        return "not-responding";
     }
+    if !v["runtime_build"].is_null() {
+        return "setting-up";
+    }
+    match v["state"].as_str().unwrap_or("") {
+        "training" => "training",
+        "idle" => "idle",
+        "paused" if v["paused_until"].is_u64() => "paused-until",
+        "paused" => "paused",
+        "yielded" => "yielded",
+        "offline" => "offline",
+        _ => "starting",
+    }
+}
+
+/// The tray's first line: the table's, with what it names filled in.
+fn tray_line(v: Option<&Value>) -> String {
+    let line = states()["states"][state_key(v)]["tray"].as_str().unwrap_or("Starting");
+    let Some(v) = v else { return line.into() };
+    let reasons = v["yield_reason"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .filter(|r| !r.is_empty() && *r != "paused")
+        .map(|r| states()["reasons"][r].as_str().unwrap_or(r))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let until = v["paused_until"]
+        .as_u64()
+        .map(|u| agent::until_words(agent::local(u), chrono::Local::now()))
+        .unwrap_or_default();
+    line.replace("{model}", v["job"]["model"].as_str().unwrap_or("a job"))
+        .replace("{phase}", v["runtime_build"]["phase"].as_str().unwrap_or(""))
+        .replace("{until}", &until)
+        .replace("{reasons}", &reasons)
+        .trim_end_matches(" - ")
+        .to_string()
 }
 
 /// What to tell the person when the agent replaced itself with the pool's
@@ -409,13 +444,54 @@ mod tests {
 
     #[test]
     fn the_tray_says_what_the_window_says() {
-        assert_eq!(tray_line(None), "Not sharing - worker not running");
+        assert_eq!(tray_line(None), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "training", "job": {"model": "SmolLM2-360M"}});
         assert_eq!(tray_line(Some(&v)), "Sharing - SmolLM2-360M");
-        let v = serde_json::json!({"fresh": false, "state": "training"});
-        assert_eq!(tray_line(Some(&v)), "Not sharing - worker not running");
+        let v = serde_json::json!({"fresh": false, "stopped": true, "state": "training"});
+        assert_eq!(tray_line(Some(&v)), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
         assert_eq!(tray_line(Some(&v)), "Paused by you");
+    }
+
+    #[test]
+    fn the_tray_says_a_guards_reasons_in_words_and_never_its_codes() {
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "gpu-busy,thermal"});
+        assert_eq!(tray_line(Some(&v)), "Stepped aside - another program is using the GPU, running hot");
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery"});
+        assert_eq!(tray_line(Some(&v)), "Stepped aside - on battery");
+        // A code this app has not heard of is said as it came, not dropped.
+        let v = serde_json::json!({"fresh": true, "state": "yielded", "yield_reason": "battery,lid-closed"});
+        assert_eq!(tray_line(Some(&v)), "Stepped aside - on battery, lid-closed");
+    }
+
+    #[test]
+    fn the_tray_tells_every_state_the_window_tells() {
+        let build = serde_json::json!({"fresh": true, "state": "starting",
+                                       "runtime_build": {"phase": "installing PyTorch", "step": 2, "steps": 4}});
+        assert_eq!(tray_line(Some(&build)), "Setting up - installing PyTorch");
+        // A status no live agent wrote: stopped, or gone quiet.
+        let stopped = serde_json::json!({"fresh": false, "stopped": true, "state": "stopped"});
+        assert_eq!(tray_line(Some(&stopped)), "Not running - nothing is shared");
+        let quiet = serde_json::json!({"fresh": false, "stopped": false, "state": "training"});
+        assert_eq!(tray_line(Some(&quiet)), "Not responding - the worker may have crashed");
+        let offline = serde_json::json!({"fresh": true, "state": "offline"});
+        assert_eq!(tray_line(Some(&offline)), "Can't reach the pool");
+        // One table: every line the tray prints begins with the window's word.
+        for (key, s) in states()["states"].as_object().unwrap() {
+            let word = s["word"].as_str().unwrap();
+            assert!(s["tray"].as_str().unwrap().starts_with(word), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_trays_words_for_a_guard_are_the_web_and_the_windows() {
+        // Said in `dashboard/lib/words.ts` for the web and the window, which
+        // the tray, being Rust, cannot import; the same words, or this fails.
+        let words = include_str!("../../../dashboard/lib/words.ts");
+        for (code, word) in states()["reasons"].as_object().unwrap() {
+            let key = if code.contains('-') { format!("\"{code}\"") } else { code.clone() };
+            assert!(words.contains(&format!("{key}: {word}")), "{code} is not {word} on the web");
+        }
     }
 
     #[test]

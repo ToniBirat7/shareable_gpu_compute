@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ASIDE_SAYS, asideReasons } from "@dash/lib/words";
 import { inApp, type LocalStatus } from "./api";
 import { oneAtATime } from "./poll";
+import table from "./states.json";
 
 /** What the pool said changed (`src-tauri/src/live.rs`). */
 export interface PoolEvent {
@@ -129,65 +130,69 @@ export function usePoll<T>(
 
 export type Tone = "good" | "signal" | "warn" | "crit" | "neutral" | "hot";
 
+/** Which row of the one table of states (`./states.json`, F18) a status is.
+ *  The tray picks its line from the same table by the same rule
+ *  (`state_key` in `src-tauri/src/main.rs`), so the two cannot disagree. */
+export function stateKey(s: LocalStatus | null): string {
+  if (s === null || s.stopped) return "not-running";
+  if (!s.fresh) return "not-responding";
+  if (s.runtime_build) return "setting-up";
+  switch (s.state) {
+    case "training":
+    case "idle":
+    case "yielded":
+    case "offline":
+      return s.state;
+    case "paused":
+      return s.paused_until ? "paused-until" : "paused";
+    default:
+      return "starting";
+  }
+}
+
+const STATES = table.states as Record<string, { word: string; tone: Tone; tray: string }>;
+
 /** One sentence and one word for what the machine is doing. Never colour
- *  alone: every state carries a word. */
+ *  alone: every state carries a word. The word and its colour are the
+ *  table's; the sentence, which names this machine's particulars, is here. */
 export function describe(s: LocalStatus | null | undefined): {
   word: string; tone: Tone; says: string; live: boolean;
 } {
   if (s === undefined) return { word: "Looking", tone: "neutral", says: "Reading the worker's status.", live: false };
-  if (s === null || s.stopped) {
-    return {
-      word: "Not running", tone: "neutral", live: false,
-      says: "The worker is not running on this machine, so nothing is shared.",
-    };
+  const key = stateKey(s);
+  const { word, tone } = STATES[key] ?? STATES.starting;
+  const said = (says: string, live = false) => ({ word, tone, says, live });
+  switch (key) {
+    case "not-running":
+      return said("The worker is not running on this machine, so nothing is shared.");
+    case "not-responding":
+      return said("The worker has not written its status for over a minute. It may have crashed.");
   }
-  if (!s.fresh) {
-    return {
-      word: "Not responding", tone: "crit", live: false,
-      says: "The worker has not written its status for over a minute. It may have crashed.",
-    };
-  }
-  if (s.runtime_build) {
-    const b = s.runtime_build;
-    return {
-      word: "Setting up", tone: "signal", live: true,
-      says: `Step ${b.step} of ${b.steps}: ${b.phase}.`,
-    };
-  }
-  switch (s.state) {
+  // Every other row is a live agent's.
+  const a = s as LocalStatus;
+  switch (key) {
+    case "setting-up": {
+      const b = a.runtime_build!;
+      return said(`Step ${b.step} of ${b.steps}: ${b.phase}.`, true);
+    }
     case "training":
-      return {
-        word: "Sharing", tone: "good", live: true,
-        says: s.job
-          ? `Running stage ${s.job.stage + 1} of ${s.job.total_stages} of ${s.job.model} for the pool.`
-          : "Running work for the pool.",
-      };
+      return said(a.job
+        ? `Running stage ${a.job.stage + 1} of ${a.job.total_stages} of ${a.job.model} for the pool.`
+        : "Running work for the pool.", true);
     case "idle":
-      return {
-        word: "Ready", tone: "signal", live: true,
-        says: "Connected and waiting. The pool hands this machine work when a job fits it.",
-      };
+      return said("Connected and waiting. The pool hands this machine work when a job fits it.", true);
+    case "paused-until":
+      return said(`You paused sharing until ${untilWords(a.paused_until!)}. It resumes by itself then, or when you resume it.`);
     case "paused":
-      return {
-        word: "Paused", tone: "warn", live: false,
-        says: s.paused_until
-          ? `You paused sharing until ${untilWords(s.paused_until)}. It resumes by itself then, or when you resume it.`
-          : "You paused sharing. Nothing runs on your GPU until you resume.",
-      };
+      return said("You paused sharing. Nothing runs on your GPU until you resume.");
     case "yielded": {
-      const first = s.yield_reason.split(",").find((r) => r !== "paused") ?? "";
-      return {
-        word: "Stepped aside", tone: "warn", live: false,
-        says: ASIDE_SAYS[first] ?? `Stepped aside: ${asideReasons(s.yield_reason)}. Work resumes on its own.`,
-      };
+      const first = a.yield_reason.split(",").find((r) => r !== "paused") ?? "";
+      return said(ASIDE_SAYS[first] ?? `Stepped aside: ${asideReasons(a.yield_reason)}. Work resumes on its own.`);
     }
     case "offline":
-      return {
-        word: "Can't reach the pool", tone: "crit", live: false,
-        says: `Last heard from the coordinator at ${clock(s.last_contact)}. The worker keeps trying.`,
-      };
+      return said(`Last heard from the coordinator at ${clock(a.last_contact)}. The worker keeps trying.`);
     default:
-      return { word: "Starting", tone: "neutral", live: false, says: "Registering with the pool." };
+      return said("Registering with the pool.");
   }
 }
 
