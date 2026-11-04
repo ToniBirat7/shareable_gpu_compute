@@ -59,7 +59,8 @@ async def test_a_dry_run_shows_the_split_and_keeps_nothing(client):
     assert r.status_code == 200, r.text
     told = r.json()
     assert told["fits"] is True and told["reason"] == "" and told["problem"] is None
-    assert set(told) == {"fits", "reason", "problem", "plan", "warnings", "credits"}
+    assert set(told) == {"fits", "waits", "reason", "problem", "plan", "warnings", "credits"}
+    assert told["waits"] is False
     assert told["credits"] > 0
     stages = [s for g in told["plan"]["assignments"] for s in g["stages"]]
     assert stages and all(s["bytes_required"] > 0 for s in stages)

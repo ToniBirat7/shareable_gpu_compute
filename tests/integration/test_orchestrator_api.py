@@ -569,26 +569,30 @@ async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
     for n in ids:
         await enrol(client, n, 1)
     await mesh(client, ids)
-    await client.post("/api/v1/jobs", json={
+    first = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16",
-    })
+    })).json()
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["assigned"]
     # The default is the one that survives a run of unknown length.
     assert a["lr_schedule"] == "wsd"
     assert a["decay_steps"] == 0
 
-    await client.post("/api/v1/jobs", json={
+    # A machine is in one job at a time (BACKLOG D25), so the second is
+    # placed once the first lets go of the machines.
+    await client.delete(f"/api/v1/jobs/{first['job_id']}")
+    second = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16",
         "lr_schedule": "cosine", "decay_steps": 40,
-    })
+    })).json()
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["lr_schedule"] == "cosine", "the job asked for cosine and got the default"
     assert a["decay_steps"] == 40
 
     # And warmup, which existed as a trainer flag that no job could ever set.
+    await client.delete(f"/api/v1/jobs/{second['job_id']}")
     await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16", "warmup_steps": 50,

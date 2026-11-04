@@ -180,9 +180,12 @@ class DemoPool:
         train = self.post("/jobs", {"model_name": TRAINING, "config": config, "dtype": "bfloat16",
                                     "seq_len": 512, "steps": 3000, "batch": 4})
         # Submitted after the training job, so the newest job is one that is
-        # not training: what a pool with a model being served looks like.
+        # not training: what a pool with a model being served looks like. On
+        # Tier 1 alone, so it waits for the lab machines the run holds (BACKLOG
+        # D25) and the laptops stay free to say why they have no work.
         served = self.post("/jobs", {"model_name": SERVED, "config": config, "dtype": "bfloat16",
-                                     "seq_len": 1024, "mode": "generate", "serve": True})
+                                     "seq_len": 1024, "mode": "generate", "serve": True,
+                                     "tier1_only": True})
         self.jobs = {"train": train, "served": served}
 
         nodes = [s["node_id"] for g in (train.get("plan") or {}).get("assignments", [])
@@ -317,6 +320,13 @@ def test_the_desk_opens_on_the_job_that_is_training(pool: DemoPool) -> None:
     dom = pool.dom("/", f"{TRAINING} loss")
     assert f"{TRAINING} loss" in dom
     assert "Nothing training right now" not in dom
+
+
+def test_a_job_that_waits_says_for_which_machines(pool: DemoPool) -> None:
+    """A second job used to be planned on the machines the first held, and
+    one of the two never started (BACKLOG D25). It waits, and says for what."""
+    page = pool.dom(f"/jobs/?job={pool.jobs['served']['job_id']}", "which another job holds")
+    assert "This job waits for lab-a, lab-b, which another job holds." in page
 
 
 def test_a_served_model_is_drawn_as_one_and_not_as_a_run(pool: DemoPool) -> None:
@@ -800,7 +810,13 @@ def test_a_served_model_says_how_full_it_is(tmp_path: Path) -> None:
     """The serving card said how many conversations a model takes at once and
     not how many it had, so a full model and an idle one read the same (F11)."""
     with DemoPool(tmp_path) as p:
-        job = p.jobs["served"]
+        # It waits for the lab machines the run holds (BACKLOG D25): the run
+        # ends, and the dispatcher's next tick places it.
+        assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        deadline = time.monotonic() + 60
+        while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
+            assert time.monotonic() < deadline, job
+            time.sleep(0.5)
         for n in {s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]}:
             p.progress(job, n, [{"event": "ready"}, {"event": "connected"}])
         shown = p.measure(f"/jobs/?job={job['job_id']}", "document.body.innerText", "being answered")

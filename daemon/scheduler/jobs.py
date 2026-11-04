@@ -955,14 +955,116 @@ class JobQueue:
         )
 
     @guarded
+    def _held_elsewhere(self, job: Job) -> dict[str, str]:
+        """Each machine holding a stage of another job, and that job's id.
+
+        A machine runs one trainer, and the free memory it reports is the whole
+        card until that trainer loads, so the planner on its own cannot see that
+        a planned job has it. Two jobs submitted back to back were both planned
+        on the same machines (BACKLOG D25); a machine polls for one assignment,
+        so the other job waited out `start_within_s` and went to recovery.
+        """
+        out: dict[str, str] = {}
+        for other in self._jobs.values():
+            if other.job_id == job.job_id or other.plan is None or other.state not in (
+                JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
+            ):
+                continue
+            for group in other.plan.groups:
+                for stage in group.stages:
+                    out.setdefault(stage.node_id, other.job_id)
+        return out
+
+    @guarded
+    def _as_if_free(self, job: Job, peers: list[Peer]) -> list[Peer]:
+        """`peers` as they will be once every job holding them is done: each
+        planned, running or draining job's footprint given back, as
+        `credit_own_footprint` gives back a job's own.
+
+        What admission sizes against (D16 asks whether Tier 1 can hold the job,
+        not whether it can now), and what `_waits_for` asks. A machine running
+        another job's trainer reports what that trainer left free, so against
+        the pool as it reports, a second job was refused on the very machines
+        it would have waited for.
+        """
+        for other in self._jobs.values():
+            if other.job_id != job.job_id and other.state in (
+                JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
+            ):
+                peers = credit_own_footprint(other, peers)
+        return credit_own_footprint(job, peers)
+
+    @guarded
+    def _waits_for(
+        self, job: Job, now: float | None, avoid: set[str], held: dict[str, str],
+    ) -> tuple[str, dict[str, str], Plan] | None:
+        """Whether `job` fits once the machines in `held` are free: why it
+        waits, as its reason and its problem, and the plan it would get then.
+        None when it would not fit then either, which is a refusal.
+
+        The same two tries as `plan`, everyone and then Tier 1 alone, with only
+        `avoid` left out.
+        """
+        if not held:
+            return None
+        for offered in (self.registry.dispatchable_peers(now), self.registry.tier1_peers(now)):
+            try:
+                plan = self._solve(job, [
+                    p for p in self._as_if_free(job, offered) if p.node_id not in avoid
+                ])
+            except TopologyError:
+                continue
+            wanted = sorted(set(_plan_nodes(plan)) & set(held))
+            if not wanted:
+                return None
+            holders = sorted({held[n] for n in wanted})
+            reason = (
+                f"waiting for {listed('machine', wanted)}, which "
+                f"{listed('job', holders)} {'holds' if len(holders) == 1 else 'hold'}"
+            )
+            return reason, problems.say(
+                "job-waits-for-machines", machines=", ".join(wanted),
+            ), plan
+        return None
+
+    @guarded
+    def _wait(self, job: Job, reason: str, problem: dict[str, str], soft: bool) -> Job:
+        """Leave `job` to be planned on a later tick, because what it needs
+        another job holds. Not a refusal: the dispatcher asks again each tick.
+
+        ADMITTED unless `soft`, which leaves a hibernating job asleep. A job
+        being re-planned keeps its old plan here, and nothing hands out an
+        admitted job's plan; the dispatcher, which re-plans those, puts it
+        to sleep instead (`Dispatcher._hibernate`).
+        """
+        changed = job.reason != reason or (not soft and job.state is not JobState.ADMITTED)
+        job.reason = reason
+        job.problem = {"reason": reason, **problem}
+        if not soft:
+            job.state = JobState.ADMITTED
+        if changed:
+            self._persist(job)
+            log.info("job waits for machines another job holds", job_id=job.job_id, why=reason)
+        return job
+
+    @staticmethod
+    def _no_longer_waiting(job: Job) -> None:
+        """A job placed after `_wait` says so, rather than still waiting."""
+        if job.problem.get("code") == "job-waits-for-machines":
+            job.reason = "placed once machines it waited for came free"
+            job.problem = {}
+
+    @guarded
     def preview(self, job: Job, now: float | None = None) -> dict[str, Any]:
         """What `admit` and then `plan` would decide for `job` now, deciding
         nothing (F8): no job is kept, no state changes, nothing is audited.
 
-        `{fits, reason, problem, plan, warnings, credits}`: `plan` the Plan it
-        would get, or None; `reason` and `problem` what a refusal would say,
-        word for word; `credits` D22's estimate on the Tier 1 plan admission
-        checks a balance against, or None when there is none.
+        `{fits, waits, reason, problem, plan, warnings, credits}`: `plan` the
+        Plan it would get, or None; `reason` and `problem` what a refusal would
+        say, word for word; `credits` D22's estimate on the Tier 1 plan
+        admission checks a balance against, or None when there is none. `waits`
+        when it fits only on machines another job holds: `plan` is the one it
+        gets once they are free, and `reason` and `problem` say so (`_wait`).
 
         The same steps in the same order as `admit` and `plan`, through the
         same `_solve`, `_disk_shortfall` and credit floor; the tests hold the
@@ -971,15 +1073,15 @@ class JobQueue:
         def no(
             reason: str, said: dict[str, str] | None, credits: float | None = None,
         ) -> dict[str, Any]:
-            return {"fits": False, "reason": reason, "problem": said, "plan": None,
-                    "warnings": [], "credits": credits}
+            return {"fits": False, "waits": False, "reason": reason, "problem": said,
+                    "plan": None, "warnings": [], "credits": credits}
 
         anchors = self.registry.tier1_peers(now)
         if not anchors:
             return no("no Tier 1 machine is online to anchor the job",
                       problems.say("job-needs-lab"))
         try:
-            anchored = self._solve(job, anchors)
+            anchored = self._solve(job, self._as_if_free(job, anchors))
         except TopologyError as exc:
             return no(f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
         owed = estimate_credits(job, anchored)
@@ -996,9 +1098,10 @@ class JobQueue:
                 ), owed)
 
         avoid = self.evaluators()
+        held = self._held_elsewhere(job)
         peers = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
-            if p.node_id not in avoid
+            if p.node_id not in avoid and p.node_id not in held
         ]
         try:
             plan = self._solve(job, peers)
@@ -1007,9 +1110,14 @@ class JobQueue:
             try:
                 plan = self._solve(job, [
                     p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
-                    if p.node_id not in avoid
+                    if p.node_id not in avoid and p.node_id not in held
                 ])
             except TopologyError as anchor_exc:
+                waits = self._waits_for(job, now, avoid, held)
+                if waits is not None:
+                    reason, said, later = waits
+                    return {"fits": True, "waits": True, "reason": reason, "problem": said,
+                            "plan": later, "warnings": list(later.warnings), "credits": owed}
                 return no(f"nothing left that can hold this job: {anchor_exc}",
                           _said(anchor_exc), owed)
             warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}"]
@@ -1017,7 +1125,7 @@ class JobQueue:
             short, said = self._disk_shortfall(job, plan)
             if short:
                 return no(short, said or None, owed)
-        return {"fits": True, "reason": "", "problem": None, "plan": plan,
+        return {"fits": True, "waits": False, "reason": "", "problem": None, "plan": plan,
                 "warnings": warnings, "credits": owed}
 
     @guarded
@@ -1079,7 +1187,7 @@ class JobQueue:
                 problems.say("job-needs-lab"),
             )
         try:
-            anchored = self._solve(job, anchors)
+            anchored = self._solve(job, self._as_if_free(job, anchors))
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
 
@@ -1137,9 +1245,13 @@ class JobQueue:
             return job
 
         avoid = set(avoid or ()) | self.evaluators()
-        peers = credit_own_footprint(job, self.registry.dispatchable_peers(now))
-        if avoid:
-            peers = [p for p in peers if p.node_id not in avoid]
+        # A machine is in one job at a time (BACKLOG D25): what another holds is
+        # not offered, and a job that fits only with it waits for it.
+        held = self._held_elsewhere(job)
+        peers = [
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            if p.node_id not in avoid and p.node_id not in held
+        ]
         try:
             plan = self._solve(job, peers)
         except TopologyError as exc:
@@ -1150,11 +1262,15 @@ class JobQueue:
             # rather than assumed, because letting the solver's exception escape
             # turns a pool that got smaller into a 500.
             try:
-                tier1 = credit_own_footprint(job, self.registry.tier1_peers(now))
-                if avoid:
-                    tier1 = [p for p in tier1 if p.node_id not in avoid]
-                fallback = self._solve(job, tier1)
+                fallback = self._solve(job, [
+                    p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
+                    if p.node_id not in avoid and p.node_id not in held
+                ])
             except TopologyError as anchor_exc:
+                waits = self._waits_for(job, now, avoid, held)
+                if waits is not None:
+                    reason, said, _ = waits
+                    return self._wait(job, reason, said, soft)
                 return self._refuse(
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,
                     _said(anchor_exc),
@@ -1163,6 +1279,7 @@ class JobQueue:
             self._settle_outgoing(job)
             job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
+            self._no_longer_waiting(job)
             self._register_stages(job)
             log.warning(
                 "job planned on Tier 1 alone",
@@ -1205,6 +1322,7 @@ class JobQueue:
                 "the boundary time for this plan is unknown, not zero"
             )
         job.warnings = tuple(warnings)
+        self._no_longer_waiting(job)
         self._register_stages(job)
         log.info(
             "job planned",
@@ -3557,12 +3675,13 @@ class JobQueue:
 
         avoid = set(avoid or ()) | self.evaluators()
         # Machines the other groups are using. They are still training and must
-        # not be taken, whatever the solver would prefer.
+        # not be taken, whatever the solver would prefer; nor what other jobs
+        # hold (BACKLOG D25).
         elsewhere = {
             node
             for g in job.plan.groups if g.group_id != group_id
             for node in (s.node_id for s in g.stages)
-        }
+        } | set(self._held_elsewhere(job))
         candidates = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
             if p.node_id not in elsewhere and p.node_id not in avoid
@@ -3690,10 +3809,11 @@ class JobQueue:
         # and uses it for the heartbeats and the lease alike, so the two clocks
         # agree in a test and disagree everywhere else. Found on hardware with
         # three idle machines and `G` stuck at 2.
-        evs = self.evaluators()
+        # Nor an evaluator, nor a machine another job holds (BACKLOG D25).
+        taken = in_use | self.evaluators() | set(self._held_elsewhere(job))
         candidates = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers())
-            if p.node_id not in in_use and p.node_id not in evs
+            if p.node_id not in taken
         ]
         if not candidates:
             return False, "no spare machines"

@@ -112,6 +112,11 @@
     "sentence": "{who} holds {have} credits and this job costs about {cost}.",
     "remedy": "Lend a machine to the pool to earn credit, or ask the pool's owner for some."
   },
+  "job-waits-for-machines": {
+    "kind": "fixing-itself",
+    "sentence": "This job waits for {machines}, which another job holds. It is placed by itself when they are free.",
+    "remedy": ""
+  },
   "eval-diverged": {
     "kind": "one-action",
     "sentence": "The finished model's loss diverged during post-training evaluation or produced NaN/inf.",

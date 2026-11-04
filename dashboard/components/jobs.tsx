@@ -95,6 +95,8 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
 /** What `POST /jobs/plan` answers: what submitting would do now, none of it done (F8). */
 type Preview = {
   fits: boolean;
+  /** It fits only on machines another job holds: `plan` is what it gets once they are free. */
+  waits: boolean;
   reason: string;
   problem: Problem | null;
   credits: number | null;
@@ -110,7 +112,8 @@ function count(n: number, noun: string): string {
 function previewSays(told: Preview): string {
   if (!told.fits || !told.plan) return "It would not be planned now";
   const cost = told.credits === null ? "" : `, for about ${Number(told.credits.toPrecision(2))} credits`;
-  return `It fits now: ${count(told.plan.groups, "group")} of ${count(told.plan.stages_per_group, "machine")}${cost}`;
+  const shape = `${count(told.plan.groups, "group")} of ${count(told.plan.stages_per_group, "machine")}${cost}`;
+  return told.waits ? `It waits for machines another job holds, then runs as ${shape}` : `It fits now: ${shape}`;
 }
 
 /** The split a job would get, what each machine would hold, and what the
@@ -129,6 +132,7 @@ function PlanPreview({ told }: { told: Preview }) {
   const layers = Math.max(...stages.map((s) => s.layers[1]));
   return (
     <div className="space-y-3">
+      {told.waits && told.problem && <ProblemList problems={[told.problem]} />}
       <PlanBar groups={plan.assignments} layers={layers} />
       <div>
         <div className="overline">Memory each machine needs</div>
