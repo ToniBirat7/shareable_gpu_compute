@@ -719,7 +719,40 @@ fn bracketed_host(host: &str) -> String {
 /// key of the pool it says it is, and the person must recognise that pool by
 /// its name and words. Only then does the code, which carries authority, go to
 /// it. A wrong answer from the network costs a refusal, never an invitation.
-fn found_by_network(at: &str, source: &str) -> Result<(), String> {
+///
+/// `said_yes` is a person's yes given before this ran: the id of the pool
+/// they recognised by its words, which the desktop app found with `dscp
+/// discover` and showed them (S4). It is that pool or nothing.
+fn found_by_network(at: &str, source: &str, said_yes: Option<&str>) -> Result<(), String> {
+    let (pool_id, name) = proven(at, source)?;
+    let words = words(&pool_id);
+    if let Some(id) = said_yes {
+        return if id == pool_id {
+            Ok(())
+        } else {
+            Err(format!(
+                "{source} found the pool {name} ({words}) at {at}, which is not the one you said yes to. \
+                 Ask for the link instead."
+            ))
+        };
+    }
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return Err(format!(
+            "{source} found the pool {name} ({words}) at {at}, and joining a pool found that way \
+             needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
+             or the code with --at {at}."
+        ));
+    }
+    if confirmed(&name, &words, source, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
+        Ok(())
+    } else {
+        Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
+    }
+}
+
+/// Which pool answers at `at`, proven by its key: its id and its name.
+fn proven(at: &str, source: &str) -> Result<(String, String), String> {
     #[derive(Deserialize)]
     struct Pool {
         pool_id: String,
@@ -734,19 +767,62 @@ fn found_by_network(at: &str, source: &str) -> Result<(), String> {
             small_json(r).ok_or_else(|| format!("the coordinator found by {source} ({at}) did not answer as one"))
         })?;
     let name = prove(&http, &base, &pool.pool_id)?;
-    let words = words(&pool.pool_id);
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Err(format!(
-            "{source} found the pool {name} ({words}) at {at}, and joining a pool found that way \
-             needs a person to say it is the one they meant. Run this in a terminal, or give the link, \
-             or the code with --at {at}."
-        ));
+    Ok((pool.pool_id, name))
+}
+
+/// The network's rungs of the ladder, in order: campus DNS, the cable, mDNS.
+/// Where the first that answers found a coordinator, and by which rung.
+fn by_network() -> Option<(String, &'static str)> {
+    if let Some(at) = from_dns() {
+        return Some((at, "campus DNS"));
     }
-    if confirmed(&name, &words, source, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
-        Ok(())
-    } else {
-        Err("not joined: that is not the pool you meant. Ask for the link instead.".into())
+    if let Some(at) = crate::discovery::cable() {
+        return Some((at, "the cable"));
+    }
+    crate::discovery::mdns().map(|at| (at, "mDNS"))
+}
+
+/// Why no rung found anything, every one of them named.
+fn nobody_found() -> String {
+    let wired = !crate::netif::zones_from(&crate::netif::locals()).is_empty();
+    let cable = if wired { "no coordinator answered" } else { "no wired interface" };
+    format!(
+        "no coordinator was found (link: not supplied; known coordinator: none; \
+         campus DNS: no {SRV_NAME} record; cable: {cable}; \
+         mDNS: no _dscp._tcp.local answer). A firewall on the coordinator's machine that \
+         blocks UDP {PORT} and 5353 hides it from the cable and mDNS. Give this machine the \
+         join link or use --at with the coordinator's address.",
+        PORT = crate::coordinator::PORT,
+    )
+}
+
+/// `dscp discover [--json]`: the pool this network leads to, proven by its
+/// key, with the name and words a person checks against their code (S4).
+/// Sends nothing that carries authority: the app shows what it says, and
+/// joins with `--pool` only on the person's yes.
+pub fn discover(args: &[String]) -> Result<(), String> {
+    let json = args.iter().any(|a| a == "--json");
+    let found = by_network()
+        .ok_or_else(nobody_found)
+        .and_then(|(at, source)| proven(&at, source).map(|(pool_id, name)| (source, pool_id, name)));
+    match (found, json) {
+        (Ok((source, pool_id, name)), true) => {
+            let words = words(&pool_id);
+            println!(
+                "{}",
+                serde_json::json!({"found": true, "source": source, "pool_id": pool_id, "name": name, "words": words})
+            );
+            Ok(())
+        }
+        (Ok((source, pool_id, name)), false) => {
+            println!("{source} found the pool {name} ({}), id {pool_id}", words(&pool_id));
+            Ok(())
+        }
+        (Err(why), true) => {
+            println!("{}", serde_json::json!({"found": false, "why": why}));
+            Ok(())
+        }
+        (Err(why), false) => Err(why),
     }
 }
 
@@ -765,19 +841,21 @@ fn confirmed(
     input.read_line(&mut line).is_ok() && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> [--at <coordinator's address>]\n       \
-                     [--name <what to call this machine>]";
+const USAGE: &str = "usage: dscp join <link>\n       dscp join <code> [--at <coordinator's address> | \
+                     --pool <the pool id `dscp discover` found>]\n       [--name <what to call this machine>]";
 
 /// `dscp join`: find the pool, check it is the pool, enrol this machine's key.
 pub fn join(args: &[String]) -> Result<(), String> {
     let mut given = None;
     let mut at = None;
     let mut name = None;
+    let mut confirmed = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--at" => at = it.next().cloned(),
             "--name" => name = it.next().cloned(),
+            "--pool" => confirmed = it.next().cloned(),
             _ if given.is_none() => given = Some(a.clone()),
             _ => return Err(USAGE.into()),
         }
@@ -792,30 +870,14 @@ pub fn join(args: &[String]) -> Result<(), String> {
             Some(at) => at,
             // Try the known coordinator, campus DNS, cable and mDNS in order.
             None => {
-                let at = if let Some(at) = known_coordinator(&home) {
+                if let Some(at) = known_coordinator(&home) {
                     at
-                } else if let Some(at) = from_dns() {
-                    found_by_network(&at, "campus DNS")?;
-                    at
-                } else if let Some(at) = crate::discovery::cable() {
-                    found_by_network(&at, "the cable")?;
-                    at
-                } else if let Some(at) = crate::discovery::mdns() {
-                    found_by_network(&at, "mDNS")?;
+                } else if let Some((at, source)) = by_network() {
+                    found_by_network(&at, source, confirmed.as_deref())?;
                     at
                 } else {
-                    let wired = !crate::netif::zones_from(&crate::netif::locals()).is_empty();
-                    let cable = if wired { "no coordinator answered" } else { "no wired interface" };
-                    return Err(format!(
-                        "no coordinator was found (link: not supplied; known coordinator: none; \
-                         campus DNS: no {SRV_NAME} record; cable: {cable}; \
-                         mDNS: no _dscp._tcp.local answer). A firewall on the coordinator's machine that \
-                         blocks UDP {PORT} and 5353 hides it from the cable and mDNS. Give this machine the \
-                         join link or use --at with the coordinator's address.",
-                        PORT = crate::coordinator::PORT,
-                    ));
-                };
-                at
+                    return Err(nobody_found());
+                }
             }
         };
         parse_link_with(&claim(&given, &at)?, crate::discovery::found().is_none())?

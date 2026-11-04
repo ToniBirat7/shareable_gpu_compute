@@ -323,6 +323,41 @@ pub fn join_args(given: &str, at: &str) -> Option<Vec<String>> {
         .then(|| vec![given.to_string(), "--at".to_string(), at.to_string()])
 }
 
+/// A code and the pool a person said yes to in this app, as `dscp join`
+/// arguments (S4): the pool `dscp discover` found and showed them by its words.
+pub fn confirmed_args(given: &str, pool_id: &str) -> Option<Vec<String>> {
+    let given = given.trim();
+    let code = given.chars().filter(|c| c.is_ascii_alphanumeric()).count();
+    let plain = !given.starts_with('-') && given.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let id = pool_id.len() == 32 && pool_id.chars().all(|c| c.is_ascii_hexdigit());
+    ((8..=11).contains(&code) && plain && id).then(|| vec![given.into(), "--pool".into(), pool_id.into()])
+}
+
+/// What `dscp discover` says this network leads to (S4): `found`, and then the
+/// pool's `name`, `words`, `pool_id` and the rung that found it, or `why` not.
+/// It sends nothing that carries authority, so asking costs a second or two.
+pub fn discover() -> Result<Value, String> {
+    let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
+    let home = home();
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let out = Command::new(&bin)
+        .args(["discover", "--json"])
+        .env("DSCP_HOME", &home)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+    discovered(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        join_failure(&text)
+    })
+}
+
+/// The answer in what `dscp discover --json` printed: its last JSON object.
+fn discovered(stdout: &str) -> Option<Value> {
+    stdout.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(Value::is_object))
+}
+
 /// The line of the worker's output a person should read when joining failed.
 fn join_failure(output: &str) -> String {
     let said = output.split("FAIL: ").nth(1).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| output.trim());
@@ -333,9 +368,15 @@ fn join_failure(output: &str) -> String {
     }
 }
 
-/// Run `dscp join` for this home. The pool as recorded, on success.
-pub fn join(given: &str, at: &str) -> Result<Value, String> {
-    let args = join_args(given, at).ok_or(
+/// Run `dscp join` for this home. The pool as recorded, on success. A code
+/// with no address goes to the pool the person said yes to (`said_yes`).
+pub fn join(given: &str, at: &str, said_yes: &str) -> Result<Value, String> {
+    let args = if at.trim().is_empty() && !said_yes.is_empty() {
+        confirmed_args(given, said_yes)
+    } else {
+        join_args(given, at)
+    };
+    let args = args.ok_or(
         "That is not a join link or a code. Paste the whole link, or type the code and the \
          coordinator's address.",
     )?;
@@ -808,6 +849,28 @@ mod tests {
         assert_eq!(join_args("GPU-7X2K-M4QP", "--name x"), None);
         assert_eq!(join_args("GPU-7X2K-M4QP", "-x"), None);
         assert_eq!(join_args(&format!("{link} --name x"), ""), None);
+    }
+
+    #[test]
+    fn a_yes_given_in_the_app_is_a_code_and_a_pool_id_or_nothing() {
+        let id = "40bca4eaf9d2b097ff8dbaa4d61767ed";
+        assert_eq!(
+            confirmed_args(" GPU-7X2K-M4QP ", id),
+            Some(vec!["GPU-7X2K-M4QP".into(), "--pool".into(), id.into()])
+        );
+        assert_eq!(confirmed_args("GPU-7X2K-M4QP", "40bca4"), None);
+        assert_eq!(confirmed_args("GPU-7X2K-M4QP", &format!("{id} --at x")), None);
+        assert_eq!(confirmed_args("--at x", id), None);
+        assert_eq!(confirmed_args("GPU-7X2K-M4QP x", id), None);
+        assert_eq!(confirmed_args("GPU-7X2K", id), None);
+    }
+
+    #[test]
+    fn what_discover_said_is_its_last_object() {
+        let said = "the cable found it\n{\"found\": true, \"name\": \"Physics Lab\"}\n";
+        assert_eq!(discovered(said).unwrap()["name"], "Physics Lab");
+        assert!(discovered("FAIL: something\n").is_none());
+        assert!(discovered("[1, 2]\n").is_none());
     }
 
     #[test]

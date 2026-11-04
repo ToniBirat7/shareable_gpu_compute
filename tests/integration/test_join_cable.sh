@@ -132,6 +132,37 @@ if [ "$yes" -ne 0 ] || ! grep -qF "$words" "$WORK/yes.log" || [ ! -s "$HB/pool.j
 fi
 echo "ok: typed yes joined the proven pool"
 
+# S4: the desktop app has no terminal. It asks what the network leads to,
+# shows the pool's words, and passes the person's yes as the pool's id.
+app() {
+  nsenter -t "$B" -n env -u DSCP_ORCHESTRATOR -u DSCP_REPO -u DSCP_ENROLMENT_SECRET \
+    -u DSCP_OPERATOR_TOKEN -u DSCP_WEB_DIR DSCP_HOME="$1" DSCP_WIRED_IFACES=wire0 "$BIN" "${@:2}" </dev/null
+}
+before=$(grep -c 'POST /api/v1/invites/claim' "$WORK/coord.log" 2>/dev/null || true)
+seen=$(app "$WORK/app-home" discover --json 2>/dev/null | tail -1)
+after=$(grep -c 'POST /api/v1/invites/claim' "$WORK/coord.log" 2>/dev/null || true)
+pool_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pool_id"])' "$HB/pool.json")
+if printf '%s' "$seen" | python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v["found"] and v["pool_id"]==sys.argv[1] and v["words"]==sys.argv[2] and v["source"]=="the cable" else 1)' "$pool_id" "$words" \
+    && [ "$before" = "$after" ]; then
+  echo "ok: discover names the pool and its words, and sends nothing"
+else
+  echo "FAIL: discover"; echo "$seen"; exit 1
+fi
+app "$WORK/app-home" join "$code" --pool 00000000000000000000000000000000 >"$WORK/app-wrong.log" 2>&1
+wrong=$?
+after2=$(grep -c 'POST /api/v1/invites/claim' "$WORK/coord.log" 2>/dev/null || true)
+if [ "$wrong" -ne 0 ] && grep -q "not the one you said yes to" "$WORK/app-wrong.log" && [ "$after2" = "$after" ] \
+    && [ ! -e "$WORK/app-home/pool.json" ]; then
+  echo "ok: a yes to another pool joins nothing and sends no code"
+else
+  echo "FAIL: a yes to another pool"; cat "$WORK/app-wrong.log"; exit 1
+fi
+if app "$WORK/app-home" join "$code" --pool "$pool_id" >"$WORK/app-yes.log" 2>&1 && [ -s "$WORK/app-home/pool.json" ]; then
+  echo "ok: with no terminal, the yes given in the app joins the pool it found"
+else
+  echo "FAIL: joining with the app's yes"; cat "$WORK/app-yes.log"; exit 1
+fi
+
 nsenter -t "$B" -n python3 -c 'import socket; s=socket.socket(socket.AF_INET6,socket.SOCK_DGRAM); i=socket.if_nametoindex("air0"); s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_MULTICAST_IF,i); s.settimeout(.4); s.sendto(b"DSCP-DISCOVER/1 cable",("ff02::1",47615,0,i)); print(s.recvfrom(256)[0])' >"$WORK/air.log" 2>&1
 air=$?
 if [ "$air" -ne 0 ]; then
