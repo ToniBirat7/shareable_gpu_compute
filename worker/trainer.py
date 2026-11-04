@@ -38,6 +38,7 @@ import json
 import math
 import os
 import random
+import re
 import signal
 import sys
 import time
@@ -756,6 +757,43 @@ def _unused_embedding_keys(model: Any, *, need_embed: bool, need_head: bool) -> 
     return drop
 
 
+# One expert's tensor in a checkpoint, for a model that holds its experts fused
+# (T8). transformers 5 keeps an MoE layer's experts as one `gate_up_proj` of
+# [experts, 2 x intermediate, hidden], each expert's gate then its up, and one
+# `down_proj` of [experts, hidden, intermediate]; a checkpoint on the Hub keeps
+# a tensor per expert, and Mixtral's under its older module name. The mapping is
+# the one transformers applies on load (`conversion_mapping`: MergeModulelist
+# on 0, then Concatenate on 1), written out rather than imported because that
+# module is internal and has moved between releases.
+_EXPERT_KEY = re.compile(
+    r"^(?P<pre>.+?)\.(?:mlp|block_sparse_moe)\.experts\.(?P<e>\d+)\."
+    r"(?P<w>gate_proj|up_proj|down_proj|w1|w3|w2)\.weight$"
+)
+_EXPERT_PART = {
+    "gate_proj": ("gate_up_proj", 0), "w1": ("gate_up_proj", 0),
+    "up_proj": ("gate_up_proj", 1), "w3": ("gate_up_proj", 1),
+    "down_proj": ("down_proj", None), "w2": ("down_proj", None),
+}
+
+
+def _renamed(key: str, wanted: set[str]) -> str | None:
+    """The model's name for a checkpoint key under Mixtral's older module name
+    (`block_sparse_moe`, its router among them), when this stage owns it."""
+    alias = key.replace(".block_sparse_moe.", ".mlp.")
+    return alias if alias != key and alias in wanted else None
+
+
+def _fused_expert(key: str, wanted: set[str]) -> tuple[str, int, int | None] | None:
+    """`(fused key, expert, half)` when `key` is one expert's tensor of a fused
+    one this stage owns; `half` 0 for the gate, 1 for the up, None for down."""
+    m = _EXPERT_KEY.match(key)
+    if m is None:
+        return None
+    name, half = _EXPERT_PART[m["w"]]
+    target = f"{m['pre']}.mlp.experts.{name}"
+    return (target, int(m["e"]), half) if target in wanted else None
+
+
 def _stream_weights(
     model: Any, model_dir: Path, device: torch.device, dtype: torch.dtype,
     skip: set[str], quantised: dict[str, Any] | None = None,
@@ -781,38 +819,63 @@ def _stream_weights(
     else:
         shards = {"model.safetensors": []}
 
-    wanted = set(model.state_dict()) - skip
+    shapes = {k: v.shape for k, v in model.state_dict().items()}
+    wanted = set(shapes) - skip
     seen: set[str] = set()
+    # Fused expert tensors as their experts arrive, and how many parts each has.
+    fused: dict[str, torch.Tensor] = {}
+    parts: dict[str, int] = {}
     for shard, keys in sorted(shards.items()):
         path = model_dir / shard
         # A shard holding nothing this stage owns is never opened, and so is
         # never required to be here. A stage can run against the share of a
         # checkpoint its own layers live in, which is what makes it possible to
         # put a model on a machine that could not store the whole thing.
-        if keys and not (set(keys) & wanted):
+        if keys and not any(
+            k in wanted or _renamed(k, wanted) or _fused_expert(k, wanted) for k in keys
+        ):
             continue
         if not path.exists():
             raise SystemExit(f"checkpoint shard missing: {path}")
         with safe_open(str(path), framework="pt", device="cpu") as f:
             for key in keys or list(f.keys()):
-                if key not in wanted:
-                    # A layer this stage does not own. Never read, so a stage
-                    # pays for its own share of the checkpoint and no more.
+                name = key if key in wanted else _renamed(key, wanted)
+                if name is None:
+                    expert = _fused_expert(key, wanted)
+                    if expert is not None:
+                        target, e, half = expert
+                        if target not in fused:
+                            fused[target] = torch.empty(shapes[target], device=device, dtype=dtype)
+                        rows = fused[target][e]
+                        if half is not None:
+                            n = rows.shape[0] // 2
+                            rows = rows[half * n:(half + 1) * n]
+                        rows.copy_(f.get_tensor(key).to(device=device, dtype=dtype))
+                        parts[target] = parts.get(target, 0) + 1
+                    # Otherwise a layer this stage does not own. Never read, so
+                    # a stage pays for its own share of the checkpoint and no more.
                     continue
-                if quantised and key in quantised:
+                if quantised and name in quantised:
                     import bitsandbytes as bnb
 
                     # transformers' own step (`Bnb4bitQuantize.convert`): the
                     # checkpoint's tensor on the device, wrapped with the meta
                     # parameter's settings, quantised by the move.
-                    old = quantised[key].weight
+                    old = quantised[name].weight
                     value = f.get_tensor(key).to(device)
-                    quantised[key].weight = bnb.nn.Params4bit(
+                    quantised[name].weight = bnb.nn.Params4bit(
                         value, requires_grad=False, **old.__dict__
                     ).to(device)
                 else:
-                    _set_tensor(model, key, f.get_tensor(key).to(device=device, dtype=dtype))
-                seen.add(key)
+                    _set_tensor(model, name, f.get_tensor(key).to(device=device, dtype=dtype))
+                seen.add(name)
+    for target, value in fused.items():
+        # Every expert's every part, or it is missing: a fused tensor with an
+        # expert never written is uninitialised memory that trains.
+        whole = shapes[target][0] * (2 if target.endswith("gate_up_proj") else 1)
+        if parts[target] == whole:
+            _set_tensor(model, target, value)
+            seen.add(target)
     return wanted - seen
 
 

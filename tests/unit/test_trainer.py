@@ -2285,7 +2285,10 @@ def test_a_streamed_stage_computes_what_from_pretrained_does(tmp_path):
     AutoModelForCausalLM.from_config(cfg).save_pretrained(out, safe_serialization=True)
     (out / "config.json").write_text(json.dumps(cfg.to_dict()))
 
-    streamed, _, _ = trainer.load_stage(out, torch.device("cpu"), 0, 2, "bfloat16")
+    # The stream itself: `load_stage` falls back to `from_pretrained` without
+    # accelerate, and this compared `from_pretrained` with itself (T8).
+    pytest.importorskip("accelerate", reason="the streaming loader builds on meta through it")
+    streamed, _, _ = trainer._load_stage_streaming(out, torch.device("cpu"), 0, 2, "bfloat16")
     reference = AutoModelForCausalLM.from_pretrained(
         out, dtype=torch.bfloat16, attn_implementation=trainer.ATTENTION_IMPL).eval()
     assert {k: v.dtype for k, v in streamed.named_buffers()} == {
@@ -2587,3 +2590,65 @@ def test_a_rollback_s_skip_stops_at_the_end_of_its_lease():
     assert skip(20, 800, 80) == 80
     assert skip(80, 40, 80) == 80
     assert skip(20, 0, 80) == 20
+
+
+@pytest.mark.parametrize("model_type,extra,legacy", [
+    ("qwen3_moe", {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 16,
+                   "decoder_sparse_step": 1}, False),
+    ("qwen2_moe", {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 16,
+                   "shared_expert_intermediate_size": 32, "decoder_sparse_step": 1}, False),
+    ("mixtral", {"num_local_experts": 4, "num_experts_per_tok": 2}, True),
+])
+def test_a_streamed_moe_stage_reads_a_checkpoint_of_one_tensor_per_expert(
+    tmp_path, model_type, extra, legacy,
+):
+    """transformers 5 holds an MoE layer's experts fused, `gate_up_proj` of
+    [experts, 2 x intermediate, hidden] and `down_proj`, while a checkpoint on
+    the Hub keeps one tensor per expert and, for Mixtral, the older module
+    names. The streamed loader matched keys one to one, so not one expert was
+    loaded (T8)."""
+    import json
+
+    from safetensors.torch import save_file
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.for_model(
+        model_type, vocab_size=128, hidden_size=32, intermediate_size=64,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=256, **extra,
+    )
+    torch.manual_seed(0)
+    fused = AutoModelForCausalLM.from_config(cfg).state_dict()
+    if not any(k.endswith("experts.gate_up_proj") for k in fused):
+        pytest.skip("this transformers keeps experts as modules")
+    names = ("w1", "w3", "w2") if legacy else ("gate_proj", "up_proj", "down_proj")
+    hub: dict[str, torch.Tensor] = {}
+    for k, v in fused.items():
+        if k.endswith("experts.gate_up_proj"):
+            pre = k[: -len("gate_up_proj")]
+            half = v.shape[1] // 2
+            for e in range(v.shape[0]):
+                hub[f"{pre}{e}.{names[0]}.weight"] = v[e, :half].clone()
+                hub[f"{pre}{e}.{names[1]}.weight"] = v[e, half:].clone()
+        elif k.endswith("experts.down_proj"):
+            pre = k[: -len("down_proj")]
+            for e in range(v.shape[0]):
+                hub[f"{pre}{e}.{names[2]}.weight"] = v[e].clone()
+        else:
+            hub[k] = v.clone()
+    if legacy:
+        hub = {k.replace(".mlp.", ".block_sparse_moe."): v for k, v in hub.items()}
+    out = tmp_path / model_type
+    out.mkdir()
+    save_file({k: v.contiguous() for k, v in hub.items()}, str(out / "model.safetensors"))
+    (out / "config.json").write_text(json.dumps(cfg.to_dict()))
+
+    pytest.importorskip("accelerate", reason="the streaming loader builds on meta through it")
+    streamed, _, _ = trainer._load_stage_streaming(out, torch.device("cpu"), 0, 2, "float32")
+    reference = AutoModelForCausalLM.from_pretrained(
+        out, dtype=torch.float32, attn_implementation=trainer.ATTENTION_IMPL).eval()
+    for k, v in reference.state_dict().items():
+        assert torch.equal(streamed.state_dict()[k], v), k
+    ids = torch.arange(40).remainder(128).unsqueeze(0)
+    with torch.no_grad():
+        assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
