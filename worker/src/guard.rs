@@ -387,7 +387,7 @@ impl Guard {
     /// Which guards are firing right now, before any debouncing.
     fn sample(&self) -> Vec<Signal> {
         let mut hit = Vec::new();
-        if self.cfg.pause_file.as_ref().is_some_and(|f| f.exists()) {
+        if self.cfg.pause_file.as_ref().is_some_and(|f| owner_paused(f, crate::status::now())) {
             hit.push(Signal::Paused);
         }
         if !self.cfg.enabled {
@@ -740,6 +740,28 @@ pub fn x11_fullscreen(state: &str) -> bool {
     state.contains("_NET_WM_STATE_FULLSCREEN")
 }
 
+/// When an owner's pause ends by itself (F17): `{"until": <unix seconds>}` in
+/// the pause file. None for a pause that lasts until it is lifted, which is
+/// an empty file, as every writer before this left it, and any body this
+/// cannot read: the owner asked for a pause, and that is the safe reading.
+fn pause_until(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<serde_json::Value>(body).ok()?.get("until")?.as_u64()
+}
+
+/// Whether the owner's pause holds at `now`. A pause whose time has come is
+/// lifted here, its file removed as resuming removes it, so the app, the
+/// tray and `dscp-worker status` read it as over too.
+fn owner_paused(file: &std::path::Path, now: u64) -> bool {
+    let Ok(body) = std::fs::read(file) else { return false };
+    match pause_until(&body) {
+        Some(until) if now >= until => {
+            let _ = std::fs::remove_file(file);
+            false
+        }
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,6 +813,30 @@ mod tests {
         // And no RELEASE_HOLD on the way back.
         let v = g.step(&g.sample(), t + Duration::from_millis(1)).expect("released");
         assert!(!v.yielded);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_pause_until_a_time_ends_by_itself_and_one_without_does_not() {
+        let dir = std::env::temp_dir().join(format!("dscp-pause-until-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("paused");
+        assert!(!owner_paused(&file, 1000), "no file, no pause");
+
+        // Until lifted: empty, as before F17, or unreadable.
+        for body in [&b""[..], b"{}", b"not json", b"{\"until\": \"soon\"}"] {
+            std::fs::write(&file, body).unwrap();
+            assert!(owner_paused(&file, u64::MAX), "{body:?}");
+            assert!(file.exists());
+        }
+
+        std::fs::write(&file, br#"{"until": 5000}"#).unwrap();
+        assert_eq!(pause_until(&std::fs::read(&file).unwrap()), Some(5000));
+        assert!(owner_paused(&file, 4999));
+        assert!(file.exists());
+        // Its time come: lifted, and the file gone as a resume removes it.
+        assert!(!owner_paused(&file, 5000));
+        assert!(!file.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

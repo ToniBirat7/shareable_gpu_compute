@@ -12,7 +12,7 @@ import { idleWhy, runState, type Tone } from "@dash/lib/words";
 import {
   api, freeSpace, getPool, getSettings, inApp, openUrl, setPaused, startAgent, type LastJob, type LocalStatus,
 } from "../api";
-import { Dot, Frame, Sparkline, clock, describe, usePoll } from "../parts";
+import { Dot, Frame, Sparkline, clock, describe, untilWords, usePoll } from "../parts";
 
 export function Machine({ status, onChange }: { status: LocalStatus | null | undefined; onChange: () => void }) {
   const st = describe(status);
@@ -44,6 +44,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
   const idleSays = idleWhy(fleet?.workers.find((w) => w.node_id === status?.node_id)?.idle_reason);
 
   const [busy, setBusy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -68,8 +69,20 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
     <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(() => setPaused(false))}>
       <Play size={15} strokeWidth={2.2} /> Resume sharing
     </button>
+  ) : choosing ? (
+    // How long (F17): a pause that ends by itself, as the tray offers.
+    <div role="group" aria-label="Pause sharing for how long" className="flex flex-wrap justify-end gap-2">
+      {([["For an hour", "hour"], ["Until tomorrow morning", "tomorrow"], ["Until I resume", undefined]] as const).map(
+        ([label, span]) => (
+          <button key={label} className="btn btn-ghost h-10 px-3" disabled={busy}
+                  onClick={() => { setChoosing(false); void act(() => setPaused(true, span)); }}>
+            {label}
+          </button>
+        ),
+      )}
+    </div>
   ) : (
-    <button className="btn btn-ghost inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => act(() => setPaused(true))}>
+    <button className="btn btn-ghost inline-flex h-10 items-center gap-2 px-4" disabled={busy} onClick={() => setChoosing(true)}>
       <Pause size={15} strokeWidth={2.2} /> Pause sharing
     </button>
   );
@@ -108,7 +121,12 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
             {action}
             {live && (
               <span className="text-[11px] text-[var(--ink-muted)]">
-                {paused ? "Your GPU is yours until you resume." : "Stops within seconds. Your work always comes first."}
+                {paused ? (status.paused_until ? `Your GPU is yours until ${untilWords(status.paused_until)}.` : "Your GPU is yours until you resume.")
+                  : choosing ? (
+                    <button className="underline-offset-2 hover:text-[var(--ink-2)] hover:underline" onClick={() => setChoosing(false)}>
+                      Keep sharing
+                    </button>
+                  ) : "Stops within seconds. Your work always comes first."}
               </span>
             )}
           </div>

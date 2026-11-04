@@ -16,6 +16,13 @@ function devBridge(): Plugin {
   const home = process.env.DSCP_HOME ?? path.join(os.homedir(), ".dscp");
   const orchestrator = process.env.DSCP_ORCHESTRATOR ?? "http://127.0.0.1:8000";
   let devPool: Record<string, unknown> | null = null;
+  const pausedUntil = (): number | undefined => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(home, "paused"), "utf8")).until;
+    } catch {
+      return undefined;
+    }
+  };
   return {
     name: "dscp-dev-bridge",
     apply: "serve",
@@ -33,12 +40,23 @@ function devBridge(): Plugin {
             const s = JSON.parse(raw);
             s.fresh = Date.now() / 1000 - s.updated_at < 75 && !s.stopped;
             s.managed = false;
+            const until = pausedUntil();
+            if (until && until > Date.now() / 1000) s.paused_until = until;
             return send(200, s);
           }
           if (url.pathname === "/pause") {
             const f = path.join(home, "paused");
-            if (url.searchParams.get("on") === "1") fs.writeFileSync(f, "");
-            else fs.rmSync(f, { force: true });
+            if (url.searchParams.get("on") !== "1") fs.rmSync(f, { force: true });
+            else {
+              // As `agent::pause_end` works it out inside the app.
+              const span = url.searchParams.get("span");
+              const now = new Date();
+              const morning = new Date(now);
+              morning.setHours(8, 0, 0, 0);
+              if (morning <= now) morning.setDate(morning.getDate() + 1);
+              const until = span === "hour" ? now.getTime() + 3_600_000 : span === "tomorrow" ? morning.getTime() : 0;
+              fs.writeFileSync(f, until ? JSON.stringify({ until: Math.floor(until / 1000) }) : "");
+            }
             return send(200, {});
           }
           if (url.pathname === "/pair") {

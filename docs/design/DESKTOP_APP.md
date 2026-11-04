@@ -34,7 +34,7 @@ Three rules keep the app, the web dashboard and the worker from disagreeing:
 | File | Written by | Read by | Meaning |
 |---|---|---|---|
 | `status.json` | agent | app, `dscp-worker status` | what the agent is doing; schema below |
-| `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing |
+| `paused` | app, `dscp-worker pause` | agent (guard, every 2 s) | exists = the owner paused sharing; empty until resumed, or `{"until": <unix s>}` for a pause the guard lifts at that time by removing the file (F17) |
 | `pair.request` | app | agent (every 1 s) | mint a pairing code; the agent deletes it and answers in `status.json` |
 | `clear.request` | app ("Free N GB") | agent (between jobs) | empty the downloads (`storage::downloads`: models, datasets, hf-cache, pip-cache) as `dscp storage clear` does, refused while a job runs; the agent deletes it either way and answers in `cleared` |
 | `agent-stop-<pid>` | app, on Windows | the agent with that pid (every 1 s) | exists = stop, as SIGTERM asks where there is one; the agent deletes it, stops its trainer and detaches. By pid, so a service's agent in the same home is never asked |

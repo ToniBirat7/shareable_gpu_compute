@@ -18,7 +18,7 @@ mod pin;
 use std::time::Duration;
 
 use serde_json::Value;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -83,9 +83,11 @@ fn local_status(agent: State<Agent>) -> Option<Value> {
     Some(v)
 }
 
+/// Pause for `span` (`hour`, `tomorrow`, or none for until resumed), or resume.
 #[tauri::command]
-fn set_paused(paused: bool) -> Result<(), String> {
-    agent::set_paused(paused)
+fn set_paused(paused: bool, span: Option<String>) -> Result<(), String> {
+    let until = span.filter(|_| paused).and_then(|s| agent::pause_end(&s, chrono::Local::now()));
+    agent::set_paused(paused, until)
 }
 
 #[tauri::command]
@@ -194,7 +196,10 @@ fn tray_line(v: Option<&Value>) -> String {
     match v["state"].as_str().unwrap_or("") {
         "training" => format!("Sharing - {}", v["job"]["model"].as_str().unwrap_or("a job"),),
         "idle" => "Ready - waiting for work".into(),
-        "paused" => "Paused by you".into(),
+        "paused" => match v["paused_until"].as_u64() {
+            Some(until) => format!("Paused until {}", agent::until_words(agent::local(until), chrono::Local::now())),
+            None => "Paused by you".into(),
+        },
         "yielded" => format!("Stepped aside - {}", v["yield_reason"].as_str().unwrap_or("")),
         "offline" => "Can't reach the pool".into(),
         _ => "Starting".into(),
@@ -215,7 +220,19 @@ fn aligned_note(v: &Value) -> Option<(u64, String)> {
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let line = MenuItem::with_id(app, "status", "Starting", false, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", "Pause sharing", true, None::<&str>)?;
+    // A pause that ends by itself, or one until resumed (F17). Only one of
+    // the two is in the menu at a time, as the window offers only one.
+    let pause = Submenu::with_items(
+        app,
+        "Pause sharing",
+        true,
+        &[
+            &MenuItem::with_id(app, "pause-hour", "For an hour", true, None::<&str>)?,
+            &MenuItem::with_id(app, "pause-tomorrow", "Until tomorrow morning", true, None::<&str>)?,
+            &MenuItem::with_id(app, "pause-on", "Until I resume", true, None::<&str>)?,
+        ],
+    )?;
+    let resume = MenuItem::with_id(app, "resume", "Resume sharing", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open DSCP", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit DSCP", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -228,8 +245,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("DSCP")
         .menu(&menu)
         .on_menu_event(|app, e| match e.id.as_ref() {
-            "pause" => {
-                let _ = agent::set_paused(!agent::paused());
+            id @ ("pause-hour" | "pause-tomorrow" | "pause-on") => {
+                let span = id.trim_start_matches("pause-");
+                let _ = agent::set_paused(true, agent::pause_end(span, chrono::Local::now()));
+            }
+            "resume" => {
+                let _ = agent::set_paused(false, None);
             }
             "open" => show_main(app),
             "quit" => app.exit(0),
@@ -243,6 +264,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     std::thread::spawn(move || {
         let mut last = String::new();
         let mut told = 0u64;
+        let mut shows_resume = false;
         loop {
             let v = agent::read_status();
             if let Some((pid, said)) = v.as_ref().and_then(aligned_note).filter(|(pid, _)| *pid != told) {
@@ -256,7 +278,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = tray.set_tooltip(Some(format!("DSCP - {text}")));
                 last = text;
             }
-            let _ = pause.set_text(if agent::paused() { "Resume sharing" } else { "Pause sharing" });
+            let paused = agent::paused();
+            if paused != shows_resume {
+                let (out, into): (&dyn tauri::menu::IsMenuItem<_>, &dyn tauri::menu::IsMenuItem<_>) =
+                    if paused { (&pause, &resume) } else { (&resume, &pause) };
+                let _ = menu.remove(out);
+                let _ = menu.insert(into, 2);
+                shows_resume = paused;
+            }
             std::thread::sleep(TRAY_EVERY);
         }
     });
@@ -387,5 +416,13 @@ mod tests {
         assert_eq!(tray_line(Some(&v)), "Not sharing - worker not running");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
         assert_eq!(tray_line(Some(&v)), "Paused by you");
+    }
+
+    #[test]
+    fn a_timed_pause_says_in_the_tray_when_it_ends() {
+        let until = chrono::Local::now().timestamp() as u64 + 3600;
+        let v = serde_json::json!({"fresh": true, "state": "paused", "paused_until": until});
+        let words = agent::until_words(agent::local(until), chrono::Local::now());
+        assert_eq!(tray_line(Some(&v)), format!("Paused until {words}"));
     }
 }

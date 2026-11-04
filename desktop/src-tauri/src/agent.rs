@@ -118,8 +118,14 @@ pub fn fresh(v: &Value) -> bool {
     !v["stopped"].as_bool().unwrap_or(false) && now().saturating_sub(updated) < FRESH_S && alive(pid)
 }
 
+/// The agent's status, with when the owner's pause ends, which is the app's
+/// own file and not the agent's to publish.
 pub fn read_status() -> Option<Value> {
-    status_from(&std::fs::read(home().join("status.json")).ok()?)
+    let mut v = status_from(&std::fs::read(home().join("status.json")).ok()?)?;
+    if let Some(until) = paused_until().filter(|_| paused()) {
+        v["paused_until"] = Value::from(until);
+    }
+    Some(v)
 }
 
 /// A published status, marked with whether it is a live agent's. Nothing for
@@ -132,19 +138,89 @@ fn status_from(raw: &[u8]) -> Option<Value> {
     Some(v)
 }
 
-pub fn paused() -> bool {
-    home().join("paused").exists()
+/// The owner's pause: empty for one that lasts until resumed, or
+/// `{"until": <unix seconds>}` for one that ends by itself, which the agent's
+/// guard lifts when its time comes (F17, `guard::pause_until` in the worker).
+fn pause_file() -> PathBuf {
+    home().join("paused")
 }
 
-pub fn set_paused(on: bool) -> Result<(), String> {
-    let f = home().join("paused");
+/// When a pause ends by itself; None for one until resumed, or none at all.
+pub fn until_in(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?.get("until")?.as_u64()
+}
+
+pub fn paused_until() -> Option<u64> {
+    until_in(&std::fs::read(pause_file()).ok()?)
+}
+
+/// Paused at `now`. A pause past its time is over even before an agent has
+/// lifted it: none may be running to.
+fn paused_at(file: &Path, now: u64) -> bool {
+    std::fs::read(file).is_ok_and(|body| until_in(&body).is_none_or(|until| until > now))
+}
+
+pub fn paused() -> bool {
+    paused_at(&pause_file(), now())
+}
+
+fn write_pause(file: &Path, on: bool, until: Option<u64>) -> Result<(), String> {
     if on {
-        std::fs::write(&f, b"").map_err(|e| e.to_string())
+        let body = until.map(|u| serde_json::json!({ "until": u }).to_string()).unwrap_or_default();
+        std::fs::write(file, body).map_err(|e| e.to_string())
     } else {
-        match std::fs::remove_file(&f) {
+        match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }
+    }
+}
+
+/// Pause sharing, until `until` or until resumed; or resume.
+pub fn set_paused(on: bool, until: Option<u64>) -> Result<(), String> {
+    write_pause(&pause_file(), on, until)
+}
+
+/// When a pause chosen as `span` ends, from `now` on this machine's clock:
+/// `hour` an hour on, `tomorrow` at the next eight in the morning here.
+/// Anything else lasts until it is lifted.
+pub fn pause_end<Tz: chrono::TimeZone>(span: &str, now: chrono::DateTime<Tz>) -> Option<u64> {
+    let at = match span {
+        "hour" => now + chrono::Duration::hours(1),
+        "tomorrow" => {
+            let eight = |day: chrono::NaiveDate| {
+                day.and_hms_opt(8, 0, 0).and_then(|t| t.and_local_timezone(now.timezone()).earliest())
+            };
+            let today = eight(now.date_naive())?;
+            if today > now {
+                today
+            } else {
+                eight(now.date_naive().succ_opt()?)?
+            }
+        }
+        _ => return None,
+    };
+    u64::try_from(at.timestamp()).ok()
+}
+
+/// A time on this machine's clock.
+pub fn local(unix: u64) -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(unix as i64, 0).single().unwrap_or_else(chrono::Local::now)
+}
+
+/// When a pause ends, as the tray says it: the time today, else the day.
+pub fn until_words<Tz: chrono::TimeZone>(until: chrono::DateTime<Tz>, now: chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let (day, today) = (until.date_naive(), now.date_naive());
+    if day == today {
+        until.format("%H:%M").to_string()
+    } else if today.succ_opt() == Some(day) {
+        until.format("tomorrow %H:%M").to_string()
+    } else {
+        until.format("%a %H:%M").to_string()
     }
 }
 
@@ -423,6 +499,63 @@ pub fn api_path(path: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_pause_for_an_hour_or_until_tomorrow_ends_on_this_machines_clock() {
+        use chrono::{FixedOffset, TimeZone};
+        let here = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        let evening = here.with_ymd_and_hms(2026, 11, 4, 20, 15, 0).unwrap();
+        let ts = |d: chrono::DateTime<FixedOffset>| d.timestamp() as u64;
+        assert_eq!(pause_end("hour", evening), Some(ts(evening) + 3600));
+        // The next morning at eight, here: not a day on, and not UTC's eight.
+        assert_eq!(pause_end("tomorrow", evening), Some(ts(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap())));
+        // After midnight, "tomorrow" is this morning.
+        let night = here.with_ymd_and_hms(2026, 11, 5, 1, 30, 0).unwrap();
+        assert_eq!(pause_end("tomorrow", night), Some(ts(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap())));
+        let eight = here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap();
+        assert_eq!(pause_end("tomorrow", eight), Some(ts(eight) + 86400));
+        // Anything else lasts until it is lifted.
+        assert_eq!(pause_end("", evening), None);
+        assert_eq!(pause_end("forever", evening), None);
+    }
+
+    #[test]
+    fn a_timed_pause_is_written_for_the_guard_and_read_as_over_once_its_time_comes() {
+        let dir = std::env::temp_dir().join(format!("dscp-desktop-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("paused");
+        assert!(!paused_at(&file, 100));
+
+        write_pause(&file, true, Some(5000)).unwrap();
+        // What the worker's guard reads (`guard::pause_until`).
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({"until": 5000}));
+        assert_eq!(until_in(&std::fs::read(&file).unwrap()), Some(5000));
+        assert!(paused_at(&file, 4999));
+        // Past it with no agent running to lift it: the tray offers Pause again.
+        assert!(!paused_at(&file, 5000));
+
+        // Until resumed: the empty file every writer before this left.
+        write_pause(&file, true, None).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"");
+        assert!(paused_at(&file, u64::MAX));
+        assert_eq!(until_in(b""), None);
+
+        write_pause(&file, false, None).unwrap();
+        assert!(!file.exists());
+        write_pause(&file, false, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_pause_says_when_it_ends_as_this_machines_clock_says_it() {
+        use chrono::{FixedOffset, TimeZone};
+        let here = FixedOffset::east_opt(3600).unwrap();
+        let now = here.with_ymd_and_hms(2026, 11, 4, 17, 5, 0).unwrap();
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 4, 18, 5, 0).unwrap(), now), "18:05");
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 5, 8, 0, 0).unwrap(), now), "tomorrow 08:00");
+        assert_eq!(until_words(here.with_ymd_and_hms(2026, 11, 9, 8, 0, 0).unwrap(), now), "Mon 08:00");
+    }
 
     #[cfg(unix)]
     #[test]

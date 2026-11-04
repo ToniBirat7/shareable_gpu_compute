@@ -279,3 +279,26 @@ def test_free_space_waits_for_the_run_to_end(desk: Desk) -> None:
     desk.agent(storage=STORAGE, state="training", job=_training(desk))
     dom = desk.page("This machine", "Free 3.4 GB")
     assert re.search(r"<button[^>]*disabled[^>]*>Free 3.4 GB", dom)
+
+
+def test_a_pause_for_an_hour_is_one_the_agent_lifts_by_itself(desk: Desk) -> None:
+    """A pause lasted until somebody remembered to resume, and a laptop paused
+    for a lecture stayed out of the pool for the week (F17)."""
+    pause = desk.home / "paused"
+    pause.unlink(missing_ok=True)
+    desk.agent()
+    desk.page("This machine", "Pause sharing", press=("Pause sharing", "For an hour"))
+    # What the agent's guard reads, and lifts once its time has come.
+    until = json.loads(pause.read_text())["until"]
+    assert abs(until - (time.time() + 3600)) < 120
+    pause.unlink()
+
+
+def test_a_timed_pause_says_when_it_ends(desk: Desk) -> None:
+    """Paused said nothing of until when (F17)."""
+    pause = desk.home / "paused"
+    pause.write_text(json.dumps({"until": int(time.time()) + 3600}))
+    desk.agent(state="paused", yielded=True, yield_reason="paused")
+    dom = desk.page("This machine", "You paused sharing until")
+    assert "It resumes by itself then" in dom
+    pause.unlink()

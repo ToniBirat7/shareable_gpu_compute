@@ -54,6 +54,9 @@ export interface LocalStatus {
   cleared?: { bytes: number; error: string; at: number } | null;
   /** The runtime this agent builds before it joins, by step; absent or null otherwise. */
   runtime_build?: { phase: string; step: number; steps: number; started_at: number } | null;
+  /** When the owner's pause ends by itself (F17), from the app's own pause
+   *  file; absent for a pause until resumed. */
+  paused_until?: number;
   /** Written recently by a live agent. A stale file is a dead agent's last word. */
   fresh: boolean;
   /** This app started the agent, so quitting it stops sharing. */
@@ -91,8 +94,13 @@ async function dev<T>(path: string): Promise<T> {
 export const localStatus = (): Promise<LocalStatus | null> =>
   inApp ? invoke<LocalStatus | null>("local_status") : dev<LocalStatus>("status").catch(() => null);
 
-export const setPaused = (paused: boolean): Promise<unknown> =>
-  inApp ? invoke("set_paused", { paused }) : dev(`pause?on=${paused ? 1 : 0}`);
+/** Pause for an hour, until tomorrow morning, or until resumed; or resume.
+ *  When it ends is worked out on the Rust side, on this machine's clock. */
+export type PauseSpan = "hour" | "tomorrow";
+
+export const setPaused = (paused: boolean, span?: PauseSpan): Promise<unknown> =>
+  inApp ? invoke("set_paused", { paused, span: span ?? null })
+        : dev(`pause?on=${paused ? 1 : 0}${span ? `&span=${span}` : ""}`);
 
 export const requestPairing = (): Promise<unknown> =>
   inApp ? invoke("request_pairing") : dev("pair");

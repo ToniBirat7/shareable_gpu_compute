@@ -170,7 +170,9 @@ export function describe(s: LocalStatus | null | undefined): {
     case "paused":
       return {
         word: "Paused", tone: "warn", live: false,
-        says: "You paused sharing. Nothing runs on your GPU until you resume.",
+        says: s.paused_until
+          ? `You paused sharing until ${untilWords(s.paused_until)}. It resumes by itself then, or when you resume it.`
+          : "You paused sharing. Nothing runs on your GPU until you resume.",
       };
     case "yielded": {
       const first = s.yield_reason.split(",").find((r) => r !== "paused") ?? "";
@@ -187,6 +189,19 @@ export function describe(s: LocalStatus | null | undefined): {
     default:
       return { word: "Starting", tone: "neutral", live: false, says: "Registering with the pool." };
   }
+}
+
+/** When a pause ends, as the tray says it (`agent::until_words`): the time
+ *  today, "tomorrow" and the time, else the day and the time. */
+export function untilWords(unix: number): string {
+  const at = new Date(unix * 1000);
+  const now = new Date();
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  if (at.toDateString() === now.toDateString()) return time;
+  if (at.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`;
+  return `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
 /** A moment as a clock time. For figures shown in a view that is not redrawn
