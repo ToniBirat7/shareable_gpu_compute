@@ -91,7 +91,7 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 | I6 | `daemon/models/attach.py:141` | Attaching an adapter to an nf4 base fails a shape check on the packed weights | Fixed b03cf20 |
 | I7 | `daemon/api/openai.py:77,143` | `response_format`, `logit_bias` and image parts are silently ignored | Fixed 3cec31e |
 | I8 | `worker/trainer.py:3279` | A long prompt's prefill is one frame; above 256 MB it raises `FrameTooLarge` and fails the job | Fixed 8ac2563 (refused at submission) |
-| I8b | `worker/trainer.py:3279` | Prefill is one frame, so a served model's context is capped by the wire (16,384 tokens at hidden 8192); chunked prefill would lift it | Open |
+| I8b | `worker/trainer.py:3279` | Prefill is one frame, so a served model's context is capped by the wire (16,384 tokens at hidden 8192); chunked prefill would lift it | Fixed 4af0042 |
 
 ### Web and desktop
 
