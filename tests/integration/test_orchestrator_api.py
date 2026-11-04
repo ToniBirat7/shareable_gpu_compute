@@ -57,7 +57,7 @@ async def client():
     # httpx.ASGITransport does not run the lifespan, which is what the rest of
     # the integration suite relies on: startup builds a hivemind DHT and the
     # test image never installs the gpu extra.
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
@@ -1614,7 +1614,7 @@ async def test_health_reports_503_when_the_dispatcher_is_wedged(client):
 async def test_health_reports_503_when_the_store_has_gone_away(tmp_path):
     """Holding a handle open is not evidence the file is still there."""
     from daemon.api.orchestrator import reset_state
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     reset_state(str(tmp_path / "orchestrator.db"))
     async with httpx.AsyncClient(

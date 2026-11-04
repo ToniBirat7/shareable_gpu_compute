@@ -36,7 +36,7 @@ def _clean_state(monkeypatch):
 
 
 def _app():
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
                              base_url="http://test")
@@ -778,7 +778,7 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     an SDK gave up on at 60 s stayed in the line, counted against its
     person's sixteen, and was then generated for nobody (I9)."""
     from daemon.api.orchestrator import get_serving
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with _app() as c:
         job_id, _ = await _serve(c)

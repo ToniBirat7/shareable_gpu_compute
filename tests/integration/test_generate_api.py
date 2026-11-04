@@ -32,7 +32,7 @@ def _clean_state(monkeypatch):
 
 
 def _app():
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
                              base_url="http://test")

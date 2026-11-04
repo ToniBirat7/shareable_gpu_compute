@@ -47,7 +47,7 @@ def _clean_state(monkeypatch):
 
 @pytest.fixture
 async def client():
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
@@ -1745,7 +1745,7 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     import threading
 
     from daemon.api import orchestrator as api
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
