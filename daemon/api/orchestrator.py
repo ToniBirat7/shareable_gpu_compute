@@ -4310,7 +4310,15 @@ def mint_invite(body: InviteBody, request: Request) -> dict[str, Any]:
     except pools.PoolError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     code = pool.put_code(token, expires)
-    audit().info("invitation minted", tier=body.tier, expires_at=expires)
+    if _store is not None:
+        # The first group of the code, which tells two apart on a list and
+        # leaves the rest to guess at ten tries a minute.
+        _store.add_invite(
+            pools.invite_id(token), body.tier, code.rsplit("-", 1)[0], time.time(), expires,
+        )
+    audit().info(
+        "invitation minted", id=pools.invite_id(token), tier=body.tier, expires_at=expires,
+    )
     return {
         **_invitation(token, request),
         "code": code,
@@ -4329,9 +4337,67 @@ def claim_invite(body: InviteClaimBody, request: Request) -> dict[str, Any]:
     if not _invite_limit.allow(_caller(request)):
         raise HTTPException(status_code=429, detail="too many attempts; slow down")
     token = get_pool().claim_code(body.code)
-    if token is None:
+    if token is None or _revoked(token):
         raise HTTPException(status_code=404, detail="that code is not usable")
     return _invitation(token, request)
+
+
+def _revoked(token: str) -> bool:
+    """Whether the owner took this invitation back (F6). An invitation minted
+    before they were recorded cannot have been."""
+    if _store is None:
+        return False
+    row = _store.invite(pools.invite_id(token))
+    return row is not None and row["revoked_at"] > 0
+
+
+def _invite_state(row: dict[str, Any], now: float) -> str:
+    if row["revoked_at"] > 0:
+        return "revoked"
+    return "expired" if now >= row["expires_at"] else "open"
+
+
+@router.get("/invites")
+def list_invites(request: Request) -> dict[str, Any]:
+    """The invitations handed out, newest first (F6).
+
+    `{invites: [{id, tier, code_hint, created_at, expires_at, uses,
+    revoked_at, state}]}`, where `state` is `open`, `expired` or `revoked`
+    and `uses` the machines that enrolled by it. Never the token or the whole
+    code: `id` is a digest of the token and `code_hint` the code's first
+    group. The operator token, as for making one.
+    """
+    auth.require_operator(request)
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    now = time.time()
+    return {"invites": [
+        {
+            "id": r["id"], "tier": r["tier"], "code_hint": r["code_hint"],
+            "created_at": r["created_at"], "expires_at": r["expires_at"],
+            "uses": r["uses"], "revoked_at": r["revoked_at"], "state": _invite_state(r, now),
+        }
+        for r in _store.invites()
+    ]}
+
+
+@router.delete("/invites/{invite_id}")
+def revoke_invite(invite_id: str, request: Request) -> dict[str, Any]:
+    """Take an invitation back (F6): nobody new enrols by its link or its code.
+
+    A machine already in by it stays in; `DELETE /workers/{id}` and
+    `POST /devices/{id}/refuse` are for that. Idempotent: `revoked` is false
+    when it already was. 404 for an id that names no invitation.
+    """
+    auth.require_operator(request)
+    if _store is None:
+        raise HTTPException(status_code=503, detail="this orchestrator keeps no store")
+    if _store.invite(invite_id) is None:
+        raise HTTPException(status_code=404, detail=f"no invitation {invite_id}")
+    changed = _store.revoke_invite(invite_id, time.time())
+    if changed:
+        audit().info("invitation revoked", id=invite_id)
+    return {"id": invite_id, "revoked": changed, "state": "revoked"}
 
 
 @router.post("/devices/enrol")
@@ -4349,7 +4415,10 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
     """
     if body.node_id:
         _named(request, body.node_id)
-    invited = get_pool().invite_tier(auth.presented(request))
+    presented = auth.presented(request)
+    invited = get_pool().invite_tier(presented)
+    if invited is not None and _revoked(presented):
+        invited = None      # the owner took it back: as if it were never valid
     if invited is None:
         try:
             auth.require_enrolment(request)
@@ -4386,6 +4455,8 @@ def enrol_device(body: EnrolBody, request: Request) -> dict[str, Any]:
         tier=tier, gpu_name=body.gpu_name, vram_total_mb=body.vram_total_mb,
         at=time.time(),
     )
+    if invited is not None:
+        _store.invite_used(pools.invite_id(presented), time.time())
     log.info(
         "device enrolled" if fresh else "device seen again",
         device_id=device, node_id=body.node_id, tier=tier,

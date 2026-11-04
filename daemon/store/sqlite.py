@@ -502,6 +502,23 @@ CREATE TABLE IF NOT EXISTS job_events (
     why     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS job_events_by_job ON job_events (job_id, at);
+
+-- The invitations the owner has handed out (F6), so they can be listed and
+-- revoked: an invitation is a signed token and nothing kept a record of one.
+-- `id` is a digest of the token (`pool.invite_id`), never the token, and
+-- `code_hint` the short code's first group, never the code: either whole would
+-- let whoever reads a copy of this file in. `uses` counts the machines that
+-- enrolled by it, since one code on a projector is how a room joins.
+CREATE TABLE IF NOT EXISTS invites (
+    id            TEXT PRIMARY KEY,
+    tier          INTEGER NOT NULL,
+    code_hint     TEXT NOT NULL DEFAULT '',
+    created_at    REAL NOT NULL,
+    expires_at    REAL NOT NULL,
+    revoked_at    REAL NOT NULL DEFAULT 0,
+    uses          INTEGER NOT NULL DEFAULT 0,
+    last_used_at  REAL NOT NULL DEFAULT 0
+);
 """
 
 
@@ -1570,6 +1587,47 @@ class Store:
             {"at": r["at"], "was": r["was"], "kind": r["kind"], "by": r["actor"], "why": r["why"]}
             for r in rows
         ]
+
+    def add_invite(
+        self, invite_id: str, tier: int, code_hint: str, created_at: float, expires_at: float,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO invites (id, tier, code_hint, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?)", (invite_id, tier, code_hint, created_at, expires_at),
+            )
+            self._db.commit()
+
+    def invite(self, invite_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM invites WHERE id = ?", (invite_id,)).fetchone()
+        return dict(row) if row else None
+
+    def invites(self, limit: int = 200) -> list[dict[str, Any]]:
+        """The invitations handed out, newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM invites ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_invite(self, invite_id: str, at: float) -> bool:
+        """Revoke it. False when it already was, or is not one."""
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE invites SET revoked_at = ? WHERE id = ? AND revoked_at = 0",
+                (at, invite_id),
+            )
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def invite_used(self, invite_id: str, at: float) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE invites SET uses = uses + 1, last_used_at = ? WHERE id = ?",
+                (at, invite_id),
+            )
+            self._db.commit()
 
     def leave_job(self, job_id: str, at: float) -> int:
         """The job is over, so nobody is in it any more. Returns rows closed."""

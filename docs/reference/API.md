@@ -34,6 +34,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /replica`, `GET /replica/roster`, `GET /replica/files`, `GET /replica/files/{job}/{name}` | the pool's state as a file, numbered, and the files its rows name, for a machine that may have to stand in (D37) |
 | `GET /pool`, `POST /pool/prove`, `GET /pool/claim` | which pool this is and at which term, a signature over a caller's nonce that shows it holds the pool's key (D36), and what a machine in the pool's place shows instead (D37) |
 | `POST /invites`, `POST /invites/claim` | the owner makes a join link and a short code; a code is turned back into its link |
+| `GET /invites`, `DELETE /invites/{id}` | the invitations handed out, and taking one back (F6) |
 | `POST /devices/enrol`, `/devices/challenge`, `/devices/resume` | a machine's key: first contact, and coming back by signature (D24) |
 | `POST /devices/{id}/tier` | the owner makes a machine an anchor, or stops it being one |
 | `POST`, `DELETE /devices/{id}/refuse` | the owner puts a machine out for good, or lets it back |
@@ -78,6 +79,24 @@ One event per change of state, oldest first.
 `why` is the job's reason as it stood.
 Kept in the store's `job_events`, the same record as the `dscp.audit` channel's `job state changed` lines, which now carry `by` too; a job older than the table has no events.
 The job itself carries `submitted_at` (wall clock, the store's `created_at`) and `submitter`, the credit account it was submitted for, `null` for an anonymous job (F10).
+
+## The invitations handed out (F6)
+
+    GET /api/v1/invites                  (the operator token)
+
+    {"invites": [{"id": "9c41d07ab25e33f0", "tier": 2, "code_hint": "GPU-7X2K",
+                  "created_at": 1793788943.2, "expires_at": 1793875343,
+                  "uses": 3, "revoked_at": 0, "state": "open"}]}
+
+    DELETE /api/v1/invites/{id}          (the operator token)
+
+    {"id": "9c41d07ab25e33f0", "revoked": true, "state": "revoked"}
+
+Newest first, at most 200. `state` is `open`, `expired` or `revoked`; `uses` counts the machines that enrolled by it, since one code on a projector is how a room joins.
+The list never carries the token or the whole code: `id` is a digest of the token and `code_hint` the code's first group, so a copy of the store (D37) lets nobody in.
+After a revoke its link is refused at `POST /devices/enrol` (401, as for any invitation that is not valid) and its code at `POST /invites/claim` (404, the one answer); a machine already in by it stays in.
+`revoked` is false when it already was; 404 for an id that names nothing; 503 on a coordinator that keeps no store.
+Invitations minted before this record existed are not listed and cannot be revoked; they run out within a week.
 
 ## Reviving a rejected job
 

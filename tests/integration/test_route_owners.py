@@ -99,6 +99,8 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/datasets"): OWNER,
     ("GET", f"{V1}/datasets"): OWNER,
     ("POST", f"{V1}/invites"): OWNER,
+    ("GET", f"{V1}/invites"): OWNER,
+    ("DELETE", f"{V1}/invites/{{invite_id}}"): OWNER,
     ("POST", f"{V1}/devices/{{device_id}}/name"): OWNER,
     ("POST", f"{V1}/devices/{{device_id}}/tier"): OWNER,
     ("POST", f"{V1}/devices/{{device_id}}/refuse"): OWNER,

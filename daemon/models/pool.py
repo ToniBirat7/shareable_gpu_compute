@@ -401,6 +401,17 @@ def parse_link(link: str) -> dict[str, object]:
     return {"pool_id": pool_id, "port": port, "addrs": addrs, "token": token}
 
 
+def invite_id(token: str) -> str:
+    """What names an invitation in a list, and is no use to anyone holding it.
+
+    A digest of the token, not a part of it: the token's own parts are its
+    expiry, its tier and its MAC, and those three together are the token. The
+    store keeps this and never the token, so a copy of the database (D37) lets
+    nobody in (F6).
+    """
+    return sha256(token.encode()).hexdigest()[:16]
+
+
 def invite_code() -> str:
     groups = [
         "".join(secrets.choice(identity.PAIRING_ALPHABET) for _ in range(4))
