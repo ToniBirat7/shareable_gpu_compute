@@ -46,7 +46,7 @@ export function App() {
           </span>
           <span className="leading-none">
             <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
-            <span className="overline mt-1 block text-[8.5px]">SHARED COMPUTE</span>
+            <span className="overline mt-1 block">SHARED COMPUTE</span>
           </span>
         </div>
         <div className="flex flex-1 flex-col gap-0.5 p-2">
@@ -61,7 +61,7 @@ export function App() {
                 <Icon size={15} strokeWidth={active ? 2.2 : 1.8} className={active ? "text-[var(--signal)]" : ""} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-medium leading-tight">{label}</span>
-                  <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-muted)]">{hint}</span>
+                  <span className="block truncate text-[11px] leading-tight text-[var(--ink-muted)]">{hint}</span>
                 </span>
               </button>
             );
@@ -70,7 +70,7 @@ export function App() {
         <div className="flex items-center justify-between gap-2 border-t border-[var(--line)] p-3">
           <span className="flex min-w-0 items-center gap-2">
             <Dot tone={st.tone} live={st.live} />
-            <span className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>
+            <span role="status" className="truncate text-[11.5px] text-[var(--ink-2)]">{st.word}</span>
           </span>
           <ThemeToggle />
         </div>

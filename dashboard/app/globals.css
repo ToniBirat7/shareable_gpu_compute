@@ -141,7 +141,17 @@
 /* ============================================================================ base */
 
 * { border-color: var(--line); }
-html { color-scheme: dark light; }
+html {
+  color-scheme: dark light;
+  /* A tap answers in the interface's own colour, faintly, rather than in the
+     browser's grey-blue, which reads as a selection on a dark console. */
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--signal) 18%, transparent);
+}
+/* No double-tap zoom on what is pressed: on a phone it held every button for
+   the browser to decide whether a second tap was coming. Pinch zoom stays. */
+a, button, summary, label, input, select, textarea { touch-action: manipulation; }
+/* A title that wraps leaves one word on its last line at 400 px. */
+h1, h2, h3 { text-wrap: balance; }
 :root[data-theme="light"] { color-scheme: light; }
 
 body {
@@ -172,7 +182,7 @@ body {
 
 .overline {
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 10.5px; font-weight: 500;
+  font-size: 11px; font-weight: 500;
   letter-spacing: .13em; text-transform: uppercase;
   color: var(--ink-3);
 }
@@ -277,7 +287,7 @@ body {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 7px; border-radius: 3px;
   font-family: var(--font-data), ui-monospace, monospace;
-  font-size: 10.5px; font-weight: 500;
+  font-size: 11px; font-weight: 500;
   letter-spacing: .05em; text-transform: uppercase; white-space: nowrap;
 }
 
@@ -340,6 +350,19 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible,
   padding: 8px 12px; font-size: 12.5px; font-weight: 500;
 }
 .skip:focus { transform: none; }
+
+/* Rows in two columns when the card has the room, not when the window does.
+   Switched at `sm`, a job's card at 768 and 1024 px was under 500 px wide, and
+   "Workload" broke from its value beside a "Precision" on one line. The widest
+   pair, "Moved at the last sync" and its figure, needs 340 px a column. A Row
+   drops its rule as the last child; in two columns the left half of a full
+   last pair is on the last line too. */
+.pairs { container-type: inline-size; }
+.pairs > div { display: grid; column-gap: 1.5rem; }
+@container (min-width: 44rem) {
+  .pairs > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pairs > div > :nth-child(odd):nth-last-child(2) { border-bottom-width: 0; }
+}
 
 /* ============================================================================ motion */
 

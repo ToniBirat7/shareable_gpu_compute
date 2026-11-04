@@ -52,7 +52,7 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
               <thead>
                 <tr className="text-left">
                   {["kind", "interface", "address", "speed"].map((h) => (
-                    <th key={h} className="overline pb-2 text-[9px] font-medium">{h}</th>
+                    <th key={h} className="overline pb-2 font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -94,7 +94,7 @@ export function Network({ status }: { status: LocalStatus | null | undefined }) 
                 </p>
               )}
               {mine.length > 0 && (
-                <p className="mt-2 text-[10.5px] text-[var(--ink-muted)]">
+                <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
                   oldest measurement {since(Date.now() / 1000 - Math.max(...mine.map((l) => l.age_s)))}
                 </p>
               )}
@@ -130,11 +130,11 @@ function Path({
         </div>
       </div>
       <div className="mt-3.5 border-t border-[var(--line)] pt-2.5 text-[11.5px] leading-relaxed">
-        <span className="overline mr-2 text-[9px]">carries</span>
+        <span className="overline mr-2">carries</span>
         <span className={on ? "text-[var(--ink-2)]" : "text-[var(--ink-muted)]"}>{on ? carries : "nothing"}</span>
         {measured && (
           <div className="mt-1">
-            <span className="overline mr-2 text-[9px]">measured</span>
+            <span className="overline mr-2">measured</span>
             <span className="num text-[var(--ink-2)]">{measured}</span>
           </div>
         )}

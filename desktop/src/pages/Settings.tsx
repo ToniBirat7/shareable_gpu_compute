@@ -106,7 +106,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
               note="Pair a browser once; it then shows this machine's hours and credits.">
           {pairing ? (
             <div>
-              <div className="overline text-[9px]">pairing code</div>
+              <div className="overline">pairing code</div>
               <div className="display mt-2 select-all text-[40px] tracking-[0.06em] text-[var(--signal)]">{pairing.code}</div>
               <p className="mt-1.5 text-[11.5px] text-[var(--ink-3)]">
                 Works once, for {Math.max(0, Math.round((pairing.expires_at - Date.now() / 1000) / 60))} more minutes.
@@ -124,7 +124,7 @@ export function Settings({ status, onChange, offered = "", onOfferUsed }: {
               <button className="btn btn-primary mt-4 inline-flex items-center gap-2"
                       disabled={!status?.fresh || asked}
                       onClick={async () => { setAsked(true); await requestPairing(); setTimeout(() => { setAsked(false); onChange(); }, 2500); }}>
-                <Link2 size={14} strokeWidth={2.2} /> {asked ? "Asking the pool..." : "Get a pairing code"}
+                <Link2 size={14} strokeWidth={2.2} /> {asked ? "Asking the pool…" : "Get a pairing code"}
               </button>
               {!status?.fresh && <p className="mt-2 text-[11px] text-[var(--ink-muted)]">Needs the worker running.</p>}
             </div>
@@ -216,7 +216,7 @@ function Pool({ pool, offered, onChange }: {
           note="Paste the link you were sent, or type the code. Nothing else needs setting.">
       <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void join(); }}>
         <label className="block min-w-[280px] flex-1">
-          <span className="overline block text-[9px]">Join link or code</span>
+          <span className="overline block">Join link or code</span>
           <input className="field mt-1.5 w-full" value={link} spellCheck={false} autoComplete="off"
                  aria-invalid={!!error} aria-describedby={error ? "join-error" : undefined}
                  onChange={(e) => { setLink(e.target.value); setError(""); }}
@@ -224,13 +224,13 @@ function Pool({ pool, offered, onChange }: {
         </label>
         {isCode && (
           <label className="block w-[220px]">
-            <span className="overline block text-[9px]">Coordinator's address</span>
+            <span className="overline block">Coordinator's address</span>
             <input className="field mt-1.5 w-full" value={at} spellCheck={false} autoComplete="off"
                    onChange={(e) => { setAt(e.target.value); setError(""); }} placeholder="192.168.10.5" />
           </label>
         )}
         <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-          {busy ? "Joining..." : "Join"}
+          {busy ? "Joining…" : "Join"}
         </button>
       </form>
       {from && (
@@ -257,9 +257,9 @@ function offeredAt(link: string): string {
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="overline block text-[9px]">{label}</span>
+      <span className="overline block">{label}</span>
       <span className="mt-1.5 block">{children}</span>
-      {hint && <span className="mt-1 block text-[10.5px] text-[var(--ink-muted)]">{hint}</span>}
+      {hint && <span className="mt-1 block text-[11px] text-[var(--ink-muted)]">{hint}</span>}
     </label>
   );
 }
@@ -277,7 +277,7 @@ function Toggle({
       </span>
       <span>
         <span className="block text-[12.5px] text-[var(--ink)]">{label}</span>
-        <span className="block text-[10.5px] text-[var(--ink-muted)]">{hint}</span>
+        <span className="block text-[11px] text-[var(--ink-muted)]">{hint}</span>
       </span>
     </button>
   );

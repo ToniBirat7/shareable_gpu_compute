@@ -89,7 +89,7 @@ export function Machine({ status, onChange }: { status: LocalStatus | null | und
             {status?.problems ? (
               <ProblemList problems={status.problems} className="mt-3 max-w-lg" />
             ) : status?.problem ? (
-              <p className="mt-2 text-[12px] text-[var(--crit)]">{status.problem}</p>
+              <p role="alert" className="mt-2 text-[12px] text-[var(--crit)]">{status.problem}</p>
             ) : null}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
@@ -163,7 +163,7 @@ function Build({ build }: { build: NonNullable<LocalStatus["runtime_build"]> }) 
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0 border-r border-[var(--line)] px-6 py-2.5 last:border-0">
-      <div className="overline text-[9px]">{label}</div>
+      <div className="overline">{label}</div>
       <div className="num mt-1 truncate text-[var(--ink-2)]" title={value}>{value}</div>
     </div>
   );
@@ -203,7 +203,7 @@ function Work({ local, job }: { local: LocalStatus; job?: Job }) {
       </div>
       <div>
         <div className="mb-1 flex items-baseline justify-between">
-          <span className="overline text-[9px]">{j.mode === "generate" ? "tokens" : "loss"}</span>
+          <span className="overline">{j.mode === "generate" ? "tokens" : "loss"}</span>
           {last && <span className="num text-[12px] text-[var(--ink)]">{last.loss.toFixed(4)}</span>}
         </div>
         <Sparkline points={curve} />

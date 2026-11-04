@@ -18,7 +18,7 @@ import { CAT, type LossCurve } from "@/lib/orchestrator";
 
 const AXIS = {
   stroke: "var(--line-strong)",
-  fontSize: 10,
+  fontSize: 11,
   fontFamily: "var(--font-data)",
   fill: "var(--ink-muted)",
 };
@@ -107,7 +107,7 @@ export function LossChart({
             content={({ active, payload, label }) =>
               active && payload?.length ? (
                 <TipBox>
-                  <div className="overline text-[9px]">step {label}</div>
+                  <div className="overline">step {label}</div>
                   {payload.map((p) => (
                     <div key={String(p.dataKey)} className="mt-1 flex items-center gap-2 text-[11.5px]">
                       <span className="h-2 w-2 rounded-[2px]" style={{ background: p.color }} />

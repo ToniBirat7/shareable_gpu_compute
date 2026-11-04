@@ -49,7 +49,7 @@ export function PlanBar({ groups, layers }: { groups: { group: number; stages: P
     <div className="space-y-3">
       {groups.map((g) => (
         <div key={g.group}>
-          {groups.length > 1 && <div className="overline mb-1 text-[8.5px]">group {g.group}</div>}
+          {groups.length > 1 && <div className="overline mb-1">group {g.group}</div>}
           <GroupBar stages={g.stages} layers={layers} />
         </div>
       ))}
@@ -82,8 +82,8 @@ function GroupBar({ stages, layers }: { stages: PlanStage[]; layers: number }) {
             {/* The ends of a pipeline are not interchangeable: one embeds the
                 tokens and the other scores them, and both carry a big tied
                 matrix the middle stages do not. */}
-            {s.holds_embedding && <span className="overline text-[8.5px]">embed</span>}
-            {s.holds_head && <span className="overline text-[8.5px]">head</span>}
+            {s.holds_embedding && <span className="overline">embed</span>}
+            {s.holds_head && <span className="overline">head</span>}
           </span>
         ))}
       </div>
@@ -191,7 +191,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
             to nothing, so a screen reader read the select and the number
             fields with no name at all. */}
         <div className="space-y-1.5">
-          <div id={`${f}-from`} className="overline text-[9px]">Start from</div>
+          <div id={`${f}-from`} className="overline">Start from</div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby={`${f}-from`}>
             {PRESETS.map((preset) => (
               <button
@@ -217,10 +217,11 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         </div>
 
         <div className="space-y-1">
-          <label htmlFor={`${f}-model`} className="overline text-[9px]">Model</label>
+          <label htmlFor={`${f}-model`} className="overline">Model</label>
           <div className="flex gap-2">
             <input
               id={`${f}-model`} className="field" value={model} onChange={(e) => setModel(e.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
               placeholder="HuggingFaceTB/SmolLM2-1.7B"
             />
             <button type="button" onClick={() => void load()} disabled={busy} className="btn btn-ghost shrink-0">
@@ -230,9 +231,10 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         </div>
 
         <div className="space-y-1">
-          <label htmlFor={`${f}-config`} className="overline text-[9px]">config.json</label>
+          <label htmlFor={`${f}-config`} className="overline">config.json</label>
           <textarea
             id={`${f}-config`} className="field num h-24 text-[11px]" value={cfg} required
+            autoComplete="off" spellCheck={false} autoCapitalize="none"
             onChange={(e) => setCfg(e.target.value)}
             placeholder='{"model_type": "llama", "num_hidden_layers": 30, ...}'
           />
@@ -240,7 +242,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
 
         <div className="grid grid-cols-3 gap-2.5">
           <div className="space-y-1">
-            <label htmlFor={`${f}-dtype`} className="overline text-[9px]">Precision</label>
+            <label htmlFor={`${f}-dtype`} className="overline">Precision</label>
             <select id={`${f}-dtype`} className="field" value={dtype} onChange={(e) => setDtype(e.target.value)}>
               {DTYPES.map((d) => (
                 <option key={d} value={d}>{d}</option>
@@ -250,7 +252,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
           <div className="space-y-1">
             {/* D12: the submitter's own node holds layers 0..k, so activations
                 close to the raw data never leave the machine that owns it. */}
-            <label htmlFor={`${f}-pin`} className="overline text-[9px]" title="D12: layers kept on the submitter">
+            <label htmlFor={`${f}-pin`} className="overline" title="D12: layers kept on the submitter">
               Keep local
             </label>
             <input
@@ -259,16 +261,17 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
             />
           </div>
           <div className="space-y-1">
-            <label htmlFor={`${f}-submitter`} className="overline text-[9px]">Submitter</label>
+            <label htmlFor={`${f}-submitter`} className="overline">Submitter</label>
             <input
               id={`${f}-submitter`} className="field" value={submitter} onChange={(e) => setSubmitter(e.target.value)}
+              autoComplete="off" spellCheck={false} autoCapitalize="none"
               placeholder="node id"
             />
           </div>
         </div>
 
         <div className="space-y-1">
-          <div id={`${f}-task`} className="overline text-[9px]">What for</div>
+          <div id={`${f}-task`} className="overline">What for</div>
           <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby={`${f}-task`}>
             {([["tune", "Fine-tune it"], ["serve", "Serve it"]] as const).map(([value, label]) => (
               <button
@@ -285,7 +288,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         {task === "serve" && (
           <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <label htmlFor={`${f}-slots`} className="overline text-[9px]" title="Conversations answered in one pass; a request past this waits for a row">
+              <label htmlFor={`${f}-slots`} className="overline" title="Conversations answered in one pass; a request past this waits for a row">
                 At once
               </label>
               <input
@@ -294,7 +297,7 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
               />
             </div>
             <div className="space-y-1">
-              <label htmlFor={`${f}-context`} className="overline text-[9px]" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
+              <label htmlFor={`${f}-context`} className="overline" title="Tokens a conversation may reach, prompt and answer together; every machine keeps a cache this long for each conversation">
                 Context
               </label>
               <input
@@ -306,17 +309,17 @@ export function JobSubmit({ onSubmitted }: { onSubmitted?: (id: string) => void 
         )}
 
         <button type="submit" disabled={busy || owner === false} className="btn btn-primary w-full">
-          {busy ? "Working" : task === "serve" ? "Serve this model" : "Plan this job"}
+          {busy ? "Working…" : task === "serve" ? "Serve this model" : "Plan this job"}
         </button>
         {owner === false && (
           <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">{OWNER_ONLY}</p>
         )}
 
-        {msg && (
-          <p className={`text-[11.5px] ${msg.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
-            {msg.text}
-          </p>
-        )}
+        {/* Always there, so a screen reader is listening before the words
+            arrive: a region inserted with its text in it is often not read. */}
+        <p role="status" className={`text-[11.5px] empty:!mt-0 ${msg?.bad ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`}>
+          {msg?.text}
+        </p>
       </form>
     </Card>
   );
@@ -419,7 +422,7 @@ export function JobRow({
         <span className="truncate text-[12.5px] text-[var(--ink)]">{job.model_name}</span>
         <Chip tone={runState(job).tone}>{runState(job).label}</Chip>
       </div>
-      <div className="num mt-0.5 text-[10.5px] text-[var(--ink-muted)]">{job.job_id}</div>
+      <div className="num mt-0.5 text-[11px] text-[var(--ink-muted)]">{job.job_id}</div>
       {job.mode !== "generate" && total > 0 && (
         <div className="mt-2">
           <Span total={total} parts={[{
@@ -463,7 +466,7 @@ export function StageTable({ job }: { job: Job }) {
             {["Node", "Layers", "State", "Link", "Step", "Rate", "ms", "Waited", "Peak VRAM", "Moved"].map((h, i) => (
               <th
                 key={h}
-                className={`overline pb-1.5 text-[9px] font-medium ${i > 3 ? "text-right" : ""}`}
+                className={`overline pb-1.5 font-medium ${i > 3 ? "text-right" : ""}`}
               >
                 {h}
               </th>
@@ -590,7 +593,7 @@ function Answers({ job }: { job: Job }) {
               <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-[var(--ink)]">
                 {o.text.trimStart()}
               </p>
-              <p className="num mt-1.5 text-[10.5px] text-[var(--ink-muted)]">
+              <p className="num mt-1.5 text-[11px] text-[var(--ink-muted)]">
                 {o.tokens} tokens · {o.tok_s.toFixed(1)} tok/s · first token {o.ttft_ms.toFixed(0)} ms
               </p>
             </li>
@@ -760,10 +763,10 @@ function CancelJob({ job }: { job: Job }) {
 
   return (
     <div className="flex items-center gap-2">
-      {err && <span className="text-[10.5px] text-[var(--crit)]">cancel failed: {err}</span>}
+      {err && <span role="alert" className="text-[11px] text-[var(--crit)]">cancel failed: {err}</span>}
       <button type="button" onClick={() => void cancel()} disabled={busy || owner === false}
               title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
-        {busy ? "stopping..." : "Cancel job"}
+        {busy ? "Stopping…" : "Cancel job"}
       </button>
     </div>
   );
@@ -808,10 +811,10 @@ function ReviveJob({ job }: { job: Job }) {
 
   return (
     <div className="flex items-center gap-2">
-      {err && <span className="text-[10.5px] text-[var(--crit)]">revive failed: {err}</span>}
+      {err && <span role="alert" className="text-[11px] text-[var(--crit)]">revive failed: {err}</span>}
       <button type="button" onClick={() => void revive()} disabled={busy || owner === false}
               title={owner === false ? OWNER_SHORT : undefined} className="btn btn-ghost">
-        {busy ? "reviving..." : `Revive at step ${job.resume_step}`}
+        {busy ? "Reviving…" : `Revive at step ${job.resume_step}`}
       </button>
     </div>
   );
@@ -838,9 +841,9 @@ function SaveButton({ url, name, primary }: { url: string; name: string; primary
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "saving..." : name}
+        {busy ? "Saving…" : name}
       </button>
-      {err && <span className="max-w-[40ch] text-[10.5px] text-[var(--crit)]">{err}</span>}
+      {err && <span role="alert" className="max-w-[40ch] text-[11px] text-[var(--crit)]">{err}</span>}
     </span>
   );
 }
@@ -1056,13 +1059,13 @@ export function JobDetail({ job }: { job: Job | undefined }) {
                   <span className="h-2 w-2 rounded-[2px]" style={{ background: nodeColor(e.node_id) }} />
                   {e.node_id}
                   {e.kind === "rejected" ? (
-                    <span className="overline text-[8.5px] text-[var(--crit)]">spot-check failed</span>
+                    <span className="overline text-[var(--crit)]">spot-check failed</span>
                   ) : (
-                    <span className="overline text-[8.5px]">{e.kind}</span>
+                    <span className="overline">{e.kind}</span>
                   )}
-                  {e.count > 1 && <span className="num text-[10px] text-[var(--ink-muted)]">{e.count} settlements</span>}
+                  {e.count > 1 && <span className="num text-[11px] text-[var(--ink-muted)]">{e.count} settlements</span>}
                   {!e.verified && e.kind !== "rejected" && (
-                    <span className="overline text-[8.5px] text-[var(--warn)]">unverified</span>
+                    <span className="overline text-[var(--warn)]">unverified</span>
                   )}
                 </span>
               }

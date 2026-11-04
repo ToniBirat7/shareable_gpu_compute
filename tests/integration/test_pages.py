@@ -594,6 +594,24 @@ def test_a_served_model_and_an_adapter_say_how_to_ask_for_them(pool: DemoPool) -
     assert f">{TRAINING}:{trained}<" in adapter
 
 
+PAIRED = ["Workload", "Precision", "Outer steps applied", "Moved at the last sync"]
+
+
+@pytest.mark.parametrize("width", [768, 1024, 1280])
+def test_a_figure_stays_on_the_line_of_its_label(pool: DemoPool, width: int) -> None:
+    """A job's rows went to two columns at the window's `sm`, and at 768 and
+    1024 px the card was under 500 px wide: "adapters over a frozen base" fell
+    to a line of its own, beside a Precision that kept to one, and a drift
+    figure did the same at every width under 1440."""
+    drops = pool.measure("/jobs/", (
+        f"[...document.querySelectorAll('span')].filter(s => {json.dumps(PAIRED)}"
+        ".includes(s.textContent)).map(s => [s.textContent,"
+        " Math.round(s.nextElementSibling.getBoundingClientRect().top - s.getBoundingClientRect().top)])"),
+        *PAIRED, width=width)
+    assert sorted(label for label, _ in drops) == sorted(PAIRED)
+    assert [label for label, drop in drops if abs(drop) > 4] == []
+
+
 AXE = ROOT / "dashboard" / "node_modules" / "axe-core" / "axe.min.js"
 # What a rule engine can decide of WCAG 2.2 A and AA. The rest (keyboard
 # order, focus, reflow, target size) was walked by hand on 2026-11-04; this

@@ -46,6 +46,7 @@ function Command({ text }: { text: string }) {
           they do. */}
       <code
         ref={code}
+        translate="no"
         className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
                    border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
                    text-[11.5px] leading-relaxed text-[var(--ink-2)]"
@@ -236,13 +237,13 @@ export default function Join() {
                       aria-invalid={!!error}
                       className="w-[7.5ch] rounded-[var(--radius-tile)] border border-[var(--line-strong)]
                                  bg-[var(--surface-2)] px-2.5 py-2 text-[17px] font-semibold
-                                 tracking-[0.18em] text-[var(--ink)] outline-none
+                                 tracking-[0.18em] text-[var(--ink)]
                                  placeholder:font-normal placeholder:text-[var(--ink-muted)]
                                  focus-visible:border-[var(--signal)]"
                     />
                   </div>
                   <button type="submit" className="btn btn-primary" disabled={code.length !== 4 || busy}>
-                    {busy ? "Connecting..." : "Connect"}
+                    {busy ? "Connecting…" : "Connect"}
                   </button>
                 </div>
                 {error && (

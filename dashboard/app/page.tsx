@@ -109,7 +109,7 @@ export default function Desk() {
                 <LossChart losses={job.progress.losses} height={200} />
                 {stages.length > 0 && (
                   <div className="mt-4 border-t border-[var(--line)] pt-3.5">
-                    <div className="overline mb-2 text-[9px]">How the model is cut</div>
+                    <div className="overline mb-2">How the model is cut</div>
                     <PlanBar groups={job.plan?.assignments ?? []} layers={job.layers} />
                   </div>
                 )}

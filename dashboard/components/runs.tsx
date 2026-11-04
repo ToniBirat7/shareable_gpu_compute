@@ -235,7 +235,7 @@ export function Presence({ job, fleet }: { job: Job; fleet?: Fleet }) {
             style={{ ["--cell-color" as string]: nodeColor(id) }}
           >
             <div className="num truncate pl-2 text-[12px] text-[var(--ink)]">{id}</div>
-            <div className="mt-0.5 pl-2 text-[10.5px] leading-tight text-[var(--ink-muted)]">
+            <div className="mt-0.5 pl-2 text-[11px] leading-tight text-[var(--ink-muted)]">
               {here
                 ? stage
                   // -1 until the stage reports a step: a machine still loading

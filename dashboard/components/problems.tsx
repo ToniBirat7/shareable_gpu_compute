@@ -24,7 +24,7 @@ export function ProblemList({
 }: { problems: Problem[] | null | undefined; className?: string }) {
   if (!problems || problems.length === 0) return null;
   return (
-    <ul className={`flex flex-col gap-2 ${className}`} aria-label="Problems">
+    <ul className={`flex select-text flex-col gap-2 ${className}`} aria-label="Problems">
       {problems.map((p) => (
         <li
           key={p.code}

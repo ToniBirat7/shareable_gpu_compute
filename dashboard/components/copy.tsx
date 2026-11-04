@@ -40,25 +40,30 @@ async function copy(text: string): Promise<boolean> {
 export function CopyButton({ text, target }: { text: string; target: RefObject<HTMLElement | null> }) {
   const [said, setSaid] = useState<"" | "copied" | "selected">("");
   return (
-    <button
-      type="button"
-      className="btn btn-ghost shrink-0"
-      onClick={async () => {
-        const done = await copy(text);
-        const node = target.current;
-        const selection = window.getSelection();
-        if (!done && node && selection) {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-        setSaid(done ? "copied" : "selected");
-        window.setTimeout(() => setSaid(""), done ? 1600 : 4000);
-      }}
-    >
-      {said === "copied" ? "Copied" : said === "selected" ? "Selected: copy it" : "Copy"}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost shrink-0"
+        onClick={async () => {
+          const done = await copy(text);
+          const node = target.current;
+          const selection = window.getSelection();
+          if (!done && node && selection) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          setSaid(done ? "copied" : "selected");
+          window.setTimeout(() => setSaid(""), done ? 1600 : 4000);
+        }}
+      >
+        {said === "copied" ? "Copied" : said === "selected" ? "Selected: copy it" : "Copy"}
+      </button>
+      <span role="status" className="sr-only">
+        {said === "copied" ? "Copied to the clipboard" : said === "selected" ? "Not copied: the text is selected for you to copy" : ""}
+      </span>
+    </>
   );
 }
 
@@ -73,6 +78,7 @@ export function Copyable({ label, text }: { label: string; text: string }) {
             box is one somebody copies half of. */}
         <code
           ref={code}
+          translate="no"
           className="min-w-0 flex-1 whitespace-pre-wrap break-all rounded-[var(--radius-tile)]
                      border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-2
                      text-[11.5px] leading-relaxed text-[var(--ink-2)]"

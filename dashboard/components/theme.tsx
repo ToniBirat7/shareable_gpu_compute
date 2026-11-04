@@ -33,17 +33,32 @@ function stored(): "light" | "dark" | null {
   }
 }
 
+/** The browser's own bar (a phone's address bar, a tab's tint) in the page's
+ *  ground, read from the token so it cannot drift from globals.css. */
+function paintChrome() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  meta.content = bg;
+}
+
 export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark" | null>(null);
 
   useEffect(() => {
     setTheme(stored() ?? system());
+    paintChrome();
   }, []);
 
   const flip = () => {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
     document.documentElement.setAttribute("data-theme", next);
+    paintChrome();
     try {
       localStorage.setItem("dscp-theme", next);
     } catch {
@@ -54,7 +69,7 @@ export function ThemeToggle() {
   return (
     <button
       onClick={flip}
-      aria-label="Toggle colour scheme"
+      aria-label={theme === "light" ? "Use the dark theme" : theme === "dark" ? "Use the light theme" : "Change the theme"}
       className="focusable grid h-7 w-7 place-items-center rounded-[4px] border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-3)] transition-colors hover:text-[var(--ink)]"
     >
       {theme === "light" ? <Moon size={13} strokeWidth={1.9} /> : <Sun size={13} strokeWidth={1.9} />}

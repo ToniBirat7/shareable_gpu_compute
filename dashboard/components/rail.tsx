@@ -81,7 +81,7 @@ export function Rail() {
   const problem = healthProblem(health);
 
   return (
-    <nav className="sticky top-0 z-40 hidden h-screen w-[186px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] md:flex">
+    <nav className="sticky top-0 z-40 hidden h-screen w-[196px] shrink-0 flex-col border-r border-[var(--line)] bg-[var(--surface)] md:flex">
       <Link href="/" className="focusable flex items-center gap-2.5 border-b border-[var(--line)] px-3.5 py-3">
         {/* The mark is the motif: a whole cut into pieces held by different
             machines, which is the one idea the entire system is about. */}
@@ -92,7 +92,7 @@ export function Rail() {
         </span>
         <span className="leading-none">
           <span className="display block text-[17px] text-[var(--ink)]">DSCP</span>
-          <span className="overline mt-1 block text-[8.5px]">SHARED COMPUTE</span>
+          <span className="overline mt-1 block">SHARED COMPUTE</span>
         </span>
       </Link>
 
@@ -115,7 +115,7 @@ export function Rail() {
               <Icon size={15} strokeWidth={active ? 2.2 : 1.8} className={active ? "text-[var(--signal)]" : ""} />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium leading-tight">{label}</span>
-                <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-muted)]">
+                <span className="block truncate text-[11px] leading-tight text-[var(--ink-muted)]">
                   {hint}
                 </span>
               </span>
@@ -127,7 +127,7 @@ export function Rail() {
       <div className="space-y-2.5 border-t border-[var(--line)] p-3">
         <div>
           <div className="mb-1.5 flex items-baseline justify-between">
-            <span className="overline text-[8.5px]">Pooled VRAM</span>
+            <span className="overline">Pooled VRAM</span>
             <span className="num text-[11px] text-[var(--ink-2)]">{fleet ? `${pooled.toFixed(1)} GB` : "-"}</span>
           </div>
           {/* The argument for the whole project, in one line: no single card
@@ -145,18 +145,22 @@ export function Rail() {
               />
             ))}
           </div>
-          <div className="num mt-1.5 text-[10.5px] text-[var(--ink-muted)]">
+          <div className="num mt-1.5 text-[11px] text-[var(--ink-muted)]">
             {fleet ? `${fleet.dispatchable} of ${fleet.count} dispatchable` : "-"}
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        {/* A status line, not a label: in plain case, as on the desktop's rail,
+            because "WATCHING · EVERY 10S" in capitals no longer fit on one line
+            at the 11 px floor. A problem may still wrap, so the dot keeps to
+            the first line. */}
+        <div className="flex items-start gap-1.5">
           <span
-            className={`h-1 w-1 shrink-0 rounded-full ${
+            className={`mt-[6px] h-1 w-1 shrink-0 rounded-full ${
               !online ? "bg-[var(--ink-muted)]" : problem ? "bg-[var(--crit)]" : "live bg-[var(--good)]"
             }`}
           />
-          <span className={`overline text-[8.5px] ${problem ? "text-[var(--crit)]" : ""}`} title={problem ?? undefined}>
+          <span className={`text-[11px] leading-[16px] ${problem ? "text-[var(--crit)]" : "text-[var(--ink-3)]"}`} title={problem ?? undefined}>
             {!online
               ? "coordinator offline"
               : problem

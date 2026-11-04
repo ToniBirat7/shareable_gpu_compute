@@ -69,7 +69,7 @@ function TierControl({ deviceId, tier }: { deviceId: string; tier: number }) {
           </p>
           <div className="mt-2 flex gap-2">
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void change()}>
-              {busy ? "Changing..." : to === 1 ? "Make it an anchor" : "Make it a contributor"}
+              {busy ? "Changing…" : to === 1 ? "Make it an anchor" : "Make it a contributor"}
             </button>
             <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setAsking(false)}>
               Cancel

@@ -103,7 +103,7 @@ export default function LedgerPage() {
                 <thead>
                   <tr className="border-b border-[var(--line)] text-left">
                     {["Node", "Balance (credits)", "Verified (credits)", "FLOPs", "Micro-batches", "Entries"].map((h, i) => (
-                      <th key={h} className={`overline pb-1.5 text-[9px] font-medium ${i > 0 ? "text-right" : ""}`}>
+                      <th key={h} className={`overline pb-1.5 font-medium ${i > 0 ? "text-right" : ""}`}>
                         {h}
                       </th>
                     ))}

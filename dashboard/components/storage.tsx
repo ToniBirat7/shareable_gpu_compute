@@ -93,7 +93,7 @@ export function StorageCard({
                 <span className="num text-[12.5px] text-[var(--ink)]">{f.name}</span>
                 {f.kind && KIND[f.kind] && (
                   <span
-                    className="overline ml-2 text-[8.5px] text-[var(--ink-muted)]"
+                    className="overline ml-2 text-[var(--ink-muted)]"
                     title={KIND[f.kind].says}
                   >
                     {KIND[f.kind].label}

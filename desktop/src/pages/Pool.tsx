@@ -50,10 +50,10 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
                     <div className="truncate text-[12.5px] text-[var(--ink)]">
                       {w.node_id}{w.node_id === me && <span className="ml-1.5 text-[var(--ink-muted)]">(this one)</span>}
                     </div>
-                    <div className="num truncate text-[10.5px] text-[var(--ink-3)]">
+                    <div className="num truncate text-[11px] text-[var(--ink-3)]">
                       {shortGpu(w.gpu_name).replace(/ Laptop GPU$/, "")} - {w.vram_free_gb.toFixed(1)}/{w.vram_total_gb.toFixed(1)} GB
                     </div>
-                    {workerWhy(w) && <div className="text-[10.5px] leading-snug text-[var(--warn)]">{workerWhy(w)}</div>}
+                    {workerWhy(w) && <div className="text-[11px] leading-snug text-[var(--warn)]">{workerWhy(w)}</div>}
                   </div>
                   <Chip tone={healthTone(w.health)}>{workerWord(w)}</Chip>
                 </li>
@@ -62,7 +62,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
           ) : fleet ? (
             <Empty title="No machines yet" body="Machines appear here as their workers register." />
           ) : (
-            <Empty title="Asking the pool..." body="The coordinator's list of machines." />
+            <Empty title="Asking the pool…" body="The coordinator's list of machines." />
           )}
         </Card>
 
@@ -74,7 +74,7 @@ export function Pool({ status }: { status: LocalStatus | null | undefined }) {
           ) : jobs ? (
             <Empty title="No jobs yet" body="Jobs are submitted from the web dashboard or the API." />
           ) : (
-            <Empty title="Asking the pool..." body="The coordinator's list of jobs; over a relay it can take a few seconds." />
+            <Empty title="Asking the pool…" body="The coordinator's list of jobs; over a relay it can take a few seconds." />
           )}
         </Card>
       </div>
@@ -115,7 +115,7 @@ function JobRow({ job, me, nodeColor }: { job: Job; me?: string; nodeColor: (nod
           }))} />
         </div>
       )}
-      <div className="num mt-1.5 flex justify-between text-[10.5px] text-[var(--ink-muted)]">
+      <div className="num mt-1.5 flex justify-between text-[11px] text-[var(--ink-muted)]">
         <span>{job.job_id}{job.plan && ` - ${job.plan.groups} group${job.plan.groups === 1 ? "" : "s"} x ${job.plan.stages_per_group} stage${job.plan.stages_per_group === 1 ? "" : "s"}`}</span>
         <span>{steps && done ? `step ${done} of ${total}` : ""}{last ? ` - loss ${last.loss.toFixed(3)}` : ""}</span>
       </div>

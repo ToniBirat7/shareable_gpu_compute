@@ -58,7 +58,7 @@ export function deviceState(d: Device, now: number): {
       };
     }
     if (d.live?.job_id) {
-      return { tone: "good", label: "Working", says: `On run ${d.live.job_id.slice(0, 8)}. ${since}` };
+      return { tone: "good", label: "Working…", says: `On run ${d.live.job_id.slice(0, 8)}. ${since}` };
     }
     return { tone: "signal", label: "Idle", says: `Waiting for a run to join. ${since}` };
   }

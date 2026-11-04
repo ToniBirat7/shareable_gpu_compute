@@ -57,7 +57,7 @@ export function OwnerChip() {
       <Chip tone="signal">owner</Chip>
       <button
         type="button"
-        className="focusable overline text-[9px] text-[var(--ink-muted)] hover:text-[var(--ink-2)]"
+        className="focusable overline text-[var(--ink-muted)] hover:text-[var(--ink-2)]"
         onClick={() => {
           forgetOperator();
           void mutate(() => true);

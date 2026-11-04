@@ -88,10 +88,10 @@ export function InviteCard() {
     >
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn btn-primary" disabled={busy !== 0 || owner === false} onClick={() => void invite(2)}>
-          {busy === 2 ? "Making one..." : "Invite a contributor"}
+          {busy === 2 ? "Making one…" : "Invite a contributor"}
         </button>
         <button type="button" className="btn btn-ghost" disabled={busy !== 0 || owner === false} onClick={() => void invite(1)}>
-          {busy === 1 ? "Making one..." : "Invite an anchor"}
+          {busy === 1 ? "Making one…" : "Invite an anchor"}
         </button>
         <p className="min-w-0 flex-1 basis-64 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
           A contributor works when it is idle and may leave at any time. An anchor is a machine the

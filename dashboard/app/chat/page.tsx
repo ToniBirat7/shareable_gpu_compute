@@ -190,7 +190,7 @@ export default function Chat() {
         <Card bodyClass="p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
-              <span className="overline text-[9px]">Model</span>
+              <span className="overline">Model</span>
               <select
                 className="field mt-1 w-full"
                 value={chosen}
@@ -211,13 +211,13 @@ export default function Chat() {
               </select>
             </label>
             <label className="block">
-              <span className="overline text-[9px]">Your key</span>
+              <span className="overline">Your key</span>
               <input
                 className="field mt-1 w-full"
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="dscp-... (kept in this browser only)"
+                placeholder="dscp-… (kept in this browser only)"
                 value={key}
                 onChange={(e) => saveKey(e.target.value.trim())}
                 aria-label="Your key"
@@ -232,7 +232,7 @@ export default function Chat() {
         </Card>
 
         <Card bodyClass="p-0">
-          <div className="max-h-[56vh] min-h-[220px] overflow-y-auto p-4" aria-live="polite">
+          <div className="max-h-[56vh] min-h-[220px] overflow-y-auto p-4" aria-live="polite" aria-busy={busy}>
             {turns.length === 0 ? (
               reading ? (
                 <Empty title="One moment" body="Asking the pool what it serves." />
@@ -267,7 +267,7 @@ export default function Chat() {
                       </div>
                       {t.note && (
                         <div
-                          className={`num mt-1.5 text-[10.5px] ${
+                          className={`num mt-1.5 text-[11px] ${
                             t.failed ? "text-[var(--crit)]" : "text-[var(--ink-muted)]"
                           }`}
                         >
@@ -296,8 +296,13 @@ export default function Chat() {
               disabled={!chosen}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                // Enter sends, Shift+Enter is a new line, as everywhere.
-                if (e.key === "Enter" && !e.shiftKey) {
+                // Enter sends, Shift+Enter is a new line, as everywhere with a
+                // keyboard. Not while an input method is composing (Enter
+                // there picks the word, in Nepali as in Japanese), and not on
+                // a touch keyboard, which has no Shift+Enter: there Enter is a
+                // new line and Send sends.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing
+                    && !window.matchMedia("(pointer: coarse)").matches) {
                   e.preventDefault();
                   void send();
                 }
