@@ -964,19 +964,49 @@ const DISK_LOW_BYTES: u64 = 5_000_000_000;
 /// person, rarely, and the answer is wanted soon after they do.
 const REACH_EVERY: Duration = Duration::from_secs(600);
 
-/// The command that opens DSCP's ports in the firewall this machine runs, as
-/// far as that can be told without root.
-fn firewall_command() -> String {
-    let (lo, hi) = (probe_port(), probe_port() + 21);
+/// The firewall this machine runs, as far as that can be told without root.
+fn firewall_kind() -> Option<&'static str> {
     let ufw_on = std::fs::read_to_string("/etc/ufw/ufw.conf")
         .is_ok_and(|s| s.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")));
     if ufw_on {
-        format!("sudo ufw allow {lo}:{hi}/tcp")
+        Some("ufw")
     } else if std::path::Path::new("/run/firewalld").exists() {
-        format!("sudo firewall-cmd --permanent --add-port={lo}-{hi}/tcp && sudo firewall-cmd --reload")
+        Some("firewalld")
     } else {
-        format!("allow incoming TCP {lo} to {hi} in this machine's firewall")
+        None
     }
+}
+
+/// The command that opens DSCP's TCP block, and the UDP ports given, in the
+/// firewall named. A coordinator also needs the UDP ports a cable and mDNS
+/// find it on, which a worker does not.
+fn firewall_text(kind: Option<&str>, udp: &[u16]) -> String {
+    let (lo, hi) = (probe_port(), probe_port() + 21);
+    let list = |sep: &str| udp.iter().map(u16::to_string).collect::<Vec<_>>().join(sep);
+    match kind {
+        Some("ufw") => std::iter::once(format!("sudo ufw allow {lo}:{hi}/tcp"))
+            .chain(udp.iter().map(|p| format!("sudo ufw allow {p}/udp")))
+            .collect::<Vec<_>>()
+            .join(" && "),
+        Some("firewalld") => {
+            let ports: String = udp.iter().map(|p| format!(" --add-port={p}/udp")).collect();
+            format!("sudo firewall-cmd --permanent --add-port={lo}-{hi}/tcp{ports} && sudo firewall-cmd --reload")
+        }
+        _ if udp.is_empty() => format!("allow incoming TCP {lo} to {hi} in this machine's firewall"),
+        _ => format!("allow incoming TCP {lo} to {hi}, and UDP {}, in this machine's firewall", list(" and ")),
+    }
+}
+
+/// The command that opens a worker's ports in this machine's firewall.
+fn firewall_command() -> String {
+    firewall_text(firewall_kind(), &[])
+}
+
+/// What a coordinator running behind a firewall on this machine should open:
+/// none when no firewall is seen, which is not the same as none being there.
+pub fn coordinator_firewall() -> Option<(&'static str, String)> {
+    let kind = firewall_kind()?;
+    Some((kind, firewall_text(Some(kind), &[coordinator::PORT, 5353])))
 }
 
 /// What a dial-back says about this machine: nothing, or the problem to show.
@@ -5430,6 +5460,23 @@ mod tests {
         assert!(p.sentence.contains("port 47600:"), "{}", p.sentence);
         // And whatever firewall this machine has, the remedy names the range.
         assert!(firewall_command().contains("47599") && firewall_command().contains("47620"));
+    }
+
+    #[test]
+    fn a_coordinators_firewall_command_opens_the_udp_its_discovery_needs() {
+        let udp = [47615, 5353];
+        assert_eq!(
+            firewall_text(Some("ufw"), &udp),
+            "sudo ufw allow 47599:47620/tcp && sudo ufw allow 47615/udp && sudo ufw allow 5353/udp"
+        );
+        assert_eq!(
+            firewall_text(Some("firewalld"), &udp),
+            "sudo firewall-cmd --permanent --add-port=47599-47620/tcp --add-port=47615/udp \
+             --add-port=5353/udp && sudo firewall-cmd --reload"
+        );
+        assert!(firewall_text(None, &udp).contains("UDP 47615 and 5353"));
+        // A worker's is the TCP block alone.
+        assert_eq!(firewall_text(Some("ufw"), &[]), "sudo ufw allow 47599:47620/tcp");
     }
 
     #[test]

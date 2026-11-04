@@ -168,7 +168,7 @@ A machine never joins a pool because something on the network said it was one.
   The cable: `DSCP-DISCOVER/1 cable` to `ff02::1` on each wired interface, port 47615 over UDP; a coordinator answers `DSCP-COORDINATOR/1 <port>` only to a query that reached that group on a wired interface (its socket is bound to the group with the interface as scope, so a query on Wi-Fi or sent unicast reaches nothing).
   mDNS: a one-shot PTR query for `_dscp._tcp.local` to `ff02::fb` port 5353 on every interface the worker uses, answered to the asker with an SRV that names the port; the socket shares 5353 with avahi.
   A reply carries no secret. The address it came from is dialled with its interface (`first-contact.dscp.invalid`, resolved by the worker to the scoped link-local address, since a URL cannot carry a zone), and the same proof and four words as rung 3 come before the code is sent.
-  The packages' firewall profiles open UDP 47615 and 5353 beside the TCP block.
+  The packages' firewall profiles open UDP 47615 and 5353 beside the TCP block, the Windows installer's rule included; a coordinator installed by curl opens nothing, so `coordinator invite` prints the command for the ufw or firewalld it sees (S18).
   `tests/integration/test_join_cable.sh`, two namespaces with a wire and a second link: found over the cable and nothing sent before yes, a typed yes joins, no answer on the second link, found by mDNS with no wire, a forged pool refused before the code is sent, a silent network in about 2 s.
   Not yet crossed a real cable between two machines.
 - **The `dscp://` scheme, built 2026-10-14** (`DESKTOP_APP.md`): it fills the desktop app's Join card with the link, and a person presses Join.

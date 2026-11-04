@@ -319,6 +319,12 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
     if let Some(words) = v["words"].as_str().filter(|w| !w.is_empty()) {
         println!("\nThis pool's words are \"{words}\". A machine that finds the pool by itself shows the same four before it joins.");
     }
+    // Installed by curl, nothing opened this machine's firewall, and only the
+    // joining machine can see whether it lets the coordinator be reached.
+    if let Some((kind, command)) = crate::coordinator_firewall() {
+        println!("\nThis machine runs {kind}. If the joining machine says nothing answered, open DSCP's ports here:");
+        println!("  {command}");
+    }
     Ok(())
 }
 
