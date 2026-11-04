@@ -856,6 +856,45 @@ def test_a_model_served_while_chat_is_open_is_offered_at_once(tmp_path: Path) ->
     assert found is not None and found - posted[0] < 5000, (found, posted)
 
 
+def test_a_failed_turn_is_not_sent_again_and_a_cut_answer_says_so(pool: DemoPool) -> None:
+    """Failed turns went back as history, so after a context-length refusal
+    every later message failed the same way until New chat; and the usage
+    chunk, which comes after the finish one, wrote over "stopped at the length
+    limit" (I19). The answers are the coordinator's shapes, stubbed in the
+    page: what is under test is what the page sends and says."""
+    sent, shown = pool.measure("/chat/", (
+        "(async () => {"
+        " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+        " const sent = []; const real = window.fetch;"
+        " const data = (o) => 'data: ' + JSON.stringify(o) + '\\n\\n';"
+        " window.fetch = async (url, opts) => {"
+        "  if (!String(url).includes('/v1/chat/completions')) return real(url, opts);"
+        "  sent.push(JSON.parse(opts.body).messages.map((m) => m.role + ':' + m.content));"
+        "  if (sent.length === 1) return new Response(JSON.stringify({error: {message:"
+        " 'This conversation is longer than the model takes.'}}), {status: 400});"
+        "  return new Response(data({choices: [{delta: {content: 'Hi'}}]})"
+        "   + data({choices: [{delta: {}, finish_reason: 'length'}]})"
+        "   + data({usage: {completion_tokens: 7}}) + 'data: [DONE]\\n\\n', {status: 200});"
+        " };"
+        " const box = () => document.querySelector('form textarea');"
+        " const say = async (text) => {"
+        "  for (let i = 0; i < 200 && box().disabled; i++) await sleep(50);"
+        "  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box(), text);"
+        "  box().dispatchEvent(new Event('input', {bubbles: true})); await sleep(100);"
+        "  box().form.requestSubmit(); };"
+        " await say('first');"
+        " const talk = () => document.querySelector('ol')?.innerText ?? '';"
+        " for (let i = 0; i < 100 && !talk().includes('longer than'); i++) await sleep(50);"
+        " await say('second');"
+        " for (let i = 0; i < 100 && !talk().includes('tokens in'); i++) await sleep(50);"
+        " return [sent, talk()];"
+        "})()"), "Ask it something")
+    assert sent == [["user:first"], ["user:second"]], sent
+    # The refusal stays on the page, beside the question it answered.
+    assert "longer than the model takes" in shown and "first" in shown
+    assert re.search(r"7 tokens in [0-9.]+ s, stopped at the length limit", shown), shown
+
+
 def test_the_board_shows_what_ended_a_page_at_a_time(tmp_path: Path) -> None:
     """The board drew every run the pool ever had, at once, under the
     ones running (U24)."""

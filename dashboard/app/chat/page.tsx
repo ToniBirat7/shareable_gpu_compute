@@ -25,6 +25,22 @@ import { BASE, MODELS, operatorToken } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 
 type Turn = { role: "user" | "assistant"; content: string; note?: string; failed?: boolean };
+
+/** What is sent as the conversation so far: every turn but a question whose
+ *  answer failed or never came, and that answer (I19). Sent back, a
+ *  `context_length_exceeded` made every later message fail the same way until
+ *  New chat threw the whole conversation away. They stay on the page. */
+function history(turns: Turn[]): Turn[] {
+  const kept: Turn[] = [];
+  for (const t of turns) {
+    if (t.role === "assistant" && (t.failed || !t.content)) {
+      if (kept.at(-1)?.role === "user") kept.pop();
+      continue;
+    }
+    kept.push(t);
+  }
+  return kept;
+}
 type Models = { data: { id: string }[] };
 
 // A person's own key, kept in this browser only. The owner's token works too,
@@ -117,6 +133,9 @@ export default function Chat() {
     let answer = "";
     let note = "";
     let failed = false;
+    // Said beside the count: the usage chunk comes after the finish one, and
+    // wrote over the note, so a cut-short answer never said so (I19).
+    let cut = false;
     const show = () =>
       setTurns([...asked, { role: "assistant", content: answer, note, failed }]);
     try {
@@ -128,7 +147,7 @@ export default function Chat() {
           model: chosen,
           stream: true,
           stream_options: { include_usage: true },
-          messages: asked.map(({ role, content }) => ({ role, content })),
+          messages: history(asked).map(({ role, content }) => ({ role, content })),
         }),
       });
       if (!r.ok || !r.body) {
@@ -155,10 +174,14 @@ export default function Chat() {
             note = chunk.error.message;
           } else if (chunk.usage) {
             const seconds = (performance.now() - started) / 1000;
-            note = `${chunk.usage.completion_tokens} tokens in ${seconds.toFixed(1)} s`;
+            note = `${chunk.usage.completion_tokens} tokens in ${seconds.toFixed(1)} s`
+              + (cut ? ", stopped at the length limit" : "");
           } else {
             answer += chunk.choices?.[0]?.delta?.content ?? "";
-            if (chunk.choices?.[0]?.finish_reason === "length") note = "stopped at the length limit";
+            if (chunk.choices?.[0]?.finish_reason === "length") {
+              cut = true;
+              note = "stopped at the length limit";
+            }
           }
         }
         show();
