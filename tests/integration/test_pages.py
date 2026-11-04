@@ -455,6 +455,18 @@ def test_an_empty_evening_reads_as_a_pool_at_rest(evening: DemoPool) -> None:
     # And the run resting for the night keeps its curve on the Desk, ahead of
     # the served model put to sleep after it (U26).
     assert f"{TRAINING} loss" in desk and "Nothing training right now" not in desk
+    # A pool at rest is not a new one: it is not told where to start (F28).
+    assert "Start here" not in desk
+
+
+def test_a_new_pool_says_where_to_start(tmp_path: Path) -> None:
+    """Every card on a new pool's Desk said what it would show and none what to
+    do first, and "Measured between machines" said "all", in green, of a pool
+    with no machine (F28)."""
+    with DemoPool(tmp_path, seed=False) as p:
+        desk = p.measure("/", "document.body.innerText", "Start here")
+    assert "Add a machine" in desk and "Submit a job" in desk and "Watch it train" in desk
+    assert re.search(r"Measured between machines\s+no two machines yet", desk)
 
 
 if __name__ == "__main__":
@@ -746,9 +758,15 @@ def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:
             " field().dispatchEvent(new Event('input', {bubbles: true}));"
             " await sleep(100);"
             " const button = (t) => [...document.querySelectorAll('button')].find((b) => b.textContent === t);"
+            # Pressed while React has not yet taken the name, the button is
+            # still disabled and the press does nothing.
+            " for (let i = 0; i < 200 && (!button('Make a key') || button('Make a key').disabled); i++)"
+            " await sleep(50);"
             " button('Make a key').click();"
-            " for (let i = 0; i < 200 && !document.body.innerText.includes('Copy it now'); i++) await sleep(50);"
+            " for (let i = 0; i < 200 && !(document.body.innerText.includes('Copy it now') && button('Take back'));"
+            " i++) await sleep(50);"
             " const codes = [...document.querySelectorAll('code')].map((c) => c.textContent);"
+            " if (!button('Take back')) return [codes, false, document.body.innerText];"
             " button('Take back').click();"
             " for (let i = 0; i < 200 && !document.body.innerText.includes('Taken back'); i++) await sleep(50);"
             " return [codes, document.body.innerText.includes('Taken back'),"
@@ -756,7 +774,7 @@ def test_a_key_is_made_shown_once_and_taken_back(tmp_path: Path) -> None:
             "})()"), "Keys")
         keys = p.api.get("/keys").json()["keys"]
     codes, taken, still = said
-    assert len(codes) == 2 and codes[1].count(codes[0]) == 1, codes
+    assert len(codes) == 2 and codes[1].count(codes[0]) == 1, (codes, still)
     assert f'base_url="{p.url}/v1"' in codes[1]
     assert taken and not still
     assert [(k["name"], bool(k["revoked_at"])) for k in keys] == [("asha", True)]

@@ -257,7 +257,7 @@ export function FleetGrid({ compactView = false }: { compactView?: boolean }) {
       {data?.workers.length === 0 && jobs?.count === 0 && (
         <Empty
           title="No workers have joined"
-          body="The pool's owner makes an invitation on the Fleet page, or with `dscp coordinator invite`. The machine that is joining runs one command with it, and appears here."
+          body="The pool's owner makes an invitation on the Fleet page, or with dscp coordinator invite. The machine that is joining runs one command with it, and appears here."
           hint="dscp join <link>"
         />
       )}

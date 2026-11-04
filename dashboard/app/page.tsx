@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import useSWR from "swr";
 import { Card, Chip, Empty, Page, Row, RowPairs, Span, Stat } from "@/components/ui";
 import { LossChart } from "@/components/charts";
@@ -11,6 +12,50 @@ import {
 } from "@/lib/orchestrator";
 import { every } from "@/lib/live";
 import { runState } from "@/lib/words";
+
+/** Where a new pool starts (F28). Every card on an empty Desk said what it
+ *  would show and none said what to do first. Shown only while the pool has
+ *  never had a job: a pool resting at night has jobs, and may have no
+ *  machine attached, and is not new. */
+function FirstRun({ machines }: { machines: number }) {
+  const steps = [
+    {
+      done: machines > 0, href: "/fleet/", title: "Add a machine",
+      how: "Make an invitation on Fleet, then run dscp join with its link on the machine.",
+    },
+    {
+      done: false, href: "/jobs/", title: "Submit a job",
+      how: "Preview it first: it is planned from config.json alone, and the preview makes nothing.",
+    },
+    {
+      done: false, href: "/runs/", title: "Watch it train",
+      how: "Its loss comes here, and anybody can follow it on Runs.",
+    },
+  ];
+  return (
+    <Card title="Start here" note="This goes once a job is submitted." className="mb-4">
+      <ol className="grid gap-3 md:grid-cols-3">
+        {steps.map((s, i) => (
+          <li key={s.title} className="flex gap-3">
+            <span className={`num mt-px shrink-0 text-[13px] ${s.done ? "text-[var(--ink-muted)]" : "text-[var(--signal)]"}`}>
+              {i + 1}
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href={s.href} className={`focusable text-[13px] underline-offset-2 hover:underline ${
+                  s.done ? "text-[var(--ink-3)]" : "text-[var(--ink)]"}`}>
+                  {s.title}
+                </Link>
+                {s.done && <Chip tone="good">Done</Chip>}
+              </div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--ink-3)]">{s.how}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
 
 export default function Desk() {
   const nodeColor = useNodeColor();
@@ -48,6 +93,7 @@ export default function Desk() {
         </>
       }
     >
+      {fleet && jobs?.count === 0 && <FirstRun machines={fleet.count} />}
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Pooled free VRAM"
@@ -188,12 +234,16 @@ export default function Desk() {
                 <>
                   <Row
                     label="Measured between machines"
+                    // "all", in green, on a pool of one machine or none was
+                    // true of no link and read as good news.
                     value={
-                      fleet.unmeasured_links === 0
-                        ? "all"
-                        : `${fleet.unmeasured_links} unmeasured`
+                      fleet.count < 2
+                        ? "no two machines yet"
+                        : fleet.unmeasured_links === 0
+                          ? "all"
+                          : `${fleet.unmeasured_links} unmeasured`
                     }
-                    tone={fleet.unmeasured_links === 0 ? "good" : "warn"}
+                    tone={fleet.count < 2 ? "muted" : fleet.unmeasured_links === 0 ? "good" : "warn"}
                   />
                   {/* A plan of one stage a group has no boundary to send one over. */}
                   <Row label="Activation per boundary" value={
