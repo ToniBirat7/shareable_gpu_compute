@@ -1379,3 +1379,30 @@ def test_a_goodbye_is_forgotten_when_the_machine_registers_again():
     assert reg.said_goodbye(ids[0])
     reg.register(WorkerReport(node_id=ids[0], tier=1, vram_free_gb=8.0, tflops=12.7))
     assert not reg.said_goodbye(ids[0])
+
+
+def test_a_recovery_that_needs_another_job_s_machine_sleeps_until_it_is_free():
+    """A machine is in one job at a time (BACKLOG D25). The spare a recovery
+    would take is another job's, so the first sleeps on its checkpoint rather
+    than taking it or being refused, and wakes once the other is done."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    spare = next(n for n in ids if n not in nodes)
+    other = q.plan(q.submit("small", model(layers=2, layer_gb=1.0)), now=300.0)
+    assert other.state is JobState.PLANNED
+    assert set(other.progress.stages) == {spare}
+    q.record_progress(other, spare, [{"event": "step", "step": 1}], at=300.0)
+
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    q.record_progress(other, spare, [{"event": "step", "step": 2}], at=900.0)
+    report = d.tick(now=900.0)
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert job.resume_step == 40
+    assert spare in job.reason
+    assert other.state is JobState.RUNNING
+    assert [j for j, _ in report.hibernated] == [job.job_id]
+
+    q.cancel(other, why="done with it")
+    beat(reg, [n for n in ids if n != nodes[0]], upto=960.0, start=900.0)
+    d.tick(now=960.0)
+    assert job.state is JobState.PLANNED, job.reason
+    assert spare in job.progress.stages and nodes[0] not in job.progress.stages

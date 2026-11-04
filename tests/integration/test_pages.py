@@ -180,9 +180,12 @@ class DemoPool:
         train = self.post("/jobs", {"model_name": TRAINING, "config": config, "dtype": "bfloat16",
                                     "seq_len": 512, "steps": 3000, "batch": 4})
         # Submitted after the training job, so the newest job is one that is
-        # not training: what a pool with a model being served looks like.
+        # not training: what a pool with a model being served looks like. On
+        # Tier 1 alone, so it waits for the lab machines the run holds (BACKLOG
+        # D25) and the laptops stay free to say why they have no work.
         served = self.post("/jobs", {"model_name": SERVED, "config": config, "dtype": "bfloat16",
-                                     "seq_len": 1024, "mode": "generate", "serve": True})
+                                     "seq_len": 1024, "mode": "generate", "serve": True,
+                                     "tier1_only": True})
         self.jobs = {"train": train, "served": served}
 
         nodes = [s["node_id"] for g in (train.get("plan") or {}).get("assignments", [])
@@ -285,11 +288,20 @@ class DemoPool:
         assert BROWSER is not None
         args = [str(ms)] + ([str(width), expr] if width or expr or script else [])
         args += [str(script)] if script else []
+        began = time.time()
         with tempfile.TemporaryDirectory(dir=self.work) as profile:
             out = subprocess.run(
                 ["node", str(DOM), BROWSER, profile, self.url + path, "\n".join(texts), *args],
                 capture_output=True, timeout=60, check=True,
             )
+        # A Chromium child that dies with the browser leaves an empty folder in
+        # TMPDIR now and then, 900 a run of this file before `dom.mjs` turned
+        # its fetches off. Only empty ones made since this launch: rmdir cannot
+        # remove anything that holds a file, in a shared /tmp or anywhere.
+        for left in Path(tempfile.gettempdir()).glob("org.chromium.Chromium.chromium_chrome_url_fetcher_.*"):
+            with contextlib.suppress(OSError):
+                if left.stat().st_mtime >= began - 1:
+                    left.rmdir()
         return out.stdout.decode()
 
     def measure(self, path: str, expr: str, *texts: str, width: int = PHONE,
@@ -317,6 +329,13 @@ def test_the_desk_opens_on_the_job_that_is_training(pool: DemoPool) -> None:
     dom = pool.dom("/", f"{TRAINING} loss")
     assert f"{TRAINING} loss" in dom
     assert "Nothing training right now" not in dom
+
+
+def test_a_job_that_waits_says_for_which_machines(pool: DemoPool) -> None:
+    """A second job used to be planned on the machines the first held, and
+    one of the two never started (BACKLOG D25). It waits, and says for what."""
+    page = pool.dom(f"/jobs/?job={pool.jobs['served']['job_id']}", "which another job holds")
+    assert "This job waits for lab-a, lab-b, which another job holds." in page
 
 
 def test_a_served_model_is_drawn_as_one_and_not_as_a_run(pool: DemoPool) -> None:
@@ -800,7 +819,13 @@ def test_a_served_model_says_how_full_it_is(tmp_path: Path) -> None:
     """The serving card said how many conversations a model takes at once and
     not how many it had, so a full model and an idle one read the same (F11)."""
     with DemoPool(tmp_path) as p:
-        job = p.jobs["served"]
+        # It waits for the lab machines the run holds (BACKLOG D25): the run
+        # ends, and the dispatcher's next tick places it.
+        assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        deadline = time.monotonic() + 60
+        while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
+            assert time.monotonic() < deadline, job
+            time.sleep(0.5)
         for n in {s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]}:
             p.progress(job, n, [{"event": "ready"}, {"event": "connected"}])
         shown = p.measure(f"/jobs/?job={job['job_id']}", "document.body.innerText", "being answered")
@@ -838,6 +863,65 @@ def test_a_model_served_while_chat_is_open_is_offered_at_once(tmp_path: Path) ->
     # first answer and says nothing of the stream.
     assert posted and loaded < posted[0], (loaded, posted)
     assert found is not None and found - posted[0] < 5000, (found, posted)
+
+
+def test_a_model_that_cannot_answer_yet_says_so_where_it_is_chosen(tmp_path: Path) -> None:
+    """Every placement was offered alike, and a question to one still loading
+    waited minutes (I17). The demo's served model waits for the lab machines
+    the run holds, and says so in the list; once its first stage asks for a
+    request, it is offered as itself."""
+    with DemoPool(tmp_path) as p:
+        served = p.jobs["served"]["model_name"]
+        options = "[...document.querySelectorAll('select option')].map((o) => o.textContent)"
+        assert f"{served} (waiting for machines)" in p.measure("/chat/", options, "Ask it something")
+        assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        deadline = time.monotonic() + 60
+        while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
+            assert time.monotonic() < deadline, job
+            time.sleep(0.5)
+        first = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+        assert f"{served} (loading)" in p.measure("/chat/", options, "Ask it something")
+        p.api.get(f"/jobs/{job['job_id']}/requests", params={"node_id": first, "wait": 0})
+        assert served in p.measure("/chat/", options, "Ask it something")
+
+
+def test_a_failed_turn_is_not_sent_again_and_a_cut_answer_says_so(pool: DemoPool) -> None:
+    """Failed turns went back as history, so after a context-length refusal
+    every later message failed the same way until New chat; and the usage
+    chunk, which comes after the finish one, wrote over "stopped at the length
+    limit" (I19). The answers are the coordinator's shapes, stubbed in the
+    page: what is under test is what the page sends and says."""
+    sent, shown = pool.measure("/chat/", (
+        "(async () => {"
+        " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+        " const sent = []; const real = window.fetch;"
+        " const data = (o) => 'data: ' + JSON.stringify(o) + '\\n\\n';"
+        " window.fetch = async (url, opts) => {"
+        "  if (!String(url).includes('/v1/chat/completions')) return real(url, opts);"
+        "  sent.push(JSON.parse(opts.body).messages.map((m) => m.role + ':' + m.content));"
+        "  if (sent.length === 1) return new Response(JSON.stringify({error: {message:"
+        " 'This conversation is longer than the model takes.'}}), {status: 400});"
+        "  return new Response(data({choices: [{delta: {content: 'Hi'}}]})"
+        "   + data({choices: [{delta: {}, finish_reason: 'length'}]})"
+        "   + data({usage: {completion_tokens: 7}}) + 'data: [DONE]\\n\\n', {status: 200});"
+        " };"
+        " const box = () => document.querySelector('form textarea');"
+        " const say = async (text) => {"
+        "  for (let i = 0; i < 200 && box().disabled; i++) await sleep(50);"
+        "  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box(), text);"
+        "  box().dispatchEvent(new Event('input', {bubbles: true})); await sleep(100);"
+        "  box().form.requestSubmit(); };"
+        " await say('first');"
+        " const talk = () => document.querySelector('ol')?.innerText ?? '';"
+        " for (let i = 0; i < 100 && !talk().includes('longer than'); i++) await sleep(50);"
+        " await say('second');"
+        " for (let i = 0; i < 100 && !talk().includes('tokens in'); i++) await sleep(50);"
+        " return [sent, talk()];"
+        "})()"), "Ask it something")
+    assert sent == [["user:first"], ["user:second"]], sent
+    # The refusal stays on the page, beside the question it answered.
+    assert "longer than the model takes" in shown and "first" in shown
+    assert re.search(r"7 tokens in [0-9.]+ s, stopped at the length limit", shown), shown
 
 
 def test_the_board_shows_what_ended_a_page_at_a_time(tmp_path: Path) -> None:
@@ -1006,3 +1090,28 @@ def test_a_run_page_breaks_no_rule_an_engine_can_check(pool: DemoPool) -> None:
         f"axe.run(document, {{runOnly: {{type: 'tag', values: {WCAG}}}}}))"
         ".then(r => r.violations.map(v => v.id))"), "Who is carrying it", script=AXE)
     assert found == []
+
+
+def test_answers_are_asked_for_apart_from_the_job_that_made_them(tmp_path: Path) -> None:
+    """A page watching a generation job asked for its whole record at every
+    event, every answer in it: 1.2 MB a second for 40 (D12b). The record
+    comes without them, and the answers once each time their count changes."""
+    with DemoPool(tmp_path) as p:
+        config = json.loads(CONFIG.read_text())
+        job = p.post("/jobs", {"model_name": "Batch-Model", "config": config, "dtype": "bfloat16",
+                               "seq_len": 512, "mode": "generate",
+                               "prompts": ["The capital of France is", "A lamp needs"],
+                               "max_new_tokens": 16})
+        node = next(s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"])
+        p.progress(job, node, [
+            {"event": "generated", "index": 0, "text": " Paris.", "tokens": 3,
+             "ttft_ms": 38.0, "tok_s": 60.0, "prompt": "The capital of France is"},
+            {"event": "generated", "index": 1, "text": " a bulb and a switch", "tokens": 6,
+             "ttft_ms": 40.0, "tok_s": 55.0, "prompt": "A lamp needs"},
+        ])
+        asked = p.measure(f"/jobs/?job={job['job_id']}", (
+            "performance.getEntriesByType('resource').map((e) => e.name)"
+            ".filter((n) => n.includes('/jobs/'))"), "a bulb and a switch", width=1280)
+    whole = [u for u in asked if u.split("?")[0].endswith(f"/jobs/{job['job_id']}")]
+    assert whole and all("outputs=false" in u for u in whole), asked
+    assert any(u.endswith(f"/jobs/{job['job_id']}/outputs") for u in asked), asked

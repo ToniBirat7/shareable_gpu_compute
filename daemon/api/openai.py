@@ -35,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from daemon.api import auth
 from daemon.api.keys import ANYONE, OPERATOR, Person
 from daemon.api.keys import PREFIX as KEY_PREFIX
-from daemon.scheduler.jobs import TERMINAL, Job
+from daemon.scheduler.jobs import TERMINAL, Job, JobState
 from daemon.scheduler.serving import Ask, Busy
 from daemon.utils.logging import get_logger
 
@@ -198,22 +198,37 @@ def list_models(request: Request) -> Any:
         return who
     from daemon.api.orchestrator import attachable
 
-    seen: dict[str, Job] = {}
+    seen: dict[str, str] = {}
     for j in served(get_queue().all()):
         if j.model_name in seen:
             continue
-        seen[j.model_name] = j
+        seen[j.model_name] = status = _status(j)
         # And each adapter the pool has trained over it, under the name a
-        # request attaches it by (Q5).
+        # request attaches it by (Q5), answered by the same placement.
         for adapter, _ in attachable(j.model_name):
-            seen[f"{j.model_name}:{adapter.job_id}"] = adapter
+            seen[f"{j.model_name}:{adapter.job_id}"] = status
     return {
         "object": "list",
         "data": [
-            {"id": name, "object": "model", "created": _STARTED, "owned_by": "dscp"}
-            for name in seen
+            {"id": name, "object": "model", "created": _STARTED, "owned_by": "dscp", "status": status}
+            for name, status in seen.items()
         ],
     }
+
+
+def _status(job: Job) -> str:
+    """Whether a served model can answer now (I17). A request to one that
+    cannot waits for it rather than failing (I3), up to five minutes, and a
+    client choosing a model is owed the difference: `ready`, `loading` (placed,
+    its first stage not yet asking), `asleep` (hibernating) or `waiting` (no
+    machines yet)."""
+    from daemon.api.orchestrator import get_serving
+
+    if get_serving().ready(job.job_id):
+        return "ready"
+    if job.state is JobState.HIBERNATING:
+        return "asleep"
+    return "loading" if job.state in (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING) else "waiting"
 
 
 def _chunk(ask: Ask, model: str, created: int, delta: dict[str, Any],

@@ -79,9 +79,11 @@ class FetchError(RuntimeError):
     `status` is the HTTP answer that refused it, 0 when there was none.
     """
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, problem: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status = status
+        # The catalogue's entry, when a person can act on it (`model-gated`).
+        self.problem = problem
 
 
 @dataclass(frozen=True)
@@ -129,19 +131,24 @@ def _request(url: str) -> urllib.request.Request:
     return request
 
 
-def _said(exc: urllib.error.HTTPError) -> str:
-    """What a refusal said about itself: a mirror relays why the Hub refused."""
+def _said(exc: urllib.error.HTTPError) -> tuple[str, dict[str, Any] | None]:
+    """What a refusal said about itself: a mirror relays why the Hub refused,
+    and, where a person can act on it, the catalogue's entry (T13b)."""
     try:
         raw = exc.read(4096)
     except OSError:
-        return ""
+        return "", None
     try:
         got = json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError):
-        return raw.decode("utf-8", "replace").strip()[:400]
-    if isinstance(got, dict):
-        return str(got.get("detail") or got.get("error") or "")[:400]
-    return ""
+        return raw.decode("utf-8", "replace").strip()[:400], None
+    if not isinstance(got, dict):
+        return "", None
+    detail = got.get("detail") or got.get("error") or ""
+    if isinstance(detail, dict):
+        problem = detail.get("problem")
+        return str(detail.get("message", ""))[:400], problem if isinstance(problem, dict) else None
+    return str(detail)[:400], None
 
 
 def _wait_for(resp_headers: Any, default: int = MIRROR_RETRY_S) -> int:
@@ -183,17 +190,26 @@ def _get(url: str, timeout: int = TIMEOUT_S) -> bytes:
             body: bytes = resp.read()
             return body
     except urllib.error.HTTPError as exc:
-        why = _said(exc)
-        raise FetchError(f"{url} answered {exc.code}" + (f": {why}" if why else ""), exc.code) from exc
+        why, problem = _said(exc)
+        raise FetchError(f"{url} answered {exc.code}" + (f": {why}" if why else ""), exc.code, problem) from exc
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(f"cannot reach {url}: {exc}") from exc
 
 
 def manifest(repo: str, base: str = "") -> list[File]:
-    """What this repository contains, with digests where the Hub has them.
+    """What this repository contains, with digests where the Hub has them."""
+    return listing(repo, base)[1]
+
+
+def listing(repo: str, base: str = "") -> tuple[str, list[File]]:
+    """The commit `main` is at, and what it contains (T13b).
 
     `?blobs=true` is what makes the digests appear at all: without it the API
-    lists filenames and nothing to check them against.
+    lists filenames and nothing to check them against. The commit is what the
+    files are then fetched at: fetched from `main`, a repository that moved
+    between the listing and a file handed over a config or a tokeniser of
+    another revision, checked by size alone. "" when the answer names none (an
+    older mirror), and `main` is fetched as before.
     """
     url = f"{base or base_url()}/api/models/{repo}?blobs=true"
     try:
@@ -201,13 +217,16 @@ def manifest(repo: str, base: str = "") -> list[File]:
     except FetchError as exc:
         if exc.status in (401, 403) and url.startswith(HUB + "/"):
             gated = say("model-gated", repo=repo, status=exc.status)
-            raise FetchError(f"{gated['sentence']} {gated['remedy']}", exc.status) from exc
+            raise FetchError(f"{gated['sentence']} {gated['remedy']}", exc.status, gated) from exc
         raise
     try:
         got = json.loads(raw)
         siblings = got["siblings"]
     except (json.JSONDecodeError, KeyError, TypeError) as exc:
         raise FetchError(f"{repo}: the Hub's answer is not a model listing: {exc}") from exc
+    sha = got.get("sha")
+    revision = sha if isinstance(sha, str) and len(sha) == 40 and all(
+        c in "0123456789abcdef" for c in sha) else ""
 
     out: list[File] = []
     for sib in siblings:
@@ -226,7 +245,7 @@ def manifest(repo: str, base: str = "") -> list[File]:
             f"pickle deliberately: peers are other people's laptops, and "
             f"`torch.save` invites a repository to influence deserialisation."
         )
-    return sorted(out, key=lambda f: f.name)
+    return revision, sorted(out, key=lambda f: f.name)
 
 
 def _digest(path: Path) -> str:
@@ -340,7 +359,7 @@ def fetch(
     """
     name = name or repo.split("/")[-1]
     model_dir = root / name
-    files = manifest(repo, base)
+    revision, files = listing(repo, base)
     needed = sum(f.size for f in files)
     if total_file is not None:
         # For a caller drawing the download (F22): it measures the folder,
@@ -373,11 +392,11 @@ def fetch(
         right_size = target.exists() and (not f.size or target.stat().st_size == f.size)
         if right_size and (not f.verifiable or _digest(target) == f.sha256):
             continue
-        url = f"{base or base_url()}/{repo}/resolve/main/{f.name}"
+        url = f"{base or base_url()}/{repo}/resolve/{revision or 'main'}/{f.name}"
         moved += _download(url, target, f.size, f.sha256)
 
     (model_dir / MANIFEST).write_text(
-        json.dumps({"repo": repo, "files": [f.__dict__ for f in files]}, indent=2),
+        json.dumps({"repo": repo, "revision": revision, "files": [f.__dict__ for f in files]}, indent=2),
         encoding="utf-8",
     )
     remaining = verify(model_dir, files)
@@ -423,6 +442,8 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="fetch even if it verifies")
     ap.add_argument("--total-file", default="",
                     help="write the model's size in bytes here before downloading")
+    ap.add_argument("--problem-file", default="",
+                    help="write the catalogue's entry here when a person can act on the failure")
     ap.add_argument("--verify-only", action="store_true",
                     help="check what is on disk against its stored manifest and exit")
     args = ap.parse_args()
@@ -441,6 +462,11 @@ def main() -> int:
         )))
     except (FetchError, CacheError) as exc:
         print(json.dumps({"error": str(exc)}))
+        # For the agent, whose status is where a person looks (T13b): this
+        # output is a terminal's, and the agent's is a service log.
+        problem = getattr(exc, "problem", None)
+        if args.problem_file and problem:
+            Path(args.problem_file).write_text(json.dumps(problem), encoding="utf-8")
         return 1
     return 0
 

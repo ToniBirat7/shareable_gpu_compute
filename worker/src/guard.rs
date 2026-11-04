@@ -398,16 +398,24 @@ impl Guard {
         }
         if self.cfg.fullscreen {
             match fullscreen() {
-                Some(true) => hit.push(Signal::Fullscreen),
-                Some(false) => {}
+                Some(seen) => {
+                    if seen {
+                        hit.push(Signal::Fullscreen);
+                    }
+                    if self.warned_blind.swap(false, Ordering::Relaxed) {
+                        crate::status::clear("fullscreen-blind");
+                    }
+                }
                 // A session that will not answer is not a session with nothing
-                // in it. Never fires the guard, and says so once.
+                // in it. Never fires the guard, and says so once: in the log,
+                // and to the person, whose window promised otherwise (U34).
                 None => {
                     if !self.warned_blind.swap(true, Ordering::Relaxed) {
                         warn!(
                             "  guard: there is a graphical session here that this worker \
                              cannot query, so D18's fullscreen signal is off on this machine"
                         );
+                        crate::status::raise(crate::problems::say("fullscreen-blind", &[]));
                     }
                 }
             }

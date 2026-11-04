@@ -41,9 +41,11 @@ CLAUDE.md keeps a one-line form of the ones every session needs; these are the f
 - **A new directory under `$DSCP_HOME/runtime/` starting with `.` is invisible to the worker.**
   That is deliberate - `provision` stages at `.staging-<pid>` and `.staging-` sorts before `py312` -
   so a runtime placed by hand must not be dot-prefixed.
-- **A job's `model_name` is used verbatim as a path** under `models/`. Submitting
-  `HuggingFaceTB/SmolLM2-360M` makes the worker look in `models/HuggingFaceTB/SmolLM2-360M`;
-  the directories are named by basename. Submit `SmolLM2-360M`.
+- **A job's `model_name` is a path under `models/`, and a Hub id falls back to its basename.**
+  `HuggingFaceTB/SmolLM2-360M` is looked for at `models/HuggingFaceTB/SmolLM2-360M`, then at
+  `models/SmolLM2-360M`, and fetched to the first when neither exists (U19). A bare basename
+  cannot be fetched (no `/`) unless `DSCP_MODEL_REPO` names the repo.
+  The worker (`local_model_dir`) and the coordinator's corpus build (`_corpus_builder`) look the same way; change both.
 - **node-a's `DSCP_HOME` and the cargo `target-dir` are on the NVMe data partition**, not the
   external USB drive. That drive disconnected twice in four days and came back under a different
   device node, taking every open handle with it - and with them the trainer *and* its supervisor,

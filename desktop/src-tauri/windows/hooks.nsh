@@ -12,6 +12,10 @@
   Pop $0
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="DSCP worker" dir=in action=allow protocol=TCP localport=47599-47620 enable=yes profile=any'
   Pop $0
+  ; And UDP, as the Linux profiles do: the coordinator answers a cable and
+  ; mDNS on 47615 and 5353, which no TCP rule lets in.
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="DSCP worker" dir=in action=allow protocol=UDP localport=47615,5353 enable=yes profile=any'
+  Pop $0
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

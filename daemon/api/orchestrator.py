@@ -65,7 +65,7 @@ from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
-from daemon.models.diloco import SyncError
+from daemon.models.diloco import SyncError, stage_part_to
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.net.endpoints import (
@@ -332,6 +332,11 @@ class HeartbeatBody(BaseModel):
     standby: dict[str, Any] | None = None
 
 
+class UnreachedBody(BaseModel):
+    src: str
+    dst: str
+
+
 class LinkBody(BaseModel):
     src: str
     dst: str
@@ -538,6 +543,14 @@ class SubmitBody(BaseModel):
     # Linear warmup. Zero keeps every existing job exactly as it was; a
     # from-scratch pre-training job wants it, and until now could not ask.
     warmup_steps: int = Field(0, ge=0)
+    # The inner optimiser and the adapter (T9), at the trainer's own defaults:
+    # every run was these, because no job could say otherwise. The adapter's
+    # three are a LoRA's alone; a pre-train has no adapter to shape.
+    lr: float = Field(1e-3, gt=0.0, le=1.0)
+    weight_decay: float = Field(0.0, ge=0.0, le=1.0)
+    lora_rank: int = Field(8, ge=1, le=1024)
+    lora_alpha: int = Field(16, ge=1, le=4096)
+    lora_dropout: float = Field(0.0, ge=0.0, lt=1.0)
 
 
 # ───────────────────────── workers ─────────────────────────
@@ -762,6 +775,19 @@ def record_link(body: LinkBody, request: Request) -> dict[str, Any]:
         )
     return {"src": body.src, "dst": body.dst, "mb_s": body.mb_s, "port": body.port,
             "via_addr": body.via_addr, "via_kind": body.via_kind}
+
+
+@router.post("/workers/unreached")
+def record_unreached(body: UnreachedBody, request: Request) -> dict[str, Any]:
+    """`src` probed `dst` and no path answered as it (S11): closed, until measured.
+
+    Bound to `src` as `/workers/link` is: a node that could report pairs it is
+    not an end of could close every path but its own.
+    """
+    auth.verify_worker(request, body.src)
+    _known_peer(body.dst)
+    _registry.record_unreached(body.src, body.dst)
+    return {"src": body.src, "dst": body.dst, "reached": False}
 
 
 @router.get("/workers/{node_id}/probe-targets")
@@ -1128,6 +1154,13 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "lr_schedule": a.lr_schedule,
         "decay_steps": a.decay_steps,
         "warmup_steps": a.warmup_steps,
+        # T9, past the same five boundaries: an old worker reads its serde
+        # default, which is the trainer's own and what every job ran at.
+        "lr": a.lr,
+        "weight_decay": a.weight_decay,
+        "lora_rank": a.lora_rank,
+        "lora_alpha": a.lora_alpha,
+        "lora_dropout": a.lora_dropout,
         # D21. `lora` and the pretrained init are what every job did before this
         # existed, so a worker reading an older orchestrator's reply gets the
         # behaviour it always had.
@@ -1392,6 +1425,11 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "lr_schedule": job.lr_schedule,
         "warmup_steps": job.warmup_steps,
         "decay_steps": job.decay_steps,
+        "lr": job.lr,
+        "weight_decay": job.weight_decay,
+        "lora_rank": job.lora_rank,
+        "lora_alpha": job.lora_alpha,
+        "lora_dropout": job.lora_dropout,
         # Submitted configuration, so it is here and not in the `sync` block:
         # `sync_status` reports `enabled: false` with no store to read the outer
         # step from, and the momentum a job was submitted at is true whether or
@@ -1583,6 +1621,11 @@ def _submission(body: SubmitBody) -> tuple[ModelProfile, dict[str, Any]]:
         decay_steps=body.decay_steps,
         outer_momentum=body.outer_momentum,
         warmup_steps=body.warmup_steps,
+        lr=body.lr,
+        weight_decay=body.weight_decay,
+        lora_rank=body.lora_rank,
+        lora_alpha=body.lora_alpha,
+        lora_dropout=body.lora_dropout,
         max_missed_syncs=body.max_missed_syncs,
     )
 
@@ -1829,6 +1872,7 @@ async def next_request(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
     await run_in_threadpool(_jobs.heard, job)
+    _serving.asked(job_id)
     while True:
         if job.state in TERMINAL:
             return {"request": None, "state": job.state.value}
@@ -1862,11 +1906,30 @@ def list_jobs() -> dict[str, Any]:
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str) -> dict[str, Any]:
+def get_job(job_id: str, outputs: bool = True) -> dict[str, Any]:
+    """The job, whole. `outputs=false` leaves out its answers, which a page
+    watching it asked for again at every event: up to 256 of 32,000
+    characters, 1.2 MB a second for 40 (D12b). `progress.output_count` says
+    how many there are either way, and `/jobs/{id}/outputs` has them."""
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    return _job_json(job)
+    out = _job_json(job)
+    if not outputs:
+        out["progress"].pop("outputs", None)
+    return out
+
+
+@router.get("/jobs/{job_id}/outputs")
+def job_outputs(job_id: str) -> dict[str, Any]:
+    """A generation job's answers, oldest prompt first: what `GET /jobs/{id}`
+    carries in `progress.outputs`, for a page that asks for them only when
+    `progress.output_count` changes (D12b). Open, as the job is."""
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    with _registry.lock:
+        return {"job_id": job_id, "outputs": list(job.progress.outputs)}
 
 
 @router.get("/jobs/{job_id}/timeline")
@@ -2195,6 +2258,31 @@ def _held(request: Request, dest: Path) -> int | None:
     part = _part_of(dest, want)
     _part_owner.pop(str(part), None)
     return part.stat().st_size if part.exists() else 0
+
+
+_digests: dict[tuple[str, int, int], str] = {}
+_digests_lock = threading.Lock()
+
+
+def _file_digest(path: Path) -> str:
+    """`_sha256_of`, once per version of a file (T12).
+
+    Keyed by path, size and change time rather than written beside the file:
+    the store rotates checkpoints and would leave a note behind, and a file
+    replaced in place has a new change time. A whole checkpoint is the model,
+    and it was read once for every stage that asked and again for every range.
+    """
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    with _digests_lock:
+        if key in _digests:
+            return _digests[key]
+    digest = _sha256_of(path)
+    with _digests_lock:
+        if len(_digests) >= 64:
+            _digests.clear()
+        _digests[key] = digest
+    return digest
 
 
 def _sha256_of(path: Path, digest: Any = None) -> str:
@@ -2897,18 +2985,33 @@ def download_resume(
     on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
         or _jobs.resume_checkpoint_path(job, kind, step)
     if on_disk is not None and on_disk[0].exists():
-        return FileResponse(
-            on_disk[0],
-            media_type="application/octet-stream",
-            headers={
-                "content-disposition":
-                    f'attachment; filename="resume.{kind}.safetensors"',
-                "x-dscp-step": str(on_disk[1]),
-                # Worked out per request and not kept beside the file: the store
-                # rotates checkpoints and would leave the note behind.
-                "x-dscp-sha256": _sha256_of(on_disk[0]),
-            },
-        )
+        headers = {
+            "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',
+            "x-dscp-step": str(on_disk[1]),
+        }
+        # T12: a stage is sent its own blocks and the tensors of none, not the
+        # whole model and its moments - at 1-2B and P=3, 2 GB of weights and
+        # as much again of moments to every stage, over a relay an hour. One
+        # file a request, as the sync slice's, and the same bytes each time
+        # for the same point, so a cut fetch continues by range.
+        held = _jobs.held_by(job, node_id) if node_id else None
+        if held is not None:
+            part = _shard_dir(job_id) / f"resume-{node_id}-{kind}-{uuid.uuid4().hex[:8]}.safetensors"
+            try:
+                cut = stage_part_to(on_disk[0], part, held[0], held[1])
+            except (OSError, MergeError, SyncError) as exc:
+                # The store rotated it while it was read: the whole file, as before.
+                log.warning("resume part not cut", job_id=job_id, node_id=node_id, error=str(exc))
+                cut = None
+            if cut is not None:
+                headers["x-dscp-sha256"] = _sha256_of(part)
+                return FileResponse(
+                    part, media_type="application/octet-stream", headers=headers,
+                    background=BackgroundTask(lambda: part.unlink(missing_ok=True)),
+                )
+            part.unlink(missing_ok=True)
+        headers["x-dscp-sha256"] = _file_digest(on_disk[0])
+        return FileResponse(on_disk[0], media_type="application/octet-stream", headers=headers)
     try:
         blob, at = _jobs.resume_checkpoint(job, kind, step)
     except AdapterError as exc:
@@ -3696,14 +3799,17 @@ def _corpus_builder(job: Job, scratch: Path) -> list[str] | None:
     """
     if not job.dataset or not str(json.loads(job.dataset).get("source", "")).startswith("file:"):
         return None
-    # A job's `model_name` is used verbatim as a path under `models/`; here it
-    # is a name or it is not looked up.
-    if Path(job.model_name).name != job.model_name:
+    # A name, or a Hub id `org/name`; anything else is not looked up.
+    parts = Path(job.model_name).parts
+    if not 1 <= len(parts) <= 2 or Path(job.model_name).is_absolute() or ".." in parts:
         return None
     home = Path(os.environ.get("DSCP_HOME") or Path.home() / ".dscp")
-    # Where a worker on this machine keeps its models, said the way it says it.
+    # Where a worker on this machine keeps its models, said the way it says it,
+    # and looked up as it looks: a Hub id's own folder, or the copy kept under
+    # its basename (U19, `local_model_dir` in worker/src/main.rs).
     models = Path(os.environ.get("DSCP_MODEL_DIR") or home / "models").expanduser()
-    model_dir = models / job.model_name
+    exact = models / job.model_name
+    model_dir = exact if exact.exists() else models / parts[-1]
     if not any((model_dir / f).exists() for f in ("tokenizer.json", "tokenizer_config.json")):
         return None
     python = _python_with_transformers(home)
@@ -4028,7 +4134,7 @@ async def stream_events(request: Request) -> StreamingResponse:
     connection that is working perfectly.
     """
     return StreamingResponse(
-        events.hub().stream(request.is_disconnected),
+        events.hub().stream(),
         media_type="text/event-stream",
         headers={
             "cache-control": "no-cache",

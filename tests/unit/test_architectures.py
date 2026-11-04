@@ -310,3 +310,14 @@ def test_the_harness_runs_the_transformers_the_worker_installs() -> None:
     )
     assert pinned, "TRANSFORMERS_VERSION not found in worker/src/main.rs"
     assert transformers.__version__ == pinned.group(1)
+
+
+def test_the_image_installs_the_accelerate_the_worker_installs() -> None:
+    """Without accelerate the streaming loader falls back to `from_pretrained`,
+    and every test of it compares `from_pretrained` with itself (T8)."""
+    pinned = re.search(
+        r'const ACCELERATE_VERSION: &str = "([^"]+)"',
+        (REPO / "worker" / "src" / "main.rs").read_text(),
+    )
+    assert pinned, "ACCELERATE_VERSION not found in worker/src/main.rs"
+    assert f"accelerate=={pinned.group(1)}" in (REPO / "Dockerfile").read_text()

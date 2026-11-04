@@ -35,7 +35,7 @@ def test_a_pool_id_has_four_words(pool_id, expected):
 @pytest.mark.asyncio
 async def test_the_invite_and_pool_routes_show_the_same_words():
     from daemon.api import auth, orchestrator
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     pool = Pool(SEED, "lab", port=47615, host="127.0.0.1")
     orchestrator.reset_state()

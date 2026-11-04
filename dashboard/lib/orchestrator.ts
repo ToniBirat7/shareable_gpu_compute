@@ -114,6 +114,11 @@ export function runRank(job: Pick<Job, "state">): number {
  *  blip read as "no run with that id" and offered to forget a pairing (U9). */
 export const isGone = (e: unknown): boolean => e instanceof Error && e.message === "404";
 
+/** A job's own record without its answers, which a page watching it asked
+ *  for again at every event: up to 256 of 32,000 characters (D12b). The
+ *  answers are at `${jobUrl}/outputs`, asked for when their count changes. */
+export const jobUrl = (id: string) => `${V1}/jobs/${encodeURIComponent(id)}?outputs=false`;
+
 export const fetcher = (url: string) =>
   fetch(url, { headers: authHeaders() }).then((r) => {
     if (!r.ok) throw new Error(String(r.status));
@@ -161,7 +166,7 @@ export async function download(url: string, name: string): Promise<void> {
 }
 
 /** D13's continuous suspicion, not a boolean. Only `healthy` is dispatchable. */
-export type Health = "healthy" | "suspect" | "draining" | "yielded" | "migrating" | "unknown";
+type Health = "healthy" | "suspect" | "draining" | "yielded" | "unknown";
 
 export interface Worker {
   node_id: string;
@@ -206,7 +211,7 @@ export interface Fleet {
   })[];
 }
 
-export interface StageProgress {
+interface StageProgress {
   node_id: string;
   group: number;
   stage: number;
@@ -234,7 +239,7 @@ export interface StageProgress {
   sync_error?: string;
 }
 
-export interface StageLink {
+interface StageLink {
   role?: string;
   peer?: string;
   via?: string;
@@ -252,7 +257,7 @@ export interface GeneratedOutput {
 }
 
 /** One pipeline boundary, both ends' view merged by the orchestrator. */
-export interface Boundary {
+interface Boundary {
   group: number;
   boundary: number;
   nodes: { upstream?: string; downstream?: string };
@@ -268,7 +273,7 @@ export interface LossCurve {
   points: { step: number; loss: number }[];
 }
 
-export interface GroupThroughput {
+interface GroupThroughput {
   steps_s: number;
   samples_s: number;
   tokens_s: number;
@@ -282,7 +287,7 @@ export interface PlanStage {
   bytes_required: number;
 }
 
-export interface AdapterStatus {
+interface AdapterStatus {
   expected: string[];
   uploaded: string[];
   missing: string[];
@@ -297,7 +302,7 @@ export interface AdapterStatus {
   redundant_groups?: number[];
 }
 
-export interface SyncStatus {
+interface SyncStatus {
   enabled: boolean;
   // Present only when enabled. An orchestrator with no store reports the job's
   // sync as off, because there is nowhere to keep global weights.
@@ -389,8 +394,11 @@ export interface Job {
     // is to compare them.
     eval_losses?: Record<string, LossCurve>;
     boundaries?: Boundary[];
-    /** A `generate` job's answers, one per prompt, in prompt order. */
+    /** A `generate` job's answers, one per prompt, in prompt order; absent
+     *  from `jobUrl`'s answer, which leaves them out (D12b). */
     outputs?: GeneratedOutput[];
+    /** How many answers there are, with or without them. */
+    output_count?: number;
   };
   adapter: AdapterStatus;
   sync?: SyncStatus;
@@ -539,8 +547,8 @@ type Tone = "good" | "warn" | "crit" | "signal" | "hot" | "neutral";
 
 export function healthTone(h: Health): Tone {
   if (h === "healthy") return "good";
-  // Yielding and roaming are not failures (D13), so they must not look like one.
-  if (h === "yielded" || h === "migrating") return "warn";
+  // Yielding is not a failure (D13), so it must not look like one.
+  if (h === "yielded") return "warn";
   if (h === "draining" || h === "unknown") return "crit";
   return "hot";
 }
@@ -608,7 +616,7 @@ export interface DeviceSession {
   jobs: { job_id: string; group_id: number; joined_at: number; left_at: number | null }[];
 }
 
-export interface DeviceTotals {
+interface DeviceTotals {
   sessions: number;
   attached_seconds: number;
   credits: number;
@@ -637,7 +645,7 @@ export interface Device {
   live?: DeviceLive | null;
 }
 
-export interface DeviceLive {
+interface DeviceLive {
   health: Health;
   yield_reason: string;
   /** The run it holds a stage of, or null when it is waiting for one. */
@@ -662,7 +670,7 @@ export interface DeviceSessions {
  *  read facts that `GET /devices` publishes anyway - so there is nothing here
  *  worth sending to the server on every request.
  */
-export const PAIRED_KEY = "dscp.device";
+const PAIRED_KEY = "dscp.device";
 
 export function pairedDevice(): string | null {
   if (typeof window === "undefined") return null;

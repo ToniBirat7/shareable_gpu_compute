@@ -362,6 +362,67 @@ def test_a_rewound_stage_that_restarts_is_not_told_to_restart_again(monkeypatch)
     assert gid not in job.group_resume
 
 
+def test_the_curve_shows_what_a_rollback_trained_not_the_spike_it_undid(monkeypatch):
+    """`LossSeries.add` drops a step it has seen, so after a rewind the curve
+    kept the spiked values the rollback had undone, and every step trained
+    again was dropped as a resend (T18). Handed its resume point, the group's
+    curve forgets from there; and a `done` event's losses land on their own
+    steps, not from step 0."""
+    reg = pool()
+    q = JobQueue(reg)
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    gid = job.progress.stages[node].group_id
+    group = sorted(n for n, s in job.progress.stages.items() if s.group_id == gid)
+    _rewindable(monkeypatch, 8)
+    for n in job.progress.stages:
+        q.record_progress(job, n, [{"event": "ready"}], at=300.0)
+    for n in group:
+        q.record_progress(job, n, [{"event": "step", "step": k, "loss": 2.0} for k in range(14)], at=300.0)
+    _spike(q, job, node, 14)
+    _dispatcher(q, reg).tick(now=400.0)
+    for n in group:
+        assert q.assignment_for(n, reg, at=400.0).resume_step == 8
+    for n in group:
+        q.record_progress(job, n, [{"event": "ready"}] + [
+            {"event": "step", "step": k, "loss": 1.5} for k in range(8, 12)
+        ], at=410.0)
+    curve = dict(job.progress.losses[gid].points)
+    assert [curve[k] for k in range(8)] == [2.0] * 8
+    assert [curve[k] for k in range(8, 12)] == [1.5] * 4, curve
+    assert 14 not in curve and 13 not in curve, "the spike outlived its rollback"
+
+    q.record_progress(job, node, [{"event": "done", "steps": 6, "first_step": 8,
+                                   "losses": [1.5, 1.5, 1.5, 1.5, 1.25, 1.0]}], at=420.0)
+    curve = dict(job.progress.losses[gid].points)
+    assert (curve[12], curve[13]) == (1.25, 1.0) and curve[0] == 2.0
+
+
+def test_a_rewound_curve_is_stored_as_it_reads(tmp_path):
+    """The store appended only past what it had written, so the points trained
+    again after a rewind were never stored, and the stored curve kept the old."""
+    from daemon.scheduler.progress import LossSeries
+    from daemon.store.sqlite import Store
+
+    store = Store(tmp_path / "s.db")
+    reg = pool()
+    q = JobQueue(reg, store)
+    job = _job(q)
+    gid = next(iter(job.progress.stages.values())).group_id
+    series = job.progress.losses.setdefault(gid, LossSeries())
+    for k in range(10):
+        series.add(k, 2.0)
+    store.save_progress(job)
+    assert series.rewind(6)
+    for k in range(6, 8):
+        series.add(k, 1.0)
+    store.save_progress(job)
+    rows = store._db.execute(
+        "SELECT step, loss FROM losses WHERE job_id = ? AND group_id = ? AND kind = 'train' ORDER BY step",
+        (job.job_id, gid)).fetchall()
+    assert [(r["step"], r["loss"]) for r in rows] == [(k, 2.0) for k in range(6)] + [(6, 1.0), (7, 1.0)]
+
+
 def test_a_healthy_job_is_not_rolled_back():
     reg = pool()
     q = JobQueue(reg)
@@ -642,3 +703,48 @@ def test_a_checkpoint_whose_file_is_gone_is_absent_not_empty(tmp_path):
 
     with pytest.raises(AdapterError):
         q.resume_checkpoint(job)
+
+
+def _leased(monkeypatch):
+    """A job with a corpus and a lease for each of its groups (D25)."""
+    q = JobQueue(pool())
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    group = job.progress.stages[node].group_id
+    _rewindable(monkeypatch, 10)
+    q.note_corpus(job, {"windows": 100_000, "seed": 5})
+    if job.sync_every <= 0:
+        job.sync_every = 20
+    lease = q.lease_for(job, group, node, at=300.0)
+    assert lease is not None
+    return q, job, node, group, lease
+
+
+def test_a_leased_rollback_retires_windows_inside_its_lease_only(monkeypatch):
+    """The trainer skips no further than its lease's end, so the windows
+    recorded as skipped are the lease's, not the run's from step 0 (T6b)."""
+    q, job, node, group, lease = _leased(monkeypatch)
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=5000)
+
+    sched = q._schedules[job.job_id]
+    assert 0 < sched.done() <= lease.end - lease.start
+
+
+def test_a_leased_rollback_s_skip_goes_with_its_lease(monkeypatch):
+    """A skip is an offset into the lease it was set in, and it was never
+    cleared: every later resume stepped past the head of whatever lease the
+    group then held (T6b)."""
+    q, job, node, group, lease = _leased(monkeypatch)
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    assert job.group_skip == {group: 50}
+
+    q.renew_leases_for_completed_groups(job, [group], at=400.0)
+    assert group not in job.group_skip
+
+    _spike(q, job, node, 45)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    assert job.group_skip == {group: 50}
+    q.release_lease(job, group)
+    assert group not in job.group_skip

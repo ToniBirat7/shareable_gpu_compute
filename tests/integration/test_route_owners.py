@@ -48,6 +48,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("POST", f"{V1}/workers/heartbeat"): DEVICE,
     ("POST", f"{V1}/workers/link"): DEVICE,
     ("POST", f"{V1}/workers/port"): DEVICE,
+    ("POST", f"{V1}/workers/unreached"): DEVICE,
     ("GET", f"{V1}/workers/{{node_id}}/probe-targets"): DEVICE,
     ("POST", f"{V1}/workers/{{node_id}}/reachable"): DEVICE,
     ("GET", f"{V1}/workers/{{node_id}}/assignment"): DEVICE,
@@ -111,7 +112,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", "/v1/models"): PERSON,
     # ── the campus model mirror, which every worker fetches its model from ──
     ("GET", "/mirror/api/models/{org}/{model}"): DEVICE,
-    ("GET", "/mirror/{org}/{model}/resolve/main/{filename}"): DEVICE,
+    ("GET", "/mirror/{org}/{model}/resolve/{revision}/{filename}"): DEVICE,
     ("GET", "/mirror/status"): DEVICE,
     # ── read by a page before anybody has signed in ──
     ("GET", "/health"): ANYONE,
@@ -132,6 +133,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("GET", f"{V1}/jobs"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/timeline"): ANYONE,
+    ("GET", f"{V1}/jobs/{{job_id}}/outputs"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/eval"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/credits"): ANYONE,
     ("GET", f"{V1}/jobs/{{job_id}}/participants"): ANYONE,

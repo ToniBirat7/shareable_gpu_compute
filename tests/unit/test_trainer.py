@@ -2085,10 +2085,51 @@ def test_the_streaming_loader_is_skipped_for_a_from_scratch_run(monkeypatch, tmp
         trainer, "_load_stage_streaming",
         lambda *a, **k: called.append(1) or (Tiny(), Tiny().layers, 4),
     )
+    monkeypatch.setattr(trainer, "_scratch_stage", lambda *a, **k: None)
     monkeypatch.setattr(trainer, "_from_scratch", lambda *a, **k: Tiny())
     monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
     trainer.load_stage(tmp_path, torch.device("cpu"), 0, 4, "bfloat16", init="random")
     assert not called, "the streaming loader read a checkpoint for a scratch run"
+
+
+def test_a_from_scratch_stage_holds_only_its_part_and_agrees_with_every_split(tmp_path, monkeypatch):
+    """`--init random` built the whole model in host RAM on every stage (T15):
+    a 2B pre-train at float32 is 8 GB, on a machine with 7. A stage now makes
+    only what it holds, and a layer comes out the same whatever split it is in,
+    because DiLoCo averages the groups from the first interval."""
+    pytest.importorskip("accelerate")
+    from transformers import LlamaConfig
+
+    LlamaConfig(
+        hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=4,
+        num_key_value_heads=2, vocab_size=128, tie_word_embeddings=True,
+    ).save_pretrained(tmp_path)
+    monkeypatch.setattr("daemon.models.cache.touch", lambda *a, **k: None)
+    cpu = torch.device("cpu")
+    before = torch.get_rng_state()
+    whole, _, total = trainer.load_stage(tmp_path, cpu, 0, 4, "float32", init="random")
+    assert torch.equal(torch.get_rng_state(), before), "the run's generator was drawn from"
+    assert total == 4
+
+    head, _, _ = trainer.load_stage(tmp_path, cpu, 0, 2, "float32", init="random")
+    middle, mlayers, _ = trainer.load_stage(tmp_path, cpu, 1, 3, "float32", init="random")
+    tail, _, _ = trainer.load_stage(tmp_path, cpu, 2, 4, "float32", init="random")
+    w = dict(whole.named_parameters())
+    for stage, held in ((head, (0, 1)), (middle, (1, 2)), (tail, (2, 3))):
+        mine = {n: p for n, p in stage.named_parameters() if not p.is_meta}
+        for n, p in mine.items():
+            assert torch.equal(p, w[n]), n
+        assert {int(n.split(".")[2]) for n in mine if ".layers." in n} == set(held)
+    # A middle stage embeds and decodes nothing, so it holds neither.
+    assert middle.get_input_embeddings().weight.is_meta
+    assert isinstance(mlayers[0], nn.Identity) and isinstance(mlayers[3], nn.Identity)
+    # The tied head is the embedding the first stage starts from.
+    assert torch.equal(tail.get_output_embeddings().weight, head.get_input_embeddings().weight)
+    # The family's own init: a norm at one, a projection at its range.
+    q = w["model.layers.1.self_attn.q_proj.weight"]
+    assert torch.equal(w["model.norm.weight"], torch.ones(32))
+    assert 0.01 < q.std().item() < 0.03
+    assert not torch.equal(q, w["model.layers.2.self_attn.q_proj.weight"])
 
 
 # ───────────────────────── the generators ─────────────────────────
@@ -2167,6 +2208,43 @@ def test_a_checkpoint_writes_its_generators_beside_the_shard(tmp_path, model):
     rng.unlink()
     trainer._write_adapter(model, args, step=21, checkpoint=False)
     assert not rng.exists()
+
+
+def test_the_spike_detector_resumes_where_its_checkpoint_left_it(tmp_path, model):
+    """It restarted its EMA and its 50-step warmup at every launch, so for 50
+    steps after each nightly wake only a NaN was seen (T19). Its baseline goes
+    beside the shard, and comes back only on a resume at or after the step it
+    was written at: a rewind's weights are not the ones it describes."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from daemon.scheduler.spike import SpikeDetector
+
+    args = SimpleNamespace(
+        adapter_out=str(tmp_path / "stage0.safetensors"),
+        job_id="j", stage_idx=0, mode="lora", model_dir="m",
+        lora_rank=4, lora_alpha=8, lora_target_names=[],
+        layer_start=0, layer_end=1,
+    )
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8)
+    seen = SpikeDetector(threshold=3.0, warmup=50)
+    for i in range(80):
+        seen.observe(i, 2.0)
+    trainer._write_adapter(model, args, step=79, checkpoint=True, detector=seen)
+    saved = _json.loads((tmp_path / "stage0.rng.json").read_text())["spike"]
+    assert saved["step"] == 79 and saved["seen"] == 80
+
+    woke = SpikeDetector(threshold=3.0, warmup=50)
+    assert trainer.restore_detector(woke, saved, SimpleNamespace(start_step=80, skip_steps=0))
+    assert (woke.seen, woke.ema) == (80, seen.ema)
+    # Past its warmup at once: a jump the first step after the wake is seen.
+    assert woke.observe(80, 9.0) is not None
+    for after in (SimpleNamespace(start_step=60, skip_steps=0),   # a rewind
+                  SimpleNamespace(start_step=80, skip_steps=20)):  # a spike's rollback
+        fresh = SpikeDetector(threshold=3.0, warmup=50)
+        assert not trainer.restore_detector(fresh, saved, after)
+        assert fresh.seen == 0
+    assert not trainer.restore_detector(SpikeDetector(), {"step": "x"}, SimpleNamespace(start_step=80))
 
 
 def test_the_scan_guard_is_sized_on_the_holdout_and_not_on_the_lease():
@@ -2285,7 +2363,10 @@ def test_a_streamed_stage_computes_what_from_pretrained_does(tmp_path):
     AutoModelForCausalLM.from_config(cfg).save_pretrained(out, safe_serialization=True)
     (out / "config.json").write_text(json.dumps(cfg.to_dict()))
 
-    streamed, _, _ = trainer.load_stage(out, torch.device("cpu"), 0, 2, "bfloat16")
+    # The stream itself: `load_stage` falls back to `from_pretrained` without
+    # accelerate, and this compared `from_pretrained` with itself (T8).
+    pytest.importorskip("accelerate", reason="the streaming loader builds on meta through it")
+    streamed, _, _ = trainer._load_stage_streaming(out, torch.device("cpu"), 0, 2, "bfloat16")
     reference = AutoModelForCausalLM.from_pretrained(
         out, dtype=torch.bfloat16, attn_implementation=trainer.ATTENTION_IMPL).eval()
     assert {k: v.dtype for k, v in streamed.named_buffers()} == {
@@ -2576,3 +2657,76 @@ def test_a_checkpoint_lands_where_a_resume_looks_for_its_moments():
     assert due(0, 40, 20, 0) == [19]
     assert due(0, 40, 0, 10) == []
 
+
+
+def test_a_rollback_s_skip_stops_at_the_end_of_its_lease():
+    """200 steps of skip against a 20-step lease wrapped it ten times and read
+    epoch e+10's positions (T6b)."""
+    skip = trainer.skipped_into_lease
+    # Eighty positions a lease, twenty into it.
+    assert skip(20, 16, 80) == 36
+    assert skip(20, 800, 80) == 80
+    assert skip(80, 40, 80) == 80
+    assert skip(20, 0, 80) == 20
+
+
+@pytest.mark.parametrize("model_type,extra,legacy", [
+    ("qwen3_moe", {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 16,
+                   "decoder_sparse_step": 1}, False),
+    ("qwen2_moe", {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 16,
+                   "shared_expert_intermediate_size": 32, "decoder_sparse_step": 1}, False),
+    ("mixtral", {"num_local_experts": 4, "num_experts_per_tok": 2}, True),
+])
+def test_a_streamed_moe_stage_reads_a_checkpoint_of_one_tensor_per_expert(
+    tmp_path, model_type, extra, legacy,
+):
+    """transformers 5 holds an MoE layer's experts fused, `gate_up_proj` of
+    [experts, 2 x intermediate, hidden] and `down_proj`, while a checkpoint on
+    the Hub keeps one tensor per expert and, for Mixtral, the older module
+    names. The streamed loader matched keys one to one, so not one expert was
+    loaded (T8)."""
+    import json
+
+    from safetensors.torch import save_file
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.for_model(
+        model_type, vocab_size=128, hidden_size=32, intermediate_size=64,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=256, **extra,
+    )
+    torch.manual_seed(0)
+    fused = AutoModelForCausalLM.from_config(cfg).state_dict()
+    if not any(k.endswith("experts.gate_up_proj") for k in fused):
+        pytest.skip("this transformers keeps experts as modules")
+    names = ("w1", "w3", "w2") if legacy else ("gate_proj", "up_proj", "down_proj")
+    hub: dict[str, torch.Tensor] = {}
+    for k, v in fused.items():
+        if k.endswith("experts.gate_up_proj"):
+            pre = k[: -len("gate_up_proj")]
+            half = v.shape[1] // 2
+            for e in range(v.shape[0]):
+                hub[f"{pre}{e}.{names[0]}.weight"] = v[e, :half].clone()
+                hub[f"{pre}{e}.{names[1]}.weight"] = v[e, half:].clone()
+        elif k.endswith("experts.down_proj"):
+            pre = k[: -len("down_proj")]
+            for e in range(v.shape[0]):
+                hub[f"{pre}{e}.{names[2]}.weight"] = v[e].clone()
+        else:
+            hub[k] = v.clone()
+    if legacy:
+        hub = {k.replace(".mlp.", ".block_sparse_moe."): v for k, v in hub.items()}
+    out = tmp_path / model_type
+    out.mkdir()
+    save_file({k: v.contiguous() for k, v in hub.items()}, str(out / "model.safetensors"))
+    (out / "config.json").write_text(json.dumps(cfg.to_dict()))
+
+    pytest.importorskip("accelerate", reason="the streaming loader builds on meta through it")
+    streamed, _, _ = trainer._load_stage_streaming(out, torch.device("cpu"), 0, 2, "float32")
+    reference = AutoModelForCausalLM.from_pretrained(
+        out, dtype=torch.float32, attn_implementation=trainer.ATTENTION_IMPL).eval()
+    for k, v in reference.state_dict().items():
+        assert torch.equal(streamed.state_dict()[k], v), k
+    ids = torch.arange(40).remainder(128).unsqueeze(0)
+    with torch.no_grad():
+        assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)

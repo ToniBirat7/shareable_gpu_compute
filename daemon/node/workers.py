@@ -192,6 +192,8 @@ class WorkerRegistry:
         self._uplink: dict[str, deque[float]] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
+        # Pairs whose probe found no path (S11), until one is measured.
+        self._unreached: set[tuple[str, str]] = set()
         # (src, dst) -> which of dst's addresses the measurement went to, what
         # kind of path that is, and when. What turns "a link" into "the cable"
         # when the dialler's candidates are ordered, and what lets a probe that
@@ -502,6 +504,7 @@ class WorkerRegistry:
         """
         if mb_s <= 0:
             raise ValueError("throughput must be positive; absence is not zero")
+        self._unreached.discard((src, dst))
         now = time.monotonic() if at is None else at
         kind = via_kind or "unknown"
         prev = self._paths.get((src, dst))
@@ -622,6 +625,20 @@ class WorkerRegistry:
         log.info("port probed", src=src, dst=dst, port=port, open=ok)
 
     @guarded
+    def record_unreached(self, src: str, dst: str) -> None:
+        """`src` probed `dst` and no path answered as `dst` (S11).
+
+        It was printed and dropped, and a pair never measured is assumed
+        usable, so two laptops on Wi-Fi with client isolation were planned
+        across a boundary that could never connect. Closed on every port a
+        boundary could use, as a machine the coordinator cannot dial is, so
+        the solver makes `dst` the end that dials or keeps them apart; until a
+        probe of the pair gets through. A port measured open stays open.
+        """
+        self._unreached.add((src, dst))
+        log.info("link probe found no path", src=src, dst=dst)
+
+    @guarded
     def links(self) -> dict[tuple[str, str], float]:
         return dict(self._links)
 
@@ -643,6 +660,13 @@ class WorkerRegistry:
                 seen = out.setdefault((src, dst), {})
                 for j in range(DATA_PORTS):
                     seen.setdefault(worker.port + j, False)
+        for src, dst in self._unreached:
+            worker = self._workers.get(dst)
+            if worker is None or src not in self._workers:
+                continue
+            seen = out.setdefault((src, dst), {})
+            for j in range(DATA_PORTS):
+                seen.setdefault(worker.port + j, False)
         return out
 
     @guarded

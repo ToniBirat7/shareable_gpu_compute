@@ -25,7 +25,7 @@ Two HTTP paths, shaped like the Hub's, because `daemon/models/fetch.py` already
 speaks them and `DSCP_MODEL_MIRROR` already points it somewhere else:
 
     GET  <base>/api/models/<org>/<model>?blobs=true
-    GET  <base>/<org>/<model>/resolve/main/<file>      (with Range)
+    GET  <base>/<org>/<model>/resolve/<rev>/<file>     (with Range; main or the listing's sha)
 
 So a worker needs no new code path to use the mirror, and the mirror needs no
 protocol of its own. Setting `DSCP_MODEL_MIRROR=http://orchestrator:8000/mirror`
@@ -73,8 +73,8 @@ from daemon.models.fetch import (
     FetchError,
     File,
     fetch,
-    manifest,
 )
+from daemon.models.fetch import listing as fetch_listing
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -163,6 +163,17 @@ def cached_manifest(repo: str) -> list[File]:
         raise MirrorError(f"{path} is not a usable manifest: {exc}") from exc
 
 
+def cached_revision(repo: str) -> str:
+    """The commit the cached copy is of, or "" for one fetched before that was kept."""
+    path = _model_dir(repo) / MANIFEST
+    try:
+        got = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    revision = got.get("revision", "") if isinstance(got, dict) else ""
+    return revision if isinstance(revision, str) else ""
+
+
 def listing(repo: str) -> dict[str, Any]:
     """The Hub's `?blobs=true` answer, from the cache or from upstream.
 
@@ -171,13 +182,17 @@ def listing(repo: str) -> dict[str, Any]:
     every byte of the model.
     """
     files = cached_manifest(repo)
+    revision = cached_revision(repo)
     where = "cache"
     if not files:
-        files = manifest(repo, upstream())   # raises FetchError with the reason
+        revision, files = fetch_listing(repo, upstream())   # raises FetchError with the reason
         where = "upstream"
     log.info("mirror served a manifest", repo=repo, source=where, files=len(files))
     return {
         "id": repo,
+        # The commit its files are of, so a worker fetches them at it (T13b);
+        # left out where the mirror's copy predates recording one.
+        **({"sha": revision} if revision else {}),
         "siblings": [
             {
                 "rfilename": f.name,

@@ -108,6 +108,8 @@ holds_links() {
 roots() {
   tab=$(printf '\t')
   mounted | while IFS="$tab" read -r kb at; do
+    # A /tmp of its own is a disk, often a roomy one, and emptied at boot.
+    case "$at" in /tmp/dscp|/var/tmp/dscp) continue ;; esac
     [ -d "$(dirname "$at")/Windows/System32" ] || printf '%s\t%s\n' "$kb" "$at"
   done
 }
@@ -178,15 +180,15 @@ if [ -n "${DSCP_DIST:-}" ]; then
   cp "$DSCP_DIST/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig" 2>/dev/null || true
 else
   command -v curl >/dev/null 2>&1 || die "curl is needed to download the release"
+  # "latest" through the download redirect rather than the API, which allows
+  # 60 requests an hour per address: a lab behind one NAT installs more.
   version="${DSCP_VERSION:-}"
-  if [ -z "$version" ]; then
-    say "==> finding the latest release"
-    version=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-    [ -n "$version" ] || die "could not work out the latest version; set DSCP_VERSION"
+  if [ -n "$version" ]; then
+    base="https://github.com/$REPO/releases/download/$version"
+  else
+    base="https://github.com/$REPO/releases/latest/download"
   fi
-  base="https://github.com/$REPO/releases/download/$version"
-  say "==> downloading $asset $version"
+  say "==> downloading $asset ${version:-(latest)}"
   curl -fsSL "$base/$asset" -o "$tmp/$asset" || die "download failed"
   curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null || true
   curl -fsSL "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig" 2>/dev/null || true
@@ -222,36 +224,111 @@ refuse() {
 
 [ -f "$tmp/SHA256SUMS" ] || refuse "this release has no SHA256SUMS"
 
-if [ -f "$tmp/SHA256SUMS" ] && [ -n "$PUBKEY" ]; then
-  if [ ! -f "$tmp/SHA256SUMS.sig" ]; then
-    refuse "this release is not signed (no SHA256SUMS.sig). Releases published
-       before signing existed, v0.1.0 among them, are in this state."
-  elif ! command -v openssl >/dev/null 2>&1; then
-    refuse "openssl is not installed, so the signature cannot be checked."
-  elif [ "$(openssl version | awk '{print $2}' | cut -d. -f1)" -lt 3 ] 2>/dev/null; then
-    # -rawin is how openssl verifies Ed25519, which has no separate pre-hash
-    # step, and it arrived in 3.0. Checked by version rather than by reading
-    # the error text, so that a genuine bad signature below is unambiguous
-    # instead of being one string match away from "old openssl, carry on".
-    refuse "this openssl cannot verify Ed25519 (needs 3.0 or newer):
-       $(openssl version)"
-  else
-    printf '%s\n' "$PUBKEY" > "$tmp/release-key.pub"
-    if openssl pkeyutl -verify -pubin -inkey "$tmp/release-key.pub" -rawin \
-         -in "$tmp/SHA256SUMS" -sigfile "$tmp/SHA256SUMS.sig" >/dev/null 2>&1; then
-      say "    signature ok"
-    else
-      # Deliberately not routed through `refuse`. Every other failure here is
-      # something absent; this one is something present and wrong, and it is
-      # the only case where DSCP_INSECURE=1 is precisely the wrong response.
-      die "SIGNATURE VERIFICATION FAILED for SHA256SUMS.
+# Ed25519 per RFC 8032 section 6, its reference code nearly verbatim, for an
+# openssl older than 3 (Ubuntu 20.04, Debian 11, RHEL 8), which cannot verify
+# it. The same embedded key, so a machine with an old openssl is not left with
+# DSCP_INSECURE=1 as its only way in. Exit 0 good, 1 bad, anything else could
+# not check.
+ed25519_verify() {  # <public key PEM> <message> <signature>
+  "$py" - "$@" <<'PY'
+import base64, hashlib, sys
+p = 2**255 - 19
+q = 2**252 + 27742317777372353535851937790883648493
+def inv(x): return pow(x, p - 2, p)
+d = -121665 * inv(121666) % p
+sqrt_m1 = pow(2, (p - 1) // 4, p)
+def add(P, Q):
+    A, B = (P[1] - P[0]) * (Q[1] - Q[0]) % p, (P[1] + P[0]) * (Q[1] + Q[0]) % p
+    C, D = 2 * P[3] * Q[3] * d % p, 2 * P[2] * Q[2] % p
+    E, F, G, H = B - A, D - C, D + C, B + A
+    return (E * F, G * H, F * G, E * H)
+def mul(s, P):
+    Q = (0, 1, 1, 0)
+    while s > 0:
+        if s & 1: Q = add(Q, P)
+        P = add(P, P)
+        s >>= 1
+    return Q
+def equal(P, Q):
+    return (P[0] * Q[2] - Q[0] * P[2]) % p == 0 and (P[1] * Q[2] - Q[1] * P[2]) % p == 0
+def recover_x(y, sign):
+    if y >= p: return None
+    x2 = (y * y - 1) * inv(d * y * y + 1)
+    if x2 == 0: return None if sign else 0
+    x = pow(x2, (p + 3) // 8, p)
+    if (x * x - x2) % p != 0: x = x * sqrt_m1 % p
+    if (x * x - x2) % p != 0: return None
+    if (x & 1) != sign: x = p - x
+    return x
+def decompress(b):
+    y = int.from_bytes(b, "little")
+    sign, y = y >> 255, y & ((1 << 255) - 1)
+    x = recover_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % p)
+gy = 4 * inv(5) % p
+G = (recover_x(gy, 0), gy, 1, recover_x(gy, 0) * gy % p)
+pem = open(sys.argv[1]).read().split("-----")[2]
+der = base64.b64decode("".join(pem.split()))
+if len(der) != 44 or der[:12] != bytes.fromhex("302a300506032b6570032100"): sys.exit(3)
+public, msg, sig = der[12:], open(sys.argv[2], "rb").read(), open(sys.argv[3], "rb").read()
+A, R = decompress(public), decompress(sig[:32]) if len(sig) == 64 else None
+if A is None or R is None: sys.exit(1)
+s = int.from_bytes(sig[32:], "little")
+if s >= q: sys.exit(1)
+h = int.from_bytes(hashlib.sha512(sig[:32] + public + msg).digest(), "little") % q
+sys.exit(0 if equal(mul(s, G), add(R, mul(h, A))) else 1)
+PY
+}
+
+bad_signature() {
+  # Deliberately not routed through `refuse`. Every other failure here is
+  # something absent; this one is something present and wrong, and it is the
+  # only case where DSCP_INSECURE=1 is precisely the wrong response.
+  die "SIGNATURE VERIFICATION FAILED for SHA256SUMS.
 
        This is not a slow network or a truncated download. Either this release
        was signed by a different key than the one this installer carries, or
        the release assets have been altered. Nothing has been installed.
 
        Report it before retrying."
+}
+
+# -rawin is how openssl verifies Ed25519, which has no separate pre-hash step,
+# and it arrived in 3.0. Checked by version rather than by reading the error
+# text, so that a genuine bad signature is unambiguous instead of being one
+# string match away from "old openssl, carry on".
+new_openssl() {
+  command -v openssl >/dev/null 2>&1 &&
+    [ "$(openssl version | awk '{print $2}' | cut -d. -f1)" -ge 3 ] 2>/dev/null
+}
+# RHEL 8 keeps its Python at platform-python, with no python3 on the PATH.
+py=$(command -v python3 2>/dev/null || true)
+[ -n "$py" ] || [ ! -x /usr/libexec/platform-python ] || py=/usr/libexec/platform-python
+
+if [ -f "$tmp/SHA256SUMS" ] && [ -n "$PUBKEY" ]; then
+  printf '%s\n' "$PUBKEY" > "$tmp/release-key.pub"
+  if [ ! -f "$tmp/SHA256SUMS.sig" ]; then
+    refuse "this release is not signed (no SHA256SUMS.sig). Releases published
+       before signing existed, v0.1.0 among them, are in this state."
+  elif new_openssl; then
+    if openssl pkeyutl -verify -pubin -inkey "$tmp/release-key.pub" -rawin \
+         -in "$tmp/SHA256SUMS" -sigfile "$tmp/SHA256SUMS.sig" >/dev/null 2>&1; then
+      say "    signature ok"
+    else
+      bad_signature
     fi
+  elif [ -n "$py" ]; then
+    rc=0
+    ed25519_verify "$tmp/release-key.pub" "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.sig" || rc=$?
+    case $rc in
+      0) say "    signature ok (checked with python, this openssl is older than 3)" ;;
+      1) bad_signature ;;
+      *) refuse "the signature could not be checked: no openssl 3, and $py failed" ;;
+    esac
+  else
+    refuse "the signature cannot be checked: that needs openssl 3.0 or newer, or
+       python3, and this machine has neither.
+       $(openssl version 2>/dev/null || echo 'openssl: not installed')"
   fi
 elif [ -z "$PUBKEY" ]; then
   refuse "this installer has no release key compiled in
@@ -273,23 +350,33 @@ if [ -n "$root" ]; then
   mkdir -p "$root" || die "cannot create $root"
   ln -s "$root" "$link" || die "cannot link $link to $root"
 fi
-mkdir -p "$BIN_DIR" "$DSCP_HOME"
 chmod +x "$tmp/$asset"
-mv "$tmp/$asset" "$BIN_DIR/dscp-worker"
+# Run before anything is put in place: a signed binary for the wrong target,
+# or one this machine's loader refuses, must not replace the one that works.
+ran=$("$tmp/$asset" version 2>&1) || die "the downloaded binary does not run on this machine:
+       $ran
+       Nothing has been installed."
+mkdir -p "$BIN_DIR" "$DSCP_HOME"
+# Staged beside the binary and renamed over it: /tmp is often another
+# filesystem, so a plain mv is a copy, and an agent running from this binary
+# (`upgrade` says to re-run the installer) could start a half-written one.
+staged="$BIN_DIR/.dscp-worker.new"
+trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT INT TERM
+cp "$tmp/$asset" "$staged" || die "cannot write $staged"
+mv -f "$staged" "$BIN_DIR/dscp-worker" || die "cannot replace $BIN_DIR/dscp-worker"
 # `dscp` is the name (D36: the binary is the coordinator too, not only a
 # worker). The file keeps its old name, because every unit, script and running
 # `upgrade` already names it; the new name points at it.
 ln -sf dscp-worker "$BIN_DIR/dscp"
 
 say ""
-say "    binary   $BIN_DIR/dscp  (also as dscp-worker)"
+say "    binary   $BIN_DIR/dscp  (also as dscp-worker), $ran"
 if [ -n "$root" ]; then
   say "    home     $root  ($(gb "$(free_kb "$root")") free; $link points at it)"
   say "             to keep it somewhere else: dscp storage move <folder>"
 else
   say "    home     $DSCP_HOME"
 fi
-"$BIN_DIR/dscp-worker" 2>&1 | head -0 || true
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

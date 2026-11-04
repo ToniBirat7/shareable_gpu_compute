@@ -166,9 +166,9 @@ A machine never joins a pool because something on the network said it was one.
   The code carries authority, so a forged answer from the network costs a refusal and never an invitation; with no terminal to ask at, it refuses and says to give the link or `--at`.
 - **Rungs 4 and 5, built 2026-10-30** (`worker/src/discovery.rs`, `daemon/first_contact.py`): after rung 3, `dscp join <code>` asks the cable, then mDNS, about 350 ms each, and with nothing found says what every rung found.
   The cable: `DSCP-DISCOVER/1 cable` to `ff02::1` on each wired interface, port 47615 over UDP; a coordinator answers `DSCP-COORDINATOR/1 <port>` only to a query that reached that group on a wired interface (its socket is bound to the group with the interface as scope, so a query on Wi-Fi or sent unicast reaches nothing).
-  mDNS: a one-shot PTR query for `_dscp._tcp.local` to `ff02::fb` port 5353 on every interface the worker uses, answered to the asker with an SRV that names the port; the socket shares 5353 with avahi.
+  mDNS: a one-shot PTR query for `_dscp._tcp.local` to `ff02::fb` port 5353 on every interface the worker uses, answered to the asker with an SRV that names the port; the socket shares 5353 with avahi. With nothing heard over IPv6 it asks 224.0.0.251 the same way, which the coordinator answers on every IPv4 address it uses, so a network with IPv6 off still finds the pool (S16).
   A reply carries no secret. The address it came from is dialled with its interface (`first-contact.dscp.invalid`, resolved by the worker to the scoped link-local address, since a URL cannot carry a zone), and the same proof and four words as rung 3 come before the code is sent.
-  The packages' firewall profiles open UDP 47615 and 5353 beside the TCP block.
+  The packages' firewall profiles open UDP 47615 and 5353 beside the TCP block, the Windows installer's rule included; a coordinator installed by curl opens nothing, so `coordinator invite` prints the command for the ufw or firewalld it sees (S18).
   `tests/integration/test_join_cable.sh`, two namespaces with a wire and a second link: found over the cable and nothing sent before yes, a typed yes joins, no answer on the second link, found by mDNS with no wire, a forged pool refused before the code is sent, a silent network in about 2 s.
   Not yet crossed a real cable between two machines.
 - **The `dscp://` scheme, built 2026-10-14** (`DESKTOP_APP.md`): it fills the desktop app's Join card with the link, and a person presses Join.
@@ -203,6 +203,9 @@ The handover is not built: D37's `takeover` and `reclaim` move the pool.
   Steps, not a percentage: the minutes are pip's downloads, which nothing outside pip can measure.
   The pool's page cannot show it: the agent builds before it registers, so the coordinator does not know the machine yet.
   A stop during the build ends pip within a second and reads as stopped, not as `runtime-failed`.
+  **2026-11-05 (S12, S13)**: a failed build names its cause from pip's last lines and keeps all of pip's output in `logs/pip.log`.
+  The agent stays up and tries again after 10 min, doubling to 6 h, so `Restart=always` never rebuilds a runtime every 30 s.
+  A runtime off this release's torch or transformers pins is rebuilt beside the old one at start, and if that fails the old one keeps training under `runtime-behind`.
 - **`datasets` and everything a corpus build imports are in the runtime**, checked by the same self-check that imports `transformers` today.
   **Built 2026-10-08**: `datasets` 5.1.0 in every new runtime, and added in place by the agent to one built before (beside the cipher, on the same thread); a Hub dataset streamed from a fresh runtime in a container. Not in the self-check, so an older runtime is not rebuilt whole for it.
 - **The coordinator does not mirror wheels (decided 2026-10-11, the owner's word).**

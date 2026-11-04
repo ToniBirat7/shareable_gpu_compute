@@ -586,8 +586,11 @@ fn claim_base(at: &str) -> String {
 fn unanswered(tried: &[String]) -> String {
     format!(
         "none of the link's addresses answered as its pool:\n{}\nIs this machine on the same \
-         network as the coordinator, and is the coordinator running?",
-        tried.join("\n")
+         network as the coordinator, is the coordinator running, and does a firewall on its \
+         machine let TCP {PORT} in? (`dscp coordinator invite` there prints the command that \
+         opens it.)",
+        tried.join("\n"),
+        PORT = crate::coordinator::PORT,
     )
 }
 
@@ -756,8 +759,10 @@ pub fn join(args: &[String]) -> Result<(), String> {
                     return Err(format!(
                         "no coordinator was found (link: not supplied; known coordinator: none; \
                          campus DNS: no {SRV_NAME} record; cable: {cable}; \
-                         mDNS: no _dscp._tcp.local answer). Give this machine the join link or use --at with \
-                         the coordinator's address."
+                         mDNS: no _dscp._tcp.local answer). A firewall on the coordinator's machine that \
+                         blocks UDP {PORT} and 5353 hides it from the cable and mDNS. Give this machine the \
+                         join link or use --at with the coordinator's address.",
+                        PORT = crate::coordinator::PORT,
                     ));
                 };
                 at
@@ -927,6 +932,8 @@ mod tests {
         ]);
         assert!(said.contains("http://10.0.0.5:47615: unreachable (Connection refused)"));
         assert!(said.contains("http://100.64.0.2:47615: it is another pool"));
+        // A coordinator installed by curl opened nothing in its firewall.
+        assert!(said.contains("firewall") && said.contains("TCP 47615"), "{said}");
     }
 
     #[test]

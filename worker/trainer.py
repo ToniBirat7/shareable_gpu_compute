@@ -38,6 +38,7 @@ import json
 import math
 import os
 import random
+import re
 import signal
 import sys
 import time
@@ -756,6 +757,43 @@ def _unused_embedding_keys(model: Any, *, need_embed: bool, need_head: bool) -> 
     return drop
 
 
+# One expert's tensor in a checkpoint, for a model that holds its experts fused
+# (T8). transformers 5 keeps an MoE layer's experts as one `gate_up_proj` of
+# [experts, 2 x intermediate, hidden], each expert's gate then its up, and one
+# `down_proj` of [experts, hidden, intermediate]; a checkpoint on the Hub keeps
+# a tensor per expert, and Mixtral's under its older module name. The mapping is
+# the one transformers applies on load (`conversion_mapping`: MergeModulelist
+# on 0, then Concatenate on 1), written out rather than imported because that
+# module is internal and has moved between releases.
+_EXPERT_KEY = re.compile(
+    r"^(?P<pre>.+?)\.(?:mlp|block_sparse_moe)\.experts\.(?P<e>\d+)\."
+    r"(?P<w>gate_proj|up_proj|down_proj|w1|w3|w2)\.weight$"
+)
+_EXPERT_PART = {
+    "gate_proj": ("gate_up_proj", 0), "w1": ("gate_up_proj", 0),
+    "up_proj": ("gate_up_proj", 1), "w3": ("gate_up_proj", 1),
+    "down_proj": ("down_proj", None), "w2": ("down_proj", None),
+}
+
+
+def _renamed(key: str, wanted: set[str]) -> str | None:
+    """The model's name for a checkpoint key under Mixtral's older module name
+    (`block_sparse_moe`, its router among them), when this stage owns it."""
+    alias = key.replace(".block_sparse_moe.", ".mlp.")
+    return alias if alias != key and alias in wanted else None
+
+
+def _fused_expert(key: str, wanted: set[str]) -> tuple[str, int, int | None] | None:
+    """`(fused key, expert, half)` when `key` is one expert's tensor of a fused
+    one this stage owns; `half` 0 for the gate, 1 for the up, None for down."""
+    m = _EXPERT_KEY.match(key)
+    if m is None:
+        return None
+    name, half = _EXPERT_PART[m["w"]]
+    target = f"{m['pre']}.mlp.experts.{name}"
+    return (target, int(m["e"]), half) if target in wanted else None
+
+
 def _stream_weights(
     model: Any, model_dir: Path, device: torch.device, dtype: torch.dtype,
     skip: set[str], quantised: dict[str, Any] | None = None,
@@ -781,38 +819,63 @@ def _stream_weights(
     else:
         shards = {"model.safetensors": []}
 
-    wanted = set(model.state_dict()) - skip
+    shapes = {k: v.shape for k, v in model.state_dict().items()}
+    wanted = set(shapes) - skip
     seen: set[str] = set()
+    # Fused expert tensors as their experts arrive, and how many parts each has.
+    fused: dict[str, torch.Tensor] = {}
+    parts: dict[str, int] = {}
     for shard, keys in sorted(shards.items()):
         path = model_dir / shard
         # A shard holding nothing this stage owns is never opened, and so is
         # never required to be here. A stage can run against the share of a
         # checkpoint its own layers live in, which is what makes it possible to
         # put a model on a machine that could not store the whole thing.
-        if keys and not (set(keys) & wanted):
+        if keys and not any(
+            k in wanted or _renamed(k, wanted) or _fused_expert(k, wanted) for k in keys
+        ):
             continue
         if not path.exists():
             raise SystemExit(f"checkpoint shard missing: {path}")
         with safe_open(str(path), framework="pt", device="cpu") as f:
             for key in keys or list(f.keys()):
-                if key not in wanted:
-                    # A layer this stage does not own. Never read, so a stage
-                    # pays for its own share of the checkpoint and no more.
+                name = key if key in wanted else _renamed(key, wanted)
+                if name is None:
+                    expert = _fused_expert(key, wanted)
+                    if expert is not None:
+                        target, e, half = expert
+                        if target not in fused:
+                            fused[target] = torch.empty(shapes[target], device=device, dtype=dtype)
+                        rows = fused[target][e]
+                        if half is not None:
+                            n = rows.shape[0] // 2
+                            rows = rows[half * n:(half + 1) * n]
+                        rows.copy_(f.get_tensor(key).to(device=device, dtype=dtype))
+                        parts[target] = parts.get(target, 0) + 1
+                    # Otherwise a layer this stage does not own. Never read, so
+                    # a stage pays for its own share of the checkpoint and no more.
                     continue
-                if quantised and key in quantised:
+                if quantised and name in quantised:
                     import bitsandbytes as bnb
 
                     # transformers' own step (`Bnb4bitQuantize.convert`): the
                     # checkpoint's tensor on the device, wrapped with the meta
                     # parameter's settings, quantised by the move.
-                    old = quantised[key].weight
+                    old = quantised[name].weight
                     value = f.get_tensor(key).to(device)
-                    quantised[key].weight = bnb.nn.Params4bit(
+                    quantised[name].weight = bnb.nn.Params4bit(
                         value, requires_grad=False, **old.__dict__
                     ).to(device)
                 else:
-                    _set_tensor(model, key, f.get_tensor(key).to(device=device, dtype=dtype))
-                seen.add(key)
+                    _set_tensor(model, name, f.get_tensor(key).to(device=device, dtype=dtype))
+                seen.add(name)
+    for target, value in fused.items():
+        # Every expert's every part, or it is missing: a fused tensor with an
+        # expert never written is uninitialised memory that trains.
+        whole = shapes[target][0] * (2 if target.endswith("gate_up_proj") else 1)
+        if parts[target] == whole:
+            _set_tensor(model, target, value)
+            seen.add(target)
     return wanted - seen
 
 
@@ -911,6 +974,82 @@ def _load_stage_streaming(
     return model, layers, total
 
 
+def _scratch_stage(
+    model_dir: Path, device: torch.device, start: int, end: int, dtype: str
+) -> tuple[Any, Any, int] | None:
+    """`--init random` for one stage, built on meta (T15).
+
+    `_from_scratch` builds and initialises the whole model in host memory on
+    every stage before any of it can be dropped: a 2B pre-train at float32 is
+    8 GB of RAM on a machine with 7, and every stage of a pipeline paid it.
+    This builds on meta as `_load_stage_streaming` does, drops what the stage
+    does not hold, and then makes and initialises its own modules one at a
+    time, by the architecture's own `_init_weights`.
+
+    **Each module from a seed of its own name, on the CPU.** Groups split the
+    model in different places, and DiLoCo averages them from the start, so
+    layer 7 has to come out the same on a stage holding 0-9 as on one holding
+    6-11. A whole-model init got that from the order it drew in; drawn a
+    module at a time, the name is what every split has in common, and the CPU
+    because a CUDA generator draws different numbers from the same seed.
+    None when accelerate is missing, and `_from_scratch` builds it the old way.
+    """
+    if dtype not in TORCH_DTYPES:
+        return None
+    try:
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig, AutoModelForCausalLM
+    except ImportError:
+        return None
+    import zlib
+
+    cfg = AutoConfig.from_pretrained(model_dir)
+    cfg._attn_implementation = ATTENTION_IMPL
+    with init_empty_weights():
+        model = AutoModelForCausalLM.from_config(cfg, attn_implementation=ATTENTION_IMPL)
+    pin_attention(model)
+    _, layers = find_decoder_layers(model)
+    total = len(layers)
+    if not 0 <= start < end <= total:
+        raise SystemExit(f"layers [{start}:{end}] outside a {total}-layer model")
+    for i in range(total):
+        if not start <= i < end:
+            layers[i] = nn.Identity()
+
+    tied = bool(getattr(cfg, "tie_word_embeddings", False))
+    need_head = end == total
+    need_embed = start == 0 or (tied and need_head)
+    skip = _unused_embedding_keys(model, need_embed=need_embed, need_head=need_head)
+    torch_dtype = TORCH_DTYPES[dtype]
+    made = 0
+    # Forked, so the seeds drawn here leave the run's own generator as it was.
+    with torch.random.fork_rng(devices=[]):
+        for name, mod in model.named_modules():
+            own = [k for k, p in mod.named_parameters(recurse=False)
+                   if p.is_meta and (f"{name}.{k}" if name else k) not in skip]
+            if not own:
+                continue
+            for k in own:
+                shape = mod._parameters[k].shape
+                mod._parameters[k] = nn.Parameter(torch.empty(shape, dtype=torch.float32), requires_grad=False)
+            torch.manual_seed(SEED + zlib.crc32(name.encode()) % (1 << 30))
+            model._init_weights(mod)
+            for k in own:
+                made += mod._parameters[k].numel()
+                mod._parameters[k] = nn.Parameter(
+                    mod._parameters[k].detach().to(device=device, dtype=torch_dtype), requires_grad=False)
+    if tied and need_head:
+        model.tie_weights()
+    # Moved and not cast, for the reason `_load_stage_streaming` gives.
+    for name, buf in list(model.named_buffers()):
+        if buf.device != device:
+            _set_tensor(model, name, buf.to(device=device))
+    model.eval()
+    note(f"initialised layers [{start}:{end}] of {cfg.model_type} from config, untrained "
+         f"({made / 1e6:.1f}M parameters on this stage)")
+    return model, layers, total
+
+
 def _from_scratch(model_dir: Path, kwargs: dict[str, Any]) -> Any:
     """A model with this architecture and no trained weights (D21, `--init random`).
 
@@ -966,6 +1105,10 @@ def load_stage(
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
             return streamed
+    if init == "random":
+        scratch = _scratch_stage(model_dir, device, start, end, dtype)
+        if scratch is not None:
+            return scratch
 
     kwargs: dict[str, Any] = {"attn_implementation": ATTENTION_IMPL}
     if dtype in QUANTISED:
@@ -1172,6 +1315,17 @@ def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> 
     return step * per_step
 
 
+def skipped_into_lease(into: int, skip: int, width: int) -> int:
+    """Where a rewound stage reads from: `into` its lease, `skip` positions on,
+    and never past the lease's end (T6b).
+
+    A rollback's skip is counted in the lease it was set in, and a lease is one
+    interval: 200 steps of skip against a 20-step lease wrapped it ten times and
+    read the positions of epoch e+10, ten passes over the same windows.
+    """
+    return into + min(max(0, skip), max(0, width - into))
+
+
 def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: int):
     """The batches this job trains on, from its dataset. First stage only.
 
@@ -1276,11 +1430,14 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
     # not 0: a stage woken mid-interval, or a one-group run woken at all, read
     # the head of its lease again and never reached its end (T6).
     if leased:
-        offset = into_lease(
-            args.start_step, int(getattr(args, "sync_every", 0) or 0),
-            float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+        offset = skipped_into_lease(
+            into_lease(
+                args.start_step, int(getattr(args, "sync_every", 0) or 0),
+                float(getattr(args, "rate", 1.0) or 1.0), args.microbatches * batch,
+            ),
+            int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch,
+            width_of_span,
         )
-        offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
     else:
         offset = args.start_step * args.microbatches * batch
         offset += int(getattr(args, "skip_steps", 0) or 0) * args.microbatches * batch
@@ -1962,6 +2119,26 @@ def rng_state() -> dict[str, Any]:
     return out
 
 
+def restore_detector(detector: Any, saved: Any, args: Any) -> bool:
+    """Take back the baseline a checkpoint wrote, where it still describes this run.
+
+    Only on a resume at or after the step it was written at: a rewind, or a
+    rollback stepping past a spike's windows, resumes before it, and the
+    baseline of weights that no longer exist would call ordinary losses there
+    a spike, which is why `SpikeDetector.reset` exists.
+    """
+    if not isinstance(saved, dict) or getattr(args, "skip_steps", 0) > 0:
+        return False
+    try:
+        step, ema, seen = int(saved["step"]), float(saved["ema"]), int(saved["seen"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if step > args.start_step or not math.isfinite(ema) or seen < 0:
+        return False
+    detector.ema, detector.seen = ema, seen
+    return True
+
+
 def restore_rng(state: dict[str, Any]) -> list[str]:
     """Put every generator back. Returns which ones were restored.
 
@@ -2015,7 +2192,7 @@ def restore_rng(state: dict[str, Any]) -> list[str]:
 
 
 def _write_adapter(
-    model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None
+    model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None, detector: Any = None,
 ) -> None:
     """Save and announce, or announce that saving failed.
 
@@ -2059,8 +2236,14 @@ def _write_adapter(
         rng_error = ""
         if checkpoint:
             try:
+                state = rng_state()
+                # The spike detector's baseline too, at the step it was written
+                # at (T19): restarted at every launch, it saw only NaN for the
+                # 50 steps after every nightly wake.
+                if detector is not None:
+                    state["spike"] = {"step": step, **detector.as_json()}
                 with whole(_rng_path(args)) as tmp:
-                    tmp.write_text(json.dumps(rng_state()))
+                    tmp.write_text(json.dumps(state))
             except Exception as exc:  # noqa: BLE001 - the shard is already safe
                 rng_error = f"{type(exc).__name__}: {exc}"
         emit(event="adapter", job_id=args.job_id, stage=args.stage_idx,
@@ -2767,12 +2950,15 @@ def train(args, device: torch.device) -> int:
         path = _rng_path(args)
         if path.exists():
             try:
-                back = restore_rng(json.loads(path.read_text()))
+                saved = json.loads(path.read_text())
+                back = restore_rng(saved)
             except Exception as exc:  # noqa: BLE001 - a worse resume, not a failed one
                 note(f"  could not restore randomness from {path.name}: "
                      f"{type(exc).__name__}: {exc}")
             else:
                 note(f"  restored randomness: {', '.join(back) or 'nothing usable'}")
+                if detector is not None and restore_detector(detector, saved.get("spike"), args):
+                    note(f"  restored the spike detector's baseline ({detector.seen} steps seen)")
     lr_at = lr_schedule(
         args.lr, args.steps, args.warmup_steps, args.min_lr_ratio,
         kind=args.lr_schedule, decay_steps=args.decay_steps,
@@ -3064,7 +3250,7 @@ def train(args, device: torch.device) -> int:
         # end, because the end is exactly what a dead node never reaches.
         if _checkpoint_due(args, step):
             with acct.spend("disk"):
-                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt)
+                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt, detector=detector)
 
         # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at
         # the barrier still leaves the step it reached recoverable - the sync
@@ -3107,6 +3293,8 @@ def train(args, device: torch.device) -> int:
         # reading; this one gets compared against a reference curve, and six
         # decimals is not enough to tell an exact reproduction from a near one.
         losses=losses or None,
+        # The step `losses[0]` is of: this launch's first.
+        first_step=args.start_step,
         # Where the wall clock went (D38). None when the account is off.
         account=acct.report(wall),
     )
@@ -3527,7 +3715,9 @@ def generate(args: Any, device: torch.device) -> int:
     Prompts are shared among data-parallel groups by index, so G groups answer G
     prompts at once.
     """
-    from daemon.models.generate import check_generatable, new_cache, sample, stage_forward
+    from transformers import AutoConfig
+
+    from daemon.models.generate import check_config, new_cache, sample, stage_forward
     from daemon.net.wire import KIND_JSON
 
     spec = generate_spec(args)
@@ -3538,9 +3728,12 @@ def generate(args: Any, device: torch.device) -> int:
     mine = [(i, p) for i, p in enumerate(prompts) if i % groups == args.group_id]
 
     model_dir = Path(args.model_dir)
+    # Before a weight is read: a model that cannot be split for generation is
+    # refused in a second, not after every stage has loaded it (I18).
+    cfg = AutoConfig.from_pretrained(model_dir)
+    check_config(cfg, cfg.model_type)
     model, layers, _ = load_stage(model_dir, device, args.layer_start, args.layer_end, args.dtype)
     model.eval()
-    check_generatable(model)
     first = args.stage_idx == 0
     last = last_stage(args)
     eos = model.config.eos_token_id

@@ -8,6 +8,7 @@
 // same files. There is no third path.
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -151,7 +152,8 @@ export const takeOffered = (): Promise<string | null> =>
 /** Called with each join link opened while the window is up. Returns the unsubscribe. */
 export async function onOffered(then: (link: string) => void): Promise<() => void> {
   if (!inApp) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  // Static, as `parts.tsx` has it: a dynamic import of a module also imported
+  // statically moves nothing into another chunk, and Vite says so each build.
   return listen<string>("join-offered", (e) => then(e.payload));
 }
 

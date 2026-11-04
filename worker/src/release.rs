@@ -73,17 +73,50 @@ fn this_platforms_asset() -> Result<String, String> {
 /// signed asset for another platform, or one this system cannot load, passes
 /// the signature and the digest and only then never starts again once it is
 /// in place.
-fn starts_here(staged: &Path) -> Result<(), String> {
+/// Returns the version it says it is.
+fn starts_here(staged: &Path) -> Result<String, String> {
     let out = std::process::Command::new(staged)
         .arg("version")
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("the new binary does not start on this machine: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || !said.starts_with("dscp-worker ") {
-        return Err(format!("the new binary does not start on this machine (`version` said {:?})", said.trim()));
+    match said.trim().strip_prefix("dscp-worker ") {
+        Some(version) if out.status.success() => Ok(version.trim().to_string()),
+        _ => Err(format!("the new binary does not start on this machine (`version` said {:?})", said.trim())),
     }
-    Ok(())
+}
+
+/// What a fetched release has to say it is (S23). The signed list names no
+/// version, so any older signed release, from a mirror or a coordinator, used
+/// to pass as the one asked for: a rollback with a good signature. The binary
+/// the list vouches for does name its version, so that is what is checked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wanted {
+    /// A version named: `upgrade v0.12.10`, or the one the pool runs.
+    Exactly(String),
+    /// "The latest", which is never older than what is running.
+    NotOlderThan(String),
+}
+
+/// `v0.12.10`, `0.12.10` and `0.12.10-rc1` as (0, 12, 10).
+fn release_number(v: &str) -> (u64, u64, u64) {
+    let mut parts = v.trim().trim_start_matches('v').split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+fn check_version(said: &str, wanted: &Wanted) -> Result<(), String> {
+    match wanted {
+        Wanted::Exactly(v) if release_number(said) != release_number(v) => Err(format!(
+            "the release offered as {v} is {said}. Its signature is good, so it is a real release, \
+             just not the one asked for; nothing has been installed."
+        )),
+        Wanted::NotOlderThan(v) if release_number(said) < release_number(v) => Err(format!(
+            "the release offered as the latest is {said}, older than this binary's {v}. \
+             An older release is installed only by naming it: dscp upgrade v{said}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A download that stalls is the normal failure on a campus network, so this is
@@ -386,6 +419,10 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
     // This is not a hole in the trust model. The mirror supplies bytes; the
     // signature still has to verify against the key compiled in here, so an
     // untrustworthy mirror can withhold an upgrade but cannot supply one.
+    let wanted = match requested {
+        Some(v) => Wanted::Exactly(v.to_string()),
+        None => Wanted::NotOlderThan(env!("CARGO_PKG_VERSION").to_string()),
+    };
     let (base, version) = match std::env::var("DSCP_RELEASE_BASE") {
         Ok(base) => (base.trim_end_matches('/').to_string(), "from DSCP_RELEASE_BASE".to_string()),
         Err(_) => {
@@ -400,8 +437,8 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
         }
     };
     println!("==> {version}");
-    replace_from(&client, &base, &exe)?;
-    println!("    installed {version} at {}", exe.display());
+    let installed = replace_from(&client, &base, &exe, &wanted)?;
+    println!("    installed {installed} ({version}) at {}", exe.display());
     println!("\nRestart any running `dscp agent` to pick it up.");
     Ok(())
 }
@@ -413,10 +450,11 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
 /// The coordinator is trusted for which version, as it is for everything a
 /// machine does in its pool, and for nothing about the bytes: they are checked
 /// against the key compiled in here, as `upgrade`'s are.
-pub fn align(pool: &str) -> Result<PathBuf, String> {
+/// `version` is what the pool said it runs, and what the release served must be.
+pub fn align(pool: &str, version: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
     let client = for_downloads(crate::client::to_pool()?)?;
-    replace_from(&client, &format!("{pool}/api/v1/release"), &exe)?;
+    replace_from(&client, &format!("{pool}/api/v1/release"), &exe, &Wanted::Exactly(version.to_string()))?;
     Ok(exe)
 }
 
@@ -437,7 +475,8 @@ fn signed_sums(client: &reqwest::blocking::Client, base: &str) -> Result<(String
 
 /// Put `base`'s signed asset where `exe` is, and keep the list that vouched
 /// for it, so a coordinator on this machine can hand the same release on.
-fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> Result<(), String> {
+/// Returns the version installed, which is `wanted` or nothing is.
+fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path, wanted: &Wanted) -> Result<String, String> {
     let dir = exe.parent().ok_or_else(|| format!("{} has no parent directory", exe.display()))?.to_path_buf();
     sweep_stale(&dir);
 
@@ -450,7 +489,7 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> R
     // Staged beside the binary, not in /tmp: the move into place has to be a
     // rename on one filesystem, and /tmp is very often a different one.
     let staged = dir.join(format!(".staging-{}", std::process::id()));
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<String, String> {
         download_to(client, &format!("{base}/{name}"), &staged)?;
         let got = digest_file(&staged)?;
         if got != want {
@@ -468,22 +507,26 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path) -> R
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| format!("cannot make the new binary executable: {e}"))?;
         }
-        starts_here(&staged)?;
-        Ok(())
+        let said = starts_here(&staged)?;
+        check_version(&said, wanted)?;
+        Ok(said)
     })();
 
-    if let Err(e) = result {
-        // The issue is specific about this: delete temp files on mismatch. An
-        // unverified binary sitting next to a verified one is a trap.
-        let _ = std::fs::remove_file(&staged);
-        return Err(e);
-    }
+    let said = match result {
+        Ok(said) => said,
+        Err(e) => {
+            // The issue is specific about this: delete temp files on mismatch.
+            // An unverified binary sitting next to a verified one is a trap.
+            let _ = std::fs::remove_file(&staged);
+            return Err(e);
+        }
+    };
 
     // Renaming over a running executable is fine on Linux: the kernel keeps the
     // old inode alive for this process, and the next launch gets the new one.
     replace_atomically(&staged, exe)?;
     keep(&kept(&crate::home()), &sums, &sig);
-    Ok(())
+    Ok(said)
 }
 
 /// Where a machine keeps the signed list of the release it runs.
@@ -720,8 +763,29 @@ mod tests {
         assert!(starts_here(&exec("pe", b"MZ\x90\x00\x03\x00\x00\x00")).is_err());
         assert!(starts_here(&exec("other", b"#!/bin/sh\necho something else\n")).is_err());
         assert!(starts_here(&exec("fails", b"#!/bin/sh\necho dscp-worker 9.9.9\nexit 1\n")).is_err());
-        assert!(starts_here(&exec("ok", b"#!/bin/sh\necho dscp-worker 9.9.9\n")).is_ok());
+        assert_eq!(starts_here(&exec("ok", b"#!/bin/sh\necho dscp-worker 9.9.9\n")).as_deref(), Ok("9.9.9"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_signed_release_does_not_pass_as_the_one_asked_for() {
+        let exactly = |v: &str| Wanted::Exactly(v.into());
+        // The tag a person types and the version a binary prints.
+        assert!(check_version("0.12.10", &exactly("v0.12.10")).is_ok());
+        assert!(check_version("0.12.10", &exactly("0.12.10")).is_ok());
+        // An older signed release served as a newer one (S23).
+        let e = check_version("0.12.7", &exactly("v0.12.10")).unwrap_err();
+        assert!(e.contains("0.12.7") && e.contains("not the one asked for"), "{e}");
+        // The pool runs an older one, named, and that is what aligning is for.
+        assert!(check_version("0.12.7", &exactly("0.12.7")).is_ok());
+        // "The latest" is never older than what runs; asked by name it may be.
+        let latest = Wanted::NotOlderThan("0.12.10".into());
+        assert!(check_version("0.12.11", &latest).is_ok());
+        assert!(check_version("0.12.10", &latest).is_ok());
+        let e = check_version("0.12.9", &latest).unwrap_err();
+        assert!(e.contains("dscp upgrade v0.12.9"), "{e}");
+        // Numerically, not as text: 0.12.10 is newer than 0.12.9.
+        assert!(check_version("0.12.10", &Wanted::NotOlderThan("0.12.9".into())).is_ok());
     }
 
     #[test]

@@ -196,9 +196,19 @@ else
   echo "    signed  NO - no key at $SIGNING_KEY (fine for a local build)"
 fi
 
-# Proof it runs at all before anyone downloads it. `doctor` touches storage,
-# the GPU and the runtime, which is most of what could be wrong with a build.
+# Proof it runs at all before anyone downloads it, and says the version it is
+# published as: a machine checks what it installs against what it asked for
+# (S23), so a build that says another version is a release nobody can install.
+# This one can fail the build, which `doctor || true` never could.
 echo "==> smoke test"
+said=$("$DIST/$ASSET" version 2>&1) || { echo "the build does not start: $said" >&2; exit 1; }
+if [ -n "$VERSION" ] && [ "$said" != "dscp-worker ${VERSION#v}" ]; then
+  echo "the build says \"$said\", not dscp-worker ${VERSION#v}: bump worker/Cargo.toml" >&2
+  exit 1
+fi
+echo "    $said"
+# `doctor` touches storage, the GPU and the runtime: said, not judged, since
+# a build machine need have none of them.
 smoke_home=$(mktemp -d)
 DSCP_HOME="$smoke_home" "$DIST/$ASSET" doctor | sed 's/^/    /' || true
 rm -rf "$smoke_home"

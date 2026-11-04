@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     decay_steps INTEGER NOT NULL DEFAULT 0,
     outer_momentum REAL NOT NULL DEFAULT 0.0,
     warmup_steps INTEGER NOT NULL DEFAULT 0,
+    -- The inner optimiser and the adapter a job names (T9).
+    lr REAL NOT NULL DEFAULT 0.001,
+    weight_decay REAL NOT NULL DEFAULT 0.0,
+    lora_rank INTEGER NOT NULL DEFAULT 8,
+    lora_alpha INTEGER NOT NULL DEFAULT 16,
+    lora_dropout REAL NOT NULL DEFAULT 0.0,
     -- Per-group recovery state (#32), as JSON objects keyed by group id.
     --
     -- `group_resume` is the step a recovered group restarts at, which is the
@@ -787,6 +793,11 @@ class Store:
         ("jobs", "decay_steps", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "outer_momentum", "REAL NOT NULL DEFAULT 0.0"),
         ("jobs", "warmup_steps", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "lr", "REAL NOT NULL DEFAULT 0.001"),
+        ("jobs", "weight_decay", "REAL NOT NULL DEFAULT 0.0"),
+        ("jobs", "lora_rank", "INTEGER NOT NULL DEFAULT 8"),
+        ("jobs", "lora_alpha", "INTEGER NOT NULL DEFAULT 16"),
+        ("jobs", "lora_dropout", "REAL NOT NULL DEFAULT 0.0"),
         ("jobs", "group_resume", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_restarts", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "group_skip", "TEXT NOT NULL DEFAULT '{}'"),
@@ -1048,7 +1059,7 @@ class Store:
                                   sync_path, adapt_rates, model_config,
                                   mode, init, optimizer, sync_every,
                                   lr_schedule, decay_steps, outer_momentum,
-                                  warmup_steps,
+                                  warmup_steps, lr, weight_decay, lora_rank, lora_alpha, lora_dropout,
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
                                   corpus_windows, corpus_seed,
@@ -1060,7 +1071,7 @@ class Store:
                                   evaluator, evaluator_assigned_at, eval_deadline, eval_candidates,
                                   state, reason, reason_at, problem, warnings, profile, plan,
                                   created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason, reason_at=excluded.reason_at,
                     problem=excluded.problem,
@@ -1108,7 +1119,8 @@ class Store:
                     getattr(job, "model_config", ""),
                     job.mode, job.init, job.optimizer, job.sync_every,
                     job.lr_schedule, job.decay_steps, job.outer_momentum,
-                    job.warmup_steps,
+                    job.warmup_steps, job.lr, job.weight_decay, job.lora_rank, job.lora_alpha,
+                    job.lora_dropout,
                     json.dumps({str(k): v for k, v in job.group_resume.items()}),
                     json.dumps({str(k): v for k, v in job.group_restarts.items()}),
                     json.dumps({str(k): v for k, v in job.group_skip.items()}),
@@ -1202,8 +1214,18 @@ class Store:
             for kind, series_by_group in curves:
                 for gid, series in series_by_group.items():
                     key = (job.job_id, kind, gid)
-                    # A curve only grows at its end, or thins.
+                    # A curve only grows at its end, or thins, or is rewound
+                    # (T18), when what it trains again is deleted first.
                     last, stride = self._curves.get(key, (-1, 0))
+                    cut = getattr(series, "cut_from", None)
+                    if cut is not None:
+                        self._db.execute(
+                            "DELETE FROM losses WHERE job_id = ? AND group_id = ? "
+                            "AND kind = ? AND step >= ?",
+                            (job.job_id, gid, kind, cut),
+                        )
+                        last = min(last, cut - 1)
+                        series.cut_from = None
                     self._db.executemany(
                         "INSERT OR REPLACE INTO losses "
                         "(job_id, group_id, step, loss, kind) VALUES (?,?,?,?,?)",

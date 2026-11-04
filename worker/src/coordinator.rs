@@ -319,6 +319,12 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
     if let Some(words) = v["words"].as_str().filter(|w| !w.is_empty()) {
         println!("\nThis pool's words are \"{words}\". A machine that finds the pool by itself shows the same four before it joins.");
     }
+    // Installed by curl, nothing opened this machine's firewall, and only the
+    // joining machine can see whether it lets the coordinator be reached.
+    if let Some((kind, command)) = crate::coordinator_firewall() {
+        println!("\nThis machine runs {kind}. If the joining machine says nothing answered, open DSCP's ports here:");
+        println!("  {command}");
+    }
     Ok(())
 }
 
@@ -449,6 +455,25 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
                 .collect::<Vec<_>>()
         })
         .collect();
+    // The same interfaces' IPv4 addresses, for mDNS on 224.0.0.251 (S16): a
+    // network with IPv6 off still finds the pool.
+    let discovery_interfaces4: Vec<String> = interfaces
+        .iter()
+        .filter(|i| {
+            i.usable
+                && matches!(
+                    i.kind,
+                    crate::netif::Kind::Wired | crate::netif::Kind::Wireless | crate::netif::Kind::Other
+                )
+        })
+        .flat_map(|i| {
+            i.addrs
+                .iter()
+                .filter(|a| a.is_ipv4() && !a.is_loopback())
+                .map(|a| format!("{}={}", i.index, a))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let wired_interfaces: Vec<String> = interfaces
         .iter()
         .filter(|i| i.usable && i.kind == crate::netif::Kind::Wired)
@@ -499,6 +524,7 @@ fn command(home: &Path, src: &Path, py: &Path, s: &Secrets, extra: &[String]) ->
         .env("PYTHONPATH", src)
         .env("DSCP_HOME", home)
         .env("DSCP_DISCOVERY_IFACES", discovery_interfaces.join(","))
+        .env("DSCP_DISCOVERY_IFACES4", discovery_interfaces4.join(","))
         .env("DSCP_DISCOVERY_WIRED_IFACES", wired_interfaces.join(","))
         // The pool's version is this binary's: the worker and the trainer a
         // machine runs are the same file, and a pool runs one version.

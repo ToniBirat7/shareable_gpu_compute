@@ -173,13 +173,14 @@ class EventHub:
             )
         self.published += 1
 
-    async def stream(self, is_disconnected: Any = None) -> Any:
+    async def stream(self) -> Any:
         """The body of one SSE response.
 
-        `is_disconnected` is Starlette's `request.is_disconnected`, injected so
-        this is testable without a client - and awaited only between events,
-        because a disconnect noticed a keepalive late costs nothing and one
-        checked in a tight loop is a busy wait.
+        A client that goes is noticed by the write after it, a keepalive at
+        the latest, which the server fails and answers by closing this
+        generator. `request.is_disconnected()` was asked at each keepalive and
+        never said yes: behind the app's HTTP middleware it reads inside a
+        task group, in a scope already cancelled (D23).
         """
         q = self.subscribe()
         try:
@@ -194,8 +195,6 @@ class EventHub:
                     yield await asyncio.wait_for(q.get(), timeout=KEEPALIVE_S)
                 except TimeoutError:
                     yield PING
-                    if is_disconnected is not None and await is_disconnected():
-                        return
         finally:
             # A generator that is closed - the client went away mid-yield -
             # lands here too, which is what stops a subscriber outliving its

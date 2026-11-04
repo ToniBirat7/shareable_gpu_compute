@@ -703,6 +703,34 @@ problems: $(wrong)
 $(tail -8 "$WORK/agent.log")"
 fi
 
+# A job that ended while its machine was off leaves nothing there for good
+# (W15b): a stage hears of a cancel only in a reply to its progress, so the
+# agent asks the pool at start. A job the pool does not know keeps its files,
+# which may be another pool's.
+kill "$AGENT" 2>/dev/null; wait "$AGENT" 2>/dev/null
+OVER=$(python3 -c 'import json,sys; print(json.dumps({"model_name": "SmolLM2-135M", "config": json.load(open(sys.argv[1])), "dtype": "bfloat16", "seq_len": 256}))' \
+    tests/fixtures/configs/smollm2-135m.json \
+  | curl -s -m 10 -X POST -H "authorization: Bearer $token" -H 'content-type: application/json' --data-binary @- "$URL/api/v1/jobs" \
+  | field 'd["job_id"] if "job_id" in d else d["detail"]["job"]["job_id"]')
+curl -s -m 5 -o /dev/null -X DELETE -H "authorization: Bearer $token" "$URL/api/v1/jobs/$OVER"
+over=$(curl -s -m 5 "$URL/api/v1/jobs/$OVER?outputs=false" | field 'd["state"]')
+mkdir -p "$WORK/home2/adapters"
+for f in "$OVER-stage0.global-3.safetensors" "$OVER-stage0.rng.json" "$OVER-resume.safetensors" feedbeef0000-stage1.rng.json; do
+  printf x > "$WORK/home2/adapters/$f"
+done
+( exec env -u DSCP_REPO -u DSCP_TRAINER -u DSCP_ENROLMENT_SECRET -u DSCP_OPERATOR_TOKEN \
+    -u DSCP_ORCHESTRATOR -u DSCP_NODE_ID -u DSCP_TIER DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_HOME="$WORK/home2" \
+    "$BIN" agent ) >> "$WORK/agent.log" 2>&1 &
+AGENT=$!
+for _ in $(seq 1 30); do grep -q "what $OVER left here" "$WORK/agent.log" && break; sleep 1; done
+left=$(ls "$WORK/home2/adapters")
+if [ "$left" = feedbeef0000-stage1.rng.json ]; then
+  ok "what a job $over while its machine was off left there is cleared at the agent's start, and another pool's stays"
+else
+  bad "an ended job's files outlived it ($over)" "left: $left
+$(tail -6 "$WORK/agent.log")"
+fi
+
 out=$(XDG_CONFIG_HOME="$WORK/cfg2" joiner home2 "$BIN" service install --no-start 2>&1)
 unit="$WORK/cfg2/systemd/user/dscp-worker.service"
 if grep -qs "ExecStart=\"$BIN\" agent$" "$unit" && [ "$(grep -c '^Environment=' "$unit")" = 1 ]; then

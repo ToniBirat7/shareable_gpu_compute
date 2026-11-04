@@ -36,7 +36,7 @@ def _clean_state(monkeypatch):
 
 
 def _app():
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
                              base_url="http://test")
@@ -121,6 +121,27 @@ async def test_models_lists_what_is_served_and_stops_when_it_is_cancelled():
         assert [(m["id"], m["object"]) for m in data] == [(MODEL, "model")]
         await c.delete(f"/api/v1/jobs/{job_id}")
         assert (await c.get("/v1/models")).json()["data"] == []
+
+
+async def test_a_listed_model_says_whether_it_can_answer_yet():
+    """Every placement was listed, and a request to one still loading its
+    weights waited five minutes for a 504 (I17). Each model says where it is:
+    `loading` until its first stage asks for a request, which it does only
+    once its trainer is loaded and idle; `asleep` when it hibernated."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        status = lambda d: [(m["id"], m["status"]) for m in d["data"]]  # noqa: E731
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "loading")]
+        await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "ready")]
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        assert status((await c.get("/v1/models")).json()) == [(MODEL, "asleep")]
 
 
 async def test_a_model_nobody_serves_is_refused_in_openais_own_shape():
@@ -757,7 +778,7 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     an SDK gave up on at 60 s stayed in the line, counted against its
     person's sixteen, and was then generated for nobody (I9)."""
     from daemon.api.orchestrator import get_serving
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with _app() as c:
         job_id, _ = await _serve(c)

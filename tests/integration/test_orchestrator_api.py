@@ -57,7 +57,7 @@ async def client():
     # httpx.ASGITransport does not run the lifespan, which is what the rest of
     # the integration suite relies on: startup builds a hivemind DHT and the
     # test image never installs the gpu extra.
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
@@ -557,6 +557,46 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_a_job_s_optimiser_and_adapter_reach_the_assignment_and_survive_a_restart(
+    client, tmp_path,
+):
+    """No job could set lr, weight decay, LoRA rank, alpha or dropout: every run
+    was lr 1e-3, rank 8 and alpha 16 (T9). The five boundaries, and sqlite."""
+    from daemon.api.orchestrator import get_queue, reset_state
+
+    db = str(tmp_path / "t9.db")
+    reset_state(db)
+    for n in ("lab0", "lab1"):
+        await enrol(client, n, 1)
+    await mesh(client, ["lab0", "lab1"])
+    named = {"lr": 3e-4, "weight_decay": 0.1, "lora_rank": 32, "lora_alpha": 64,
+             "lora_dropout": 0.05}
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16", **named,
+    })).json()
+    assert {k: job[k] for k in named} == named
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"]
+    assert {k: a[k] for k in named} == named, "the worker would read its defaults"
+
+    reset_state(db)
+    back = get_queue().get(job["job_id"])
+    assert back is not None
+    assert {k: getattr(back, k) for k in named} == named
+
+    # And a job that names none runs as every job did.
+    reset_state()
+    for n in ("lab0", "lab1"):
+        await enrol(client, n, 1)
+    plain = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+    })).json()
+    assert {k: plain[k] for k in named} == {
+        "lr": 1e-3, "weight_decay": 0.0, "lora_rank": 8, "lora_alpha": 16, "lora_dropout": 0.0}
+
+
 async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
     """Sprint E, and the five-boundary rule again.
 
@@ -569,26 +609,30 @@ async def test_the_learning_rate_schedule_reaches_the_assignment_reply(client):
     for n in ids:
         await enrol(client, n, 1)
     await mesh(client, ids)
-    await client.post("/api/v1/jobs", json={
+    first = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16",
-    })
+    })).json()
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["assigned"]
     # The default is the one that survives a run of unknown length.
     assert a["lr_schedule"] == "wsd"
     assert a["decay_steps"] == 0
 
-    await client.post("/api/v1/jobs", json={
+    # A machine is in one job at a time (BACKLOG D25), so the second is
+    # placed once the first lets go of the machines.
+    await client.delete(f"/api/v1/jobs/{first['job_id']}")
+    second = (await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16",
         "lr_schedule": "cosine", "decay_steps": 40,
-    })
+    })).json()
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["lr_schedule"] == "cosine", "the job asked for cosine and got the default"
     assert a["decay_steps"] == 40
 
     # And warmup, which existed as a trainer flag that no job could ever set.
+    await client.delete(f"/api/v1/jobs/{second['job_id']}")
     await client.post("/api/v1/jobs", json={
         "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
         "seq_len": 512, "dtype": "bfloat16", "warmup_steps": 50,
@@ -1570,7 +1614,7 @@ async def test_health_reports_503_when_the_dispatcher_is_wedged(client):
 async def test_health_reports_503_when_the_store_has_gone_away(tmp_path):
     """Holding a handle open is not evidence the file is still there."""
     from daemon.api.orchestrator import reset_state
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     reset_state(str(tmp_path / "orchestrator.db"))
     async with httpx.AsyncClient(
@@ -1600,7 +1644,7 @@ async def test_metrics_counts_jobs_workers_and_credits(client):
         "registered": 5, "dispatchable": 5, "tier1": 4, "tier2": 1,
         "by_health": {
             "healthy": 5, "suspect": 0, "draining": 0,
-            "yielded": 0, "migrating": 0, "unknown": 0,
+            "yielded": 0, "unknown": 0,
         },
     }
     assert m["queue_depth"] == 0

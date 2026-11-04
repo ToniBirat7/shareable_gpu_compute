@@ -38,7 +38,7 @@ def _clean_state(monkeypatch, tmp_path):
 
 @pytest.fixture
 async def client():
-    from daemon.api.server import create_app
+    from daemon.coordinator import create_app
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"

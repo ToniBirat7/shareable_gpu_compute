@@ -11,9 +11,7 @@
 
 import { mutate } from "swr";
 import { MODELS, V1 } from "@/lib/orchestrator";
-
-/** How often a query is asked while the stream says what changed. */
-export const SLOW_MS = 30_000;
+import { SLOW_MS, THROTTLE_MS } from "@/lib/refresh";
 
 let open = false;
 
@@ -73,9 +71,6 @@ export function staleBy(kind: string, data: { job_id?: string }): ((key: string)
   }
 }
 
-// One revalidation per key a second at most: a re-plan publishes an event per
-// stage, and progress arrives from every stage of every group.
-const THROTTLE_MS = 1_000;
 const due = new Map<string, number>();
 // A key an event made stale inside its second, asked once more when the second
 // ends. Dropping it lost the last event of a burst, which is the one that

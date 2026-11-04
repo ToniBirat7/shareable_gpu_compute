@@ -915,15 +915,39 @@ def for_layers_to(
     arithmetic - only the header says which bytes belong to whom.
     """
     want = _slice_entries(weights, start, end, embedding=embedding, head=head)
+    return _copy_entries(weights, out, want, {"format": "pt"})
 
-    header, offset = {}, 0
+
+def stage_part_to(src: Path, out: Path, start: int, end: int) -> int | None:
+    """What a stage holding `[start, end)` resumes from, cut from a whole
+    checkpoint into `out`: the tensor count, or None when nothing would be
+    left out and `src` is the answer (T12).
+
+    Its own blocks and **every tensor of no block**. Not `for_layers_to`'s
+    ownership rule: a trainer takes whatever of a resume file it holds and a
+    key it lacks is not an error, so a tensor cut here that the stage did hold
+    would restart from scratch in silence. The ends are a small part of a 1-2B
+    model and the blocks are the rest, so this still sends a stage about its
+    share. The metadata goes too, because a moments file carries Adam's step
+    counts there, and moments without them are not a resume.
+    """
+    entries, metadata = read_header(src)
+    want = [e for e in entries if e.layer is None or start <= e.layer < end]
+    if len(want) == len(entries):
+        return None
+    return _copy_entries(src, out, want, metadata or {"format": "pt"})
+
+
+def _copy_entries(weights: Path, out: Path, want: list[Entry], metadata: dict[str, str]) -> int:
+    header: dict[str, object] = {}
+    offset = 0
     for e in sorted(want, key=lambda x: x.name):
         header[e.name] = {
             "dtype": e.dtype, "shape": list(e.shape),
             "data_offsets": [offset, offset + e.nbytes],
         }
         offset += e.nbytes
-    header["__metadata__"] = {"format": "pt"}
+    header["__metadata__"] = metadata
     raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
     raw += b" " * ((-len(raw)) % 8)
 

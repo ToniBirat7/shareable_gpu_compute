@@ -176,18 +176,12 @@ fn python_path_in(runtime: &Path) -> PathBuf {
 // ─────────────────── CUDA wheel selection ───────────────────
 
 /// The NVIDIA driver version, as reported by the kernel module.
-fn driver_version() -> Option<f64> {
+fn driver_version() -> Option<(u32, u32)> {
     let out = client::smi().args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let first = s.lines().next()?.trim();
-    // "610.57.04" -> 610.57
-    let mut it = first.split('.');
-    let major = it.next()?;
-    let minor = it.next().unwrap_or("0");
-    format!("{major}.{minor}").parse().ok()
+    client::parse_driver(String::from_utf8_lossy(&out.stdout).lines().next()?)
 }
 
 /// Which PyTorch wheel index this machine can actually use.
@@ -222,6 +216,7 @@ fn torch_index() -> (String, String) {
         return (custom, "DSCP_TORCH_INDEX override".into());
     }
     let driver = driver_version();
+    let shown = driver.map(client::driver_words).unwrap_or_default();
     match (compute_capability(), driver) {
         // Blackwell and anything newer. cu128 is the first build carrying
         // sm_120, but cu129 is the first that also has the torch version this
@@ -229,25 +224,25 @@ fn torch_index() -> (String, String) {
         // reach 2.13.0. Picking cu128 would mean this machine ran a different
         // torch from every other one, and D14's question is only meaningful
         // when the operator implementations match.
-        (Some(cc), Some(v)) if cc >= 10.0 => (
+        (Some(cc), Some(_)) if cc >= 10.0 => (
             "https://download.pytorch.org/whl/cu129".into(),
-            format!("sm_{} needs cu129 for this torch version (driver {v})", (cc * 10.0).round() as u32),
+            format!("sm_{} needs cu129 for this torch version (driver {shown})", (cc * 10.0).round() as u32),
         ),
         // Everything from Turing through Hopper.
-        (Some(cc), Some(v)) if v >= 525.60 => (
+        (Some(cc), Some(v)) if v >= client::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
-            format!("sm_{} on driver {v} supports CUDA 12.x", (cc * 10.0).round() as u32),
+            format!("sm_{} on driver {shown} supports CUDA 12.x", (cc * 10.0).round() as u32),
         ),
-        (Some(_), Some(v)) => (
+        (Some(_), Some(_)) => (
             "https://download.pytorch.org/whl/cpu".into(),
-            format!("driver {v} is older than 525.60; update it to contribute GPU"),
+            format!("driver {shown} is older than 525.60; update it to contribute GPU"),
         ),
         // A driver but no readable capability. Refusing to guess would strand a
         // machine that is probably fine, so take the conservative build and say
         // the reasoning was incomplete.
-        (None, Some(v)) if v >= 525.60 => (
+        (None, Some(v)) if v >= client::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
-            format!("driver {v} supports CUDA 12.x; compute capability unreadable"),
+            format!("driver {shown} supports CUDA 12.x; compute capability unreadable"),
         ),
         _ => ("https://download.pytorch.org/whl/cpu".into(), "no NVIDIA driver detected".into()),
     }
@@ -375,7 +370,10 @@ fn peer_reached_port() -> Option<bool> {
 fn peer_reached_port_in(home: &Path) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(status::file(home)).ok()?).ok()?;
     let problems = value["problems"].as_array()?;
-    if problems.iter().any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on"))) {
+    if problems
+        .iter()
+        .any(|p| matches!(p["code"].as_str(), Some("port-closed" | "port-closed-on" | "behind-nat" | "wsl-nat")))
+    {
         return Some(false);
     }
     value["reach_checked"].as_bool().filter(|checked| *checked)
@@ -627,7 +625,7 @@ fn doctor() -> Diagnosis {
             let s = String::from_utf8_lossy(&o.stdout);
             println!("  gpu              : {}", s.trim());
             if let Some(v) = driver_version() {
-                println!("  nvidia driver    : {v}");
+                println!("  nvidia driver    : {}", client::driver_words(v));
             }
             let (idx, why) = torch_index();
             println!("  wheel index      : {idx}\n\x20                     ({why})");
@@ -867,6 +865,11 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     let total_file = home().join("fetch.size");
     let _ = std::fs::remove_file(&total_file);
     cmd.arg("--total-file").arg(&total_file);
+    // What a person can act on, for the status (T13b): the fetcher's own
+    // output goes to the terminal, which for an agent is a service log.
+    let problem_file = home().join("fetch.problem");
+    let _ = std::fs::remove_file(&problem_file);
+    cmd.arg("--problem-file").arg(&problem_file);
     let total =
         || std::fs::read_to_string(&total_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).filter(|&n| n > 0);
     // Inherited, not captured: an 8 GB download is minutes of silence
@@ -885,9 +888,22 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     status::fetched();
     let _ = std::fs::remove_file(&total_file);
     if !exit?.success() {
+        let named = std::fs::read_to_string(&problem_file).ok().and_then(|s| fetch_problem(&s));
+        let _ = std::fs::remove_file(&problem_file);
+        if let Some(p) = named {
+            let said = p.lines();
+            status::raise(p);
+            return Err(format!("fetching {repo} failed: {said}"));
+        }
         return Err(format!("fetching {repo} failed; see the output above"));
     }
+    status::clear("model-gated");
     Ok(())
+}
+
+/// The problem the fetcher wrote, if it is one this program knows by code.
+fn fetch_problem(said: &str) -> Option<problems::Problem> {
+    serde_json::from_str::<problems::Problem>(said).ok().filter(|p| p.code == "model-gated")
 }
 
 /// How often a model download in progress is measured for the app.
@@ -901,6 +917,29 @@ const FETCH_MEASURE_EVERY: Duration = Duration::from_secs(2);
 /// set to one model it made every job of any model train on that one.
 fn models_dir() -> PathBuf {
     std::env::var("DSCP_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join("models"))
+}
+
+/// Where a job's model is on this machine, and so where it is fetched to.
+///
+/// `models/<name>`, or for a Hub id (`org/name`) a copy already at
+/// `models/<name>` without the organisation, which is how a model placed by
+/// hand or submitted by basename is kept (U19). Without the second, a machine
+/// holding the model fetched all of it again beside itself.
+fn local_model_dir(model_name: &str) -> PathBuf {
+    local_model_dir_in(&models_dir(), model_name)
+}
+
+fn local_model_dir_in(root: &std::path::Path, model_name: &str) -> PathBuf {
+    let exact = root.join(model_name);
+    if !exact.exists() {
+        if let Some((_, base)) = model_name.rsplit_once('/') {
+            let short = root.join(base);
+            if !base.is_empty() && short.exists() {
+                return short;
+            }
+        }
+    }
+    exact
 }
 
 /// Free and total gigabytes on the filesystem holding `path`.
@@ -928,19 +967,49 @@ const DISK_LOW_BYTES: u64 = 5_000_000_000;
 /// person, rarely, and the answer is wanted soon after they do.
 const REACH_EVERY: Duration = Duration::from_secs(600);
 
-/// The command that opens DSCP's ports in the firewall this machine runs, as
-/// far as that can be told without root.
-fn firewall_command() -> String {
-    let (lo, hi) = (probe_port(), probe_port() + 21);
+/// The firewall this machine runs, as far as that can be told without root.
+fn firewall_kind() -> Option<&'static str> {
     let ufw_on = std::fs::read_to_string("/etc/ufw/ufw.conf")
         .is_ok_and(|s| s.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")));
     if ufw_on {
-        format!("sudo ufw allow {lo}:{hi}/tcp")
+        Some("ufw")
     } else if std::path::Path::new("/run/firewalld").exists() {
-        format!("sudo firewall-cmd --permanent --add-port={lo}-{hi}/tcp && sudo firewall-cmd --reload")
+        Some("firewalld")
     } else {
-        format!("allow incoming TCP {lo} to {hi} in this machine's firewall")
+        None
     }
+}
+
+/// The command that opens DSCP's TCP block, and the UDP ports given, in the
+/// firewall named. A coordinator also needs the UDP ports a cable and mDNS
+/// find it on, which a worker does not.
+fn firewall_text(kind: Option<&str>, udp: &[u16]) -> String {
+    let (lo, hi) = (probe_port(), probe_port() + 21);
+    let list = |sep: &str| udp.iter().map(u16::to_string).collect::<Vec<_>>().join(sep);
+    match kind {
+        Some("ufw") => std::iter::once(format!("sudo ufw allow {lo}:{hi}/tcp"))
+            .chain(udp.iter().map(|p| format!("sudo ufw allow {p}/udp")))
+            .collect::<Vec<_>>()
+            .join(" && "),
+        Some("firewalld") => {
+            let ports: String = udp.iter().map(|p| format!(" --add-port={p}/udp")).collect();
+            format!("sudo firewall-cmd --permanent --add-port={lo}-{hi}/tcp{ports} && sudo firewall-cmd --reload")
+        }
+        _ if udp.is_empty() => format!("allow incoming TCP {lo} to {hi} in this machine's firewall"),
+        _ => format!("allow incoming TCP {lo} to {hi}, and UDP {}, in this machine's firewall", list(" and ")),
+    }
+}
+
+/// The command that opens a worker's ports in this machine's firewall.
+fn firewall_command() -> String {
+    firewall_text(firewall_kind(), &[])
+}
+
+/// What a coordinator running behind a firewall on this machine should open:
+/// none when no firewall is seen, which is not the same as none being there.
+pub fn coordinator_firewall() -> Option<(&'static str, String)> {
+    let kind = firewall_kind()?;
+    Some((kind, firewall_text(Some(kind), &[coordinator::PORT, 5353])))
 }
 
 /// What a dial-back says about this machine: nothing, or the problem to show.
@@ -978,6 +1047,35 @@ fn reach_round(seen: &[(String, Vec<(u16, bool)>)], command: &str) -> Option<pro
         "port-closed-on",
         &[("open", &names(&open)), ("closed", &names(&closed)), ("ports", &ports), ("command", command)],
     ))
+}
+
+/// What a closed round means when the pool dialled an address that is not
+/// this machine's (S19): behind a NAT, the request's source is the router,
+/// and a firewall command here cannot help. `said` is `reach_round`'s answer.
+fn behind_nat(said: Option<problems::Problem>, saw: &[String], own: &[IpAddr], wsl: bool) -> Option<problems::Problem> {
+    let p = said?;
+    if p.code != "port-closed" {
+        return Some(p);
+    }
+    // WSL2's default network is a NAT inside Windows: the ports are shut by
+    // it, not by a firewall here, so a `ufw` command would not help (S9).
+    if wsl {
+        return Some(problems::say("wsl-nat", &[]));
+    }
+    let foreign = saw.iter().find(|a| a.parse::<IpAddr>().is_ok_and(|ip| !own.contains(&ip.to_canonical())));
+    match foreign {
+        Some(seen) => Some(problems::say("behind-nat", &[("seen", seen)])),
+        None => Some(p),
+    }
+}
+
+/// Whether this Linux is WSL's, from the kernel's own release string.
+fn is_wsl(osrelease: &str) -> bool {
+    osrelease.to_ascii_lowercase().contains("microsoft")
+}
+
+fn on_wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| is_wsl(&r))
 }
 
 /// The addresses to ask from: each one this machine advertises that could
@@ -1021,6 +1119,7 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
             ports.push(data_port());
         }
         let mut seen = Vec::new();
+        let mut saw: Vec<String> = Vec::new();
         let mut failed = None;
         if !ports.is_empty() {
             if let Ok(c) = client::Client::new(&base, &node_id, tier, data_port()) {
@@ -1033,7 +1132,10 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
                         break;
                     }
                     match c.reachable(&ports, ip, seen.is_empty()) {
-                        Ok(Some(answer)) => seen.push((at, answer)),
+                        Ok(Some((answer, address))) => {
+                            saw.extend(address);
+                            seen.push((at, answer));
+                        }
                         // An older pool: nothing learned from any address.
                         Ok(None) => break,
                         Err(e) => failed = Some(e),
@@ -1048,11 +1150,13 @@ fn watch_reach(base: String, node_id: String, tier: u8, probing: bool, guards: A
             (true, Some(e)) => warn!("  dialled back      : not tested ({e})"),
             (true, None) => {}
             (false, _) => {
-                let said = reach_round(&seen, &firewall_command());
+                let own: Vec<IpAddr> =
+                    netif::locals().iter().flat_map(|l| l.addrs.iter().map(|a| a.to_canonical())).collect();
+                let said = behind_nat(reach_round(&seen, &firewall_command()), &saw, &own, on_wsl());
                 // What `doctor` reads: a round came back, so no closed port
                 // below means the pool reached every port at every address.
                 status::update(|s| s.reach_checked = true);
-                for code in ["port-closed", "port-closed-on"] {
+                for code in ["port-closed", "port-closed-on", "behind-nat", "wsl-nat"] {
                     if said.as_ref().map(|p| p.code.as_str()) != Some(code) {
                         status::clear(code);
                     }
@@ -1237,8 +1341,10 @@ const PIP_ATTEMPTS: u32 = 4;
 /// The version is part of "provisioned". Importing successfully only says a
 /// torch is here, not that it is the one the pool agreed on.
 fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
-    let want_torch =
-        format!("import torch;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__");
+    let want_torch = format!(
+        "import torch,transformers;assert torch.__version__.split('+')[0]=='{TORCH_VERSION}',torch.__version__;\
+         assert transformers.__version__=='{TRANSFORMERS_VERSION}',transformers.__version__"
+    );
     let probe = if want_gpu {
         format!("{want_torch};import transformers,bitsandbytes;assert torch.cuda.is_available()")
     } else {
@@ -1247,6 +1353,43 @@ fn runtime_ready(py: &Path, want_gpu: bool) -> bool {
         format!("{want_torch};import transformers")
     };
     Command::new(py).args(["-c", probe.as_str()]).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// What a runtime has that the pins say it should not (S13), or None.
+///
+/// The agent rebuilt a runtime only when there was none, so a release that
+/// moved `TORCH_VERSION` left every machine that already had one on the old
+/// torch, and D14's arithmetic is only comparable when the operator
+/// implementations match. From the installed metadata, which imports nothing:
+/// this runs at every start, and importing torch takes seconds.
+fn runtime_stale(py: &Path) -> Option<String> {
+    let out = Command::new(py)
+        .args([
+            "-c",
+            "import importlib.metadata as m\nfor p in ('torch','transformers'):\n    \
+             try: print(p, m.version(p))\n    except Exception: print(p, '')",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    stale_against_pins(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn stale_against_pins(installed: &str) -> Option<String> {
+    let wanted = [("torch", TORCH_VERSION), ("transformers", TRANSFORMERS_VERSION)];
+    let off: Vec<String> = wanted
+        .iter()
+        .filter_map(|(name, pin)| {
+            let have = installed
+                .lines()
+                .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')))
+                .map(|v| v.trim().split('+').next().unwrap_or("").to_string())
+                .unwrap_or_default();
+            (have != *pin)
+                .then(|| format!("{name} {} (this release pins {pin})", if have.is_empty() { "none" } else { &have }))
+        })
+        .collect();
+    (!off.is_empty()).then(|| off.join(", "))
 }
 
 /// Whether this runtime can seal a link to another stage.
@@ -1526,8 +1669,12 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
         }
         let mut cmd = Command::new(py);
         cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
+        cmd.stderr(Stdio::piped());
         dies_with_us(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("pip failed to start: {e}"))?;
+        // S12: what pip said is the only account of why a build failed, so it
+        // is kept where a person reads, and its last lines name the cause.
+        let said = child.stderr.take().map(|err| thread::spawn(move || drain_pip(err, &pip_log())));
         // Polled rather than waited on: a PyTorch download is minutes, and a
         // stop asked for meanwhile has to be one, not a SIGKILL at systemd's 90 s.
         let status = loop {
@@ -1541,10 +1688,15 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
             }
             thread::sleep(Duration::from_millis(200));
         };
+        let tail = said.and_then(|t| t.join().ok()).unwrap_or_default();
         if status.success() {
             return Ok(());
         }
-        last = format!("pip exited {}", status.code().unwrap_or(-1));
+        let (cause, again) = pip_cause(&tail);
+        last = format!("pip exited {}: {cause}", status.code().unwrap_or(-1));
+        if !again {
+            return Err(format!("{last}; all of pip's output is in {}", pip_log().display()));
+        }
         if attempt < PIP_ATTEMPTS {
             // Linear, not exponential. The thing being waited out is a campus
             // access point or a saturated uplink, not a rate limit, and making
@@ -1564,7 +1716,75 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
             }
         }
     }
-    Err(format!("{last} after {PIP_ATTEMPTS} attempts"))
+    Err(format!("{last}, {PIP_ATTEMPTS} times; all of pip's output is in {}", pip_log().display()))
+}
+
+fn pip_log() -> PathBuf {
+    home().join("logs/pip.log")
+}
+
+/// Copy pip's stderr to the terminal and to `log`, and return its last lines.
+fn drain_pip(err: impl Read, log: &Path) -> Vec<String> {
+    let _ = log.parent().map(std::fs::create_dir_all);
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).ok();
+    let mut tail = std::collections::VecDeque::with_capacity(PIP_TAIL);
+    for line in BufReader::new(err).lines().map_while(Result::ok) {
+        eprintln!("{line}");
+        if let Some(f) = file.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+        if tail.len() == PIP_TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    tail.into()
+}
+
+const PIP_TAIL: usize = 40;
+
+/// What pip's last lines say went wrong, in words, and whether another
+/// attempt could go differently (S12). A full disk or a platform with no
+/// wheel fails the same way every time, and an attempt is minutes.
+fn pip_cause(tail: &[String]) -> (String, bool) {
+    let all = tail.join("\n");
+    let has = |needles: &[&str]| needles.iter().any(|n| all.contains(n));
+    if has(&["No space left on device", "Errno 28"]) {
+        return ("the disk filled up".into(), false);
+    }
+    // Before "no build": offline, pip retries, then says it found no version.
+    if has(&[
+        "ProxyError",
+        "NewConnectionError",
+        "Temporary failure in name resolution",
+        "Read timed out",
+        "ConnectionResetError",
+        "Connection broken",
+        "Max retries exceeded",
+        "SSLError",
+    ]) {
+        return ("the package index could not be reached, or a download broke off".into(), true);
+    }
+    if has(&["No matching distribution found", "is not a supported wheel", "Could not find a version"]) {
+        return ("the package index has no build of it for this machine".into(), false);
+    }
+    if has(&["Permission denied", "Errno 13"]) {
+        return ("it was refused permission to write its files".into(), false);
+    }
+    let last = tail
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("ERROR:"))
+        .or_else(|| tail.iter().rev().find(|l| !l.trim().is_empty()));
+    let said: String = last.map(|l| l.trim().chars().take(200).collect()).unwrap_or_else(|| "it said nothing".into());
+    (said, true)
+}
+
+/// How long an agent whose runtime build failed waits before trying again,
+/// by failures so far (S12). In the agent, so `Restart=always` never sees a
+/// failure to restart from: it rebuilt the runtime every 30 s, forever.
+fn build_backoff(failures: u32) -> Duration {
+    Duration::from_secs((600u64 << failures.saturating_sub(1).min(6)).min(6 * 3600))
 }
 
 /// Build a complete runtime at `staged`. Nothing outside `staged` and the pip
@@ -2048,7 +2268,7 @@ fn align_to(base: &str, version: &str) -> String {
         return format!("aligned to the pool's release once already and still not {version}");
     }
     println!("  the pool runs {version}; aligning this machine to it");
-    let exe = match release::align(base) {
+    let exe = match release::align(base, version) {
         Ok(exe) => exe,
         Err(e) => return format!("could not align to {version}: {e}"),
     };
@@ -2135,7 +2355,12 @@ fn agent() -> Result<(), String> {
     // app and `status` look, since it is minutes of downloading.
     // `DSCP_PROVISION=0` is a home whose runtime is somebody else's to place:
     // the tests, whose agents never train.
-    if !python_path().exists() && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
+    let stale = if python_path().exists() { runtime_stale(&python_path()) } else { None };
+    if let Some(why) = &stale {
+        println!("  runtime          : {why}; building the pinned one beside it");
+    }
+    let mut failures = 0;
+    while (!python_path().exists() || stale.is_some()) && std::env::var("DSCP_PROVISION").as_deref() != Ok("0") {
         status::raise(problems::say("runtime-building", &[]));
         // pip writes nothing to the status for minutes, and the app takes an
         // agent that has not written for 75 s for a dead one.
@@ -2165,9 +2390,33 @@ fn agent() -> Result<(), String> {
                 status::update(|s| s.stopped = true);
                 return Ok(());
             }
-            status::raise(problems::say("runtime-failed", &[("why", &e)]));
-            return Err(e);
+            // A runtime that only lags the pins still trains: dropping out of
+            // the pool over a rebuild that could not finish, a full disk or a
+            // dropped download, would be worse than training on it (S13).
+            if let Some(have) = &stale {
+                status::raise(problems::say("runtime-behind", &[("have", have), ("why", &e)]));
+                break;
+            }
+            failures += 1;
+            let wait = build_backoff(failures);
+            error!("  runtime build failed ({e}); trying again in {} min", wait.as_secs() / 60);
+            let why = format!("{e}; it tries again in {} min", wait.as_secs() / 60);
+            status::raise(problems::say("runtime-failed", &[("why", &why)]));
+            for second in 1..=wait.as_secs() {
+                if shutting_down() {
+                    status::update(|s| s.stopped = true);
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_secs(1));
+                if second % 20 == 0 {
+                    status::touch();
+                }
+            }
+            continue;
         }
+        status::clear("runtime-failed");
+        status::clear("runtime-behind");
+        break;
     }
     if named && !wait_for(&base) {
         return Ok(());
@@ -2252,6 +2501,10 @@ fn agent() -> Result<(), String> {
         s.connected = true;
         s.last_contact = status::now();
     });
+    // Before the first assignment, so no stage of this machine is running.
+    for job in sweep_ended(&home().join("adapters"), |job| c.job_state(job)) {
+        println!("  cleared          : what {job} left here (it ended while this machine was off)");
+    }
     // Always on while the worker is: a peer probes whenever *it* is idle, which
     // is not a moment this machine chooses.
     let listening = match probe::serve(probe_port(), node_id.clone()) {
@@ -2728,7 +2981,12 @@ fn probe_round(base: &str, node_id: &str, tier: u8) {
                     warn!("  {e}");
                 }
             }
-            None => println!("  link to {:<12} no path answered as that peer", t.node_id),
+            None => {
+                println!("  link to {:<12} no path answered as that peer; told the pool", t.node_id);
+                if let Err(e) = c.record_unreached(&t.node_id) {
+                    warn!("  {e}");
+                }
+            }
         }
     }
 }
@@ -2800,7 +3058,7 @@ fn answer_challenge(
         return Err(format!("no trainer at {}", script.display()));
     }
 
-    let model_dir = models_dir().join(&ch.model_name);
+    let model_dir = local_model_dir(&ch.model_name);
     if !model_dir.exists() {
         // Not an error worth shouting about: a machine that has never held this
         // model has nothing to verify with, and fetching several gigabytes to
@@ -2950,8 +3208,9 @@ impl Drop for Discard {
 /// weights it was last served go too. Before that they stay: the randomness is
 /// what a resume on this machine restores, and the newest global weights are
 /// what a coordinator that takes over collects (D39). Nothing removed any of
-/// these, and a 1B pre-train's are gigabytes a stage (W15).
-fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
+/// these, and a 1B pre-train's are gigabytes a stage (W15). `over` is either:
+/// delivered, or ended at the orchestrator (cancelled or failed, W15b).
+fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, over: bool) {
     let stem = format!("{job_id}-stage{stage}");
     let mut gone =
         vec![dir.join(format!("{job_id}-resume.safetensors")), dir.join(format!("{job_id}-resume.optim.safetensors"))];
@@ -2962,7 +3221,7 @@ fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
             let stale = rest.starts_with("ckpt-") || rest.starts_with("sync-");
             let finished =
                 ["safetensors", "optim.safetensors", "rng.json"].contains(&rest) || rest.starts_with("global-");
-            if stale || (delivered && finished) {
+            if stale || (over && finished) {
                 gone.push(entry.path());
             }
         }
@@ -2970,6 +3229,47 @@ fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, delivered: bool) {
     for path in gone {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// The jobs with files in `dir` that `clear_stage_files` would take, each with
+/// the stages it has files of. A job with only a resume copy has none.
+fn jobs_with_files(dir: &Path) -> std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> {
+    let mut held: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((job, rest)) = name.split_once("-stage") {
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            if let (Ok(stage), true) = (rest[..digits].parse(), rest[digits..].starts_with('.')) {
+                held.entry(job.to_string()).or_default().insert(stage);
+            }
+        } else if let Some((job, _)) = name.split_once("-resume.") {
+            held.entry(job.to_string()).or_default();
+        }
+    }
+    held
+}
+
+/// Clear what jobs that have ended left in `dir`, and say which (W15b).
+///
+/// A stage hears that its job is over in the reply to its progress, so a
+/// cancel that lands while the machine is off is never heard, and that job's
+/// weights, moments and newest global weights stayed for good: gigabytes a
+/// stage at 1-2B. `state_of` is the pool's word; a job it does not answer
+/// for, or does not know, keeps its files, since they may be another pool's.
+fn sweep_ended(dir: &Path, state_of: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut swept = Vec::new();
+    for (job, stages) in jobs_with_files(dir) {
+        let over = state_of(&job).is_some_and(|s| ["done", "failed", "cancelled", "rejected"].contains(&s.as_str()));
+        if !over {
+            continue;
+        }
+        // Stage 0 for a job with only a resume copy: the call takes those too.
+        for stage in stages.iter().copied().chain(stages.is_empty().then_some(0)) {
+            clear_stage_files(dir, &job, stage, true);
+        }
+        swept.push(job);
+    }
+    swept
 }
 
 /// Run post-training evaluation on a finished model.
@@ -2995,7 +3295,7 @@ fn launch_eval(
             script.display()
         ));
     }
-    let model_dir = models_dir().join(&e.model_name);
+    let model_dir = local_model_dir(&e.model_name);
     if !model_dir.exists() {
         eprintln!("  no weights at {}; fetching", model_dir.display());
         fetch_model(&e.model_name, &model_dir)?;
@@ -3167,7 +3467,7 @@ fn trainer_command(
             script.display()
         ));
     }
-    let model_dir = models_dir().join(&a.model_name);
+    let model_dir = local_model_dir(&a.model_name);
     if !model_dir.exists() {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
@@ -3231,6 +3531,11 @@ fn trainer_command(
     if a.warmup_steps > 0 {
         cmd.arg("--warmup-steps").arg(a.warmup_steps.to_string());
     }
+    // T9. Always named, for the reason `--mode` is; an adapter's three are
+    // read by a LoRA run alone.
+    cmd.arg("--lr").arg(a.lr.to_string()).arg("--weight-decay").arg(a.weight_decay.to_string());
+    cmd.arg("--lora-rank").arg(a.lora_rank.to_string()).arg("--lora-alpha").arg(a.lora_alpha.to_string());
+    cmd.arg("--lora-dropout").arg(a.lora_dropout.to_string());
     // Which end of the model this stage owns. Only the owner trains and writes
     // the embedding or the head; without these the trainer defaults both to
     // false, and a from-scratch run then trains its blocks against an embedding
@@ -3590,7 +3895,9 @@ fn launch_trainer(
     }
 
     let status = child.wait().map_err(|e| format!("waiting for the trainer: {e}"))?;
-    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered);
+    // A job the orchestrator ended is as over as one delivered: nothing resumes
+    // a cancelled or failed job, nor collects its global weights (W15b).
+    clear_stage_files(&home().join("adapters"), &a.job_id, a.stage_index, delivered || ended.load(Ordering::Relaxed));
     let _ = std::fs::remove_file(generate_file(&a.job_id));
     // A served model's inbox goes with it: the adapters it fetched are copies
     // of what the coordinator holds, and a folder a job is left for every
@@ -4943,6 +5250,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hub_id_finds_the_copy_kept_under_its_basename() {
+        let root = std::env::temp_dir().join(format!("dscp-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Nothing here: the Hub id's own path, which is where it is fetched to.
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("HuggingFaceTB/SmolLM2-360M"));
+        std::fs::create_dir_all(root.join("SmolLM2-360M")).unwrap();
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("SmolLM2-360M"));
+        assert_eq!(local_model_dir_in(&root, "SmolLM2-360M"), root.join("SmolLM2-360M"));
+        // A copy under the Hub id's own path is the one used.
+        std::fs::create_dir_all(root.join("HuggingFaceTB/SmolLM2-360M")).unwrap();
+        assert_eq!(local_model_dir_in(&root, "HuggingFaceTB/SmolLM2-360M"), root.join("HuggingFaceTB/SmolLM2-360M"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_coordinator_restarting_does_not_end_the_agent() {
         // Unreachable, timed out or busy: asked again at the next poll.
         assert!(!register_ends_agent(false, false));
@@ -5101,7 +5423,7 @@ mod tests {
 
     #[test]
     fn doctor_says_no_for_either_closed_port_problem() {
-        for code in ["port-closed", "port-closed-on"] {
+        for code in ["port-closed", "port-closed-on", "behind-nat", "wsl-nat"] {
             let body = format!(r#"{{"reach_checked": false, "problems": [{{"code": "{code}"}}]}}"#);
             assert_eq!(doctor_reach_record(code, Some(&body)), Some(false), "{code}");
         }
@@ -5155,6 +5477,43 @@ mod tests {
         assert!(p.sentence.contains("port 47600:"), "{}", p.sentence);
         // And whatever firewall this machine has, the remedy names the range.
         assert!(firewall_command().contains("47599") && firewall_command().contains("47620"));
+    }
+
+    #[test]
+    fn a_coordinators_firewall_command_opens_the_udp_its_discovery_needs() {
+        let udp = [47615, 5353];
+        assert_eq!(
+            firewall_text(Some("ufw"), &udp),
+            "sudo ufw allow 47599:47620/tcp && sudo ufw allow 47615/udp && sudo ufw allow 5353/udp"
+        );
+        assert_eq!(
+            firewall_text(Some("firewalld"), &udp),
+            "sudo firewall-cmd --permanent --add-port=47599-47620/tcp --add-port=47615/udp \
+             --add-port=5353/udp && sudo firewall-cmd --reload"
+        );
+        assert!(firewall_text(None, &udp).contains("UDP 47615 and 5353"));
+        // A worker's is the TCP block alone.
+        assert_eq!(firewall_text(Some("ufw"), &[]), "sudo ufw allow 47599:47620/tcp");
+    }
+
+    #[test]
+    fn a_machine_behind_a_router_is_not_told_to_open_its_firewall() {
+        let own: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "100.64.0.7".parse().unwrap()];
+        let shut = || reach_verdict(&[(47599, false), (47600, false)], "sudo ufw allow 47599:47620/tcp");
+        // The pool dialled the router, which answers for this machine.
+        let p = behind_nat(shut(), &["203.0.113.9".into()], &own, false).unwrap();
+        assert_eq!(p.code, "behind-nat");
+        assert!(p.sentence.contains("203.0.113.9") && !p.remedy.contains("ufw"), "{}", p.lines());
+        // Its own address, as uvicorn writes an IPv4 one on a dual-stack socket.
+        assert_eq!(behind_nat(shut(), &["::ffff:192.168.1.20".into()], &own, false).unwrap().code, "port-closed");
+        // An older pool that says nothing of where it dialled.
+        assert_eq!(behind_nat(shut(), &[], &own, false).unwrap().code, "port-closed");
+        // Under WSL's NAT, whatever the pool saw: the remedy is in Windows (S9).
+        assert_eq!(behind_nat(shut(), &["203.0.113.9".into()], &own, true).unwrap().code, "wsl-nat");
+        assert_eq!(behind_nat(shut(), &[], &own, true).unwrap().code, "wsl-nat");
+        assert!(is_wsl("5.15.167.4-microsoft-standard-WSL2"));
+        assert!(!is_wsl("6.12.8-arch1-1"));
+        assert!(behind_nat(None, &["203.0.113.9".into()], &own, true).is_none());
     }
 
     #[test]
@@ -5223,6 +5582,54 @@ mod tests {
     }
 
     #[test]
+    fn what_a_job_that_ended_while_this_machine_was_off_left_is_cleared() {
+        let dir = std::env::temp_dir().join(format!("dscp-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "gone-stage1.global-4.safetensors",
+            "gone-stage1.rng.json",
+            "gone-stage3.optim.safetensors",
+            "gone-eval.json",
+            "solo-resume.safetensors",
+            "live-stage0.global-2.safetensors",
+            "live-stage0.rng.json",
+            "other-stage2.rng.json",
+            "gone-stage1x.safetensors",
+        ];
+        for n in names {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let asked = std::cell::RefCell::new(Vec::new());
+        let swept = sweep_ended(&dir, |job| {
+            asked.borrow_mut().push(job.to_string());
+            match job {
+                "gone" => Some("cancelled".into()),
+                "solo" => Some("failed".into()),
+                "live" => Some("running".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(swept, ["gone", "solo"]);
+        // Asked once a job, and never for what is not a stage's file.
+        assert_eq!(*asked.borrow(), ["gone", "live", "other", "solo"]);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "gone-eval.json",
+                "gone-stage1x.safetensors",
+                "live-stage0.global-2.safetensors",
+                "live-stage0.rng.json",
+                "other-stage2.rng.json",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_stage_leaves_behind_only_what_a_later_run_reads() {
         let dir = std::env::temp_dir().join(format!("dscp-stage-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5251,7 +5658,7 @@ mod tests {
             v.sort();
             v
         };
-        // A run that stopped short: hibernated, yielded, cancelled.
+        // A run that stopped short: hibernated, yielded, the machine shut down.
         clear_stage_files(&dir, "j", 1, false);
         assert_eq!(
             left(),
@@ -5266,7 +5673,7 @@ mod tests {
                 "k-stage1.ckpt-40.safetensors",
             ]
         );
-        // And one whose finished weights were delivered.
+        // And one whose finished weights were delivered, or that the orchestrator ended.
         clear_stage_files(&dir, "j", 1, true);
         assert_eq!(
             left(),
@@ -5313,6 +5720,69 @@ mod tests {
         stop_when(quick.id(), "job", &gone, None, || false);
         assert!(quick.wait().unwrap().success());
         gone.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_runtime_off_the_pins_is_rebuilt() {
+        let both = format!("torch {TORCH_VERSION}+cu126\ntransformers {TRANSFORMERS_VERSION}\n");
+        assert_eq!(stale_against_pins(&both), None);
+        let old = format!("torch 2.12.1+cu126\ntransformers {TRANSFORMERS_VERSION}\n");
+        let why = stale_against_pins(&old).unwrap();
+        assert!(why.contains("torch 2.12.1") && why.contains(TORCH_VERSION), "{why}");
+        assert!(stale_against_pins("torch \ntransformers \n").unwrap().contains("torch none"));
+        // A runtime that cannot say is rebuilt rather than trusted.
+        assert!(stale_against_pins("").is_some());
+    }
+
+    #[test]
+    fn a_gated_model_reaches_the_status() {
+        // As `daemon/problems.py` writes it.
+        let said = r#"{"code": "model-gated", "kind": "one-action", "sentence": "org/x is gated.", "remedy": "Set HF_TOKEN."}"#;
+        let p = fetch_problem(said).unwrap();
+        assert_eq!((p.code.as_str(), p.remedy.as_str()), ("model-gated", "Set HF_TOKEN."));
+        assert!(fetch_problem(r#"{"code": "disk-low", "kind": "x", "sentence": "s", "remedy": ""}"#).is_none());
+        assert!(fetch_problem("not json").is_none());
+    }
+
+    #[test]
+    fn a_failed_build_says_why_and_is_kept() {
+        let lines = |s: &str| s.lines().map(String::from).collect::<Vec<_>>();
+        let (cause, again) = pip_cause(&lines(
+            "Collecting torch\nERROR: Could not install packages due to an OSError: [Errno 28] No space left on device",
+        ));
+        assert!(cause.contains("disk filled") && !again, "{cause}");
+        let (cause, again) = pip_cause(&lines(
+            "WARNING: Retrying (Retry(total=4)) after connection broken by \
+             'NewConnectionError(...)': /whl/cu126/torch/\nERROR: Could not find a version that satisfies",
+        ));
+        assert!(cause.contains("could not be reached") && again, "offline reads as no version found: {cause}");
+        let (cause, again) =
+            pip_cause(&lines("ERROR: Could not find a version that satisfies the requirement torch==9"));
+        assert!(cause.contains("no build") && !again, "{cause}");
+        let (cause, again) =
+            pip_cause(&lines("ERROR: Exception:\nrequests.exceptions.ReadTimeoutError: Read timed out."));
+        assert!(cause.contains("could not be reached") && again, "{cause}");
+        let (cause, again) = pip_cause(&lines("ERROR: something new\n  hint: whatever"));
+        assert_eq!((cause.as_str(), again), ("ERROR: something new", true));
+        assert_eq!(pip_cause(&[]).0, "it said nothing");
+
+        let root = std::env::temp_dir().join(format!("dscp-pip-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let log = root.join("logs/pip.log");
+        let said: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let tail = drain_pip(said.as_bytes(), &log);
+        assert_eq!(tail.len(), PIP_TAIL);
+        assert_eq!(tail.last().unwrap(), "line 99");
+        drain_pip("again\n".as_bytes(), &log);
+        let kept = std::fs::read_to_string(&log).unwrap();
+        assert!(kept.starts_with("line 0\n") && kept.ends_with("line 99\nagain\n"), "appended, not replaced");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_build_that_keeps_failing_is_tried_less_and_less_often() {
+        let mins: Vec<u64> = (1..=9).map(|n| build_backoff(n).as_secs() / 60).collect();
+        assert_eq!(mins, [10, 20, 40, 80, 160, 320, 360, 360, 360]);
     }
 
     #[test]

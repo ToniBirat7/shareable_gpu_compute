@@ -4,11 +4,13 @@
 //! reads (`daemon/problems.py`): a condition has one code, one sentence and
 //! one remedy, whichever of the terminal, the app and the page is saying it.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const CATALOGUE: &str = include_str!("../../daemon/problems.json");
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// Read back as `daemon/problems.py` writes one, for a failure the fetcher
+/// can name (`--problem-file`, T13b).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Problem {
     pub code: String,
     /// `fixing-itself`, `one-action` or `cannot-run`.
@@ -18,7 +20,7 @@ pub struct Problem {
     pub remedy: String,
     /// What the app can do about it itself, as a button (F16): `free-space`,
     /// `restart-worker` or `join`. Empty, and not written, for the rest.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty", default)]
     pub action: String,
 }
 
@@ -62,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 14] = [
+        let used: [(&str, &[(&str, &str)]); 17] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
@@ -75,6 +77,9 @@ mod tests {
             ("links-unsealed", &[]),
             ("runtime-building", &[]),
             ("runtime-failed", &[("why", "no route to download.pytorch.org")]),
+            ("runtime-behind", &[("have", "torch 2.12.1 (this release pins 2.13.0)"), ("why", "the disk filled up")]),
+            ("behind-nat", &[("seen", "203.0.113.9")]),
+            ("wsl-nat", &[]),
             ("port-closed", &[("ports", "47599 and 47600"), ("command", "sudo ufw allow 47599:47620/tcp")]),
             (
                 "port-closed-on",

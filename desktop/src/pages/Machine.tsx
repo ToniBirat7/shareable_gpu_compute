@@ -141,7 +141,11 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
                     <button className="underline-offset-2 hover:text-[var(--ink-2)] hover:underline" onClick={() => setChoosing(false)}>
                       Keep sharing
                     </button>
-                  ) : "Stops within seconds. Your work always comes first."}
+                  ) : status.problems?.some((p) => p.code === "fullscreen-blind")
+                    // What stops it, and no more: it promised "your work always
+                    // comes first" on a desktop it cannot see full screen on (U34).
+                    ? "Stops within seconds on battery or when the card runs hot."
+                    : "Stops within seconds for full screen, battery or heat."}
               </span>
             )}
           </div>

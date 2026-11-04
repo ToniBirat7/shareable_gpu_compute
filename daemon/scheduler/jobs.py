@@ -198,7 +198,7 @@ LIVE = (
 IDLE_REASONS = (
     "paused",             # its owner paused it (D18)
     "stepped-aside",      # a guard fired: battery, heat, full screen, a busy GPU
-    "unwell",             # suspect, draining, migrating or unheard of
+    "unwell",             # suspect, draining or unheard of
     "no-job",             # nothing is running or waiting in the pool
     "too-little-memory",  # less free memory than the smallest stage of any job
     "standing-by",        # a job takes new machines at its next outer sync, or wakes
@@ -341,6 +341,14 @@ class Job:
     # Adam's moments still empty is exactly the case that reasoning excludes, and
     # until now no job could turn it on because the field did not exist.
     warmup_steps: int = 0
+    # The inner optimiser and the adapter (T9): every run was lr 1e-3, no weight
+    # decay, rank 8 and alpha 16, because no job could say otherwise. The
+    # trainer's own defaults, so a job that names none runs as every job did.
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    lora_rank: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.0
     # O1. The outer optimiser's momentum, per job rather than per build.
     #
     # **Three boundaries, not five.** The outer step happens entirely on the
@@ -669,6 +677,11 @@ class JobQueue:
                 lr_schedule=str(row.get("lr_schedule") or "wsd"),
                 decay_steps=int(row.get("decay_steps") or 0),
                 warmup_steps=int(row.get("warmup_steps") or 0),
+                lr=float(row["lr"]) if row.get("lr") is not None else 1e-3,
+                weight_decay=float(row.get("weight_decay") or 0.0),
+                lora_rank=int(row.get("lora_rank") or 8),
+                lora_alpha=int(row.get("lora_alpha") or 16),
+                lora_dropout=float(row.get("lora_dropout") or 0.0),
                 outer_momentum=float(
                     row["outer_momentum"] if row.get("outer_momentum") is not None
                     else OUTER_MOMENTUM
@@ -867,6 +880,11 @@ class JobQueue:
         lr_schedule: str = "wsd",
         decay_steps: int = 0,
         warmup_steps: int = 0,
+        lr: float = 1e-3,
+        weight_decay: float = 0.0,
+        lora_rank: int = 8,
+        lora_alpha: int = 16,
+        lora_dropout: float = 0.0,
         outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
         draft: bool = False,
@@ -906,6 +924,11 @@ class JobQueue:
             lr_schedule=lr_schedule,
             decay_steps=decay_steps,
             warmup_steps=warmup_steps,
+            lr=lr,
+            weight_decay=weight_decay,
+            lora_rank=lora_rank,
+            lora_alpha=lora_alpha,
+            lora_dropout=lora_dropout,
             outer_momentum=outer_momentum,
             # A non-public dataset implies it. Stored rather than derived on
             # read, so the record says what was decided - and so an operator can
@@ -955,14 +978,127 @@ class JobQueue:
         )
 
     @guarded
+    def _held_elsewhere(self, job: Job) -> dict[str, str]:
+        """Each machine holding a stage of another job, and that job's id.
+
+        A machine runs one trainer, and the free memory it reports is the whole
+        card until that trainer loads, so the planner on its own cannot see that
+        a planned job has it. Two jobs submitted back to back were both planned
+        on the same machines (BACKLOG D25); a machine polls for one assignment,
+        so the other job waited out `start_within_s` and went to recovery.
+
+        A machine running a finished job's benchmarks is held by that job too,
+        for the few minutes it takes: left out of the plan rather than waited
+        for, the next job that needed it was refused outright.
+        """
+        out: dict[str, str] = {}
+        for other in self._jobs.values():
+            if other.job_id == job.job_id:
+                continue
+            if other.state is JobState.DONE:
+                self._check_evaluator_health(other)
+                if other.evaluator and not other.eval_benchmarks and not other.eval_unavailable:
+                    out.setdefault(other.evaluator, other.job_id)
+                continue
+            if other.plan is None or other.state not in (
+                JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
+            ):
+                continue
+            for group in other.plan.groups:
+                for stage in group.stages:
+                    out.setdefault(stage.node_id, other.job_id)
+        return out
+
+    @guarded
+    def _as_if_free(self, job: Job, peers: list[Peer]) -> list[Peer]:
+        """`peers` as they will be once every job holding them is done: each
+        planned, running or draining job's footprint given back, as
+        `credit_own_footprint` gives back a job's own.
+
+        What admission sizes against (D16 asks whether Tier 1 can hold the job,
+        not whether it can now), and what `_waits_for` asks. A machine running
+        another job's trainer reports what that trainer left free, so against
+        the pool as it reports, a second job was refused on the very machines
+        it would have waited for.
+        """
+        for other in self._jobs.values():
+            if other.job_id != job.job_id and other.state in (
+                JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
+            ):
+                peers = credit_own_footprint(other, peers)
+        return credit_own_footprint(job, peers)
+
+    @guarded
+    def _waits_for(
+        self, job: Job, now: float | None, avoid: set[str], held: dict[str, str],
+    ) -> tuple[str, dict[str, str], Plan] | None:
+        """Whether `job` fits once the machines in `held` are free: why it
+        waits, as its reason and its problem, and the plan it would get then.
+        None when it would not fit then either, which is a refusal.
+
+        The same two tries as `plan`, everyone and then Tier 1 alone, with only
+        `avoid` left out.
+        """
+        if not held:
+            return None
+        for offered in (self.registry.dispatchable_peers(now), self.registry.tier1_peers(now)):
+            try:
+                plan = self._solve(job, [
+                    p for p in self._as_if_free(job, offered) if p.node_id not in avoid
+                ])
+            except TopologyError:
+                continue
+            wanted = sorted(set(_plan_nodes(plan)) & set(held))
+            if not wanted:
+                return None
+            holders = sorted({held[n] for n in wanted})
+            reason = (
+                f"waiting for {listed('machine', wanted)}, which "
+                f"{listed('job', holders)} {'holds' if len(holders) == 1 else 'hold'}"
+            )
+            return reason, problems.say(
+                "job-waits-for-machines", machines=", ".join(wanted),
+            ), plan
+        return None
+
+    @guarded
+    def _wait(self, job: Job, reason: str, problem: dict[str, str], soft: bool) -> Job:
+        """Leave `job` to be planned on a later tick, because what it needs
+        another job holds. Not a refusal: the dispatcher asks again each tick.
+
+        ADMITTED unless `soft`, which leaves a hibernating job asleep. A job
+        being re-planned keeps its old plan here, and nothing hands out an
+        admitted job's plan; the dispatcher, which re-plans those, puts it
+        to sleep instead (`Dispatcher._hibernate`).
+        """
+        changed = job.reason != reason or (not soft and job.state is not JobState.ADMITTED)
+        job.reason = reason
+        job.problem = {"reason": reason, **problem}
+        if not soft:
+            job.state = JobState.ADMITTED
+        if changed:
+            self._persist(job)
+            log.info("job waits for machines another job holds", job_id=job.job_id, why=reason)
+        return job
+
+    @staticmethod
+    def _no_longer_waiting(job: Job) -> None:
+        """A job placed after `_wait` says so, rather than still waiting."""
+        if job.problem.get("code") == "job-waits-for-machines":
+            job.reason = "placed once machines it waited for came free"
+            job.problem = {}
+
+    @guarded
     def preview(self, job: Job, now: float | None = None) -> dict[str, Any]:
         """What `admit` and then `plan` would decide for `job` now, deciding
         nothing (F8): no job is kept, no state changes, nothing is audited.
 
-        `{fits, reason, problem, plan, warnings, credits}`: `plan` the Plan it
-        would get, or None; `reason` and `problem` what a refusal would say,
-        word for word; `credits` D22's estimate on the Tier 1 plan admission
-        checks a balance against, or None when there is none.
+        `{fits, waits, reason, problem, plan, warnings, credits}`: `plan` the
+        Plan it would get, or None; `reason` and `problem` what a refusal would
+        say, word for word; `credits` D22's estimate on the Tier 1 plan
+        admission checks a balance against, or None when there is none. `waits`
+        when it fits only on machines another job holds: `plan` is the one it
+        gets once they are free, and `reason` and `problem` say so (`_wait`).
 
         The same steps in the same order as `admit` and `plan`, through the
         same `_solve`, `_disk_shortfall` and credit floor; the tests hold the
@@ -971,15 +1107,15 @@ class JobQueue:
         def no(
             reason: str, said: dict[str, str] | None, credits: float | None = None,
         ) -> dict[str, Any]:
-            return {"fits": False, "reason": reason, "problem": said, "plan": None,
-                    "warnings": [], "credits": credits}
+            return {"fits": False, "waits": False, "reason": reason, "problem": said,
+                    "plan": None, "warnings": [], "credits": credits}
 
         anchors = self.registry.tier1_peers(now)
         if not anchors:
             return no("no Tier 1 machine is online to anchor the job",
                       problems.say("job-needs-lab"))
         try:
-            anchored = self._solve(job, anchors)
+            anchored = self._solve(job, self._as_if_free(job, anchors))
         except TopologyError as exc:
             return no(f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
         owed = estimate_credits(job, anchored)
@@ -995,10 +1131,12 @@ class JobQueue:
                     "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
                 ), owed)
 
-        avoid = self.evaluators()
+        # An evaluator is among `held`: waited for, not left out.
+        avoid: set[str] = set()
+        held = self._held_elsewhere(job)
         peers = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
-            if p.node_id not in avoid
+            if p.node_id not in avoid and p.node_id not in held
         ]
         try:
             plan = self._solve(job, peers)
@@ -1007,9 +1145,14 @@ class JobQueue:
             try:
                 plan = self._solve(job, [
                     p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
-                    if p.node_id not in avoid
+                    if p.node_id not in avoid and p.node_id not in held
                 ])
             except TopologyError as anchor_exc:
+                waits = self._waits_for(job, now, avoid, held)
+                if waits is not None:
+                    reason, said, later = waits
+                    return {"fits": True, "waits": True, "reason": reason, "problem": said,
+                            "plan": later, "warnings": list(later.warnings), "credits": owed}
                 return no(f"nothing left that can hold this job: {anchor_exc}",
                           _said(anchor_exc), owed)
             warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}"]
@@ -1017,7 +1160,7 @@ class JobQueue:
             short, said = self._disk_shortfall(job, plan)
             if short:
                 return no(short, said or None, owed)
-        return {"fits": True, "reason": "", "problem": None, "plan": plan,
+        return {"fits": True, "waits": False, "reason": "", "problem": None, "plan": plan,
                 "warnings": warnings, "credits": owed}
 
     @guarded
@@ -1079,7 +1222,7 @@ class JobQueue:
                 problems.say("job-needs-lab"),
             )
         try:
-            anchored = self._solve(job, anchors)
+            anchored = self._solve(job, self._as_if_free(job, anchors))
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
 
@@ -1136,10 +1279,15 @@ class JobQueue:
         if job.state is JobState.REJECTED:
             return job
 
-        avoid = set(avoid or ()) | self.evaluators()
-        peers = credit_own_footprint(job, self.registry.dispatchable_peers(now))
-        if avoid:
-            peers = [p for p in peers if p.node_id not in avoid]
+        avoid = set(avoid or ())
+        # A machine is in one job at a time (BACKLOG D25): what another holds,
+        # a finished job's evaluator included, is not offered, and a job that
+        # fits only with it waits for it.
+        held = self._held_elsewhere(job)
+        peers = [
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            if p.node_id not in avoid and p.node_id not in held
+        ]
         try:
             plan = self._solve(job, peers)
         except TopologyError as exc:
@@ -1150,11 +1298,15 @@ class JobQueue:
             # rather than assumed, because letting the solver's exception escape
             # turns a pool that got smaller into a 500.
             try:
-                tier1 = credit_own_footprint(job, self.registry.tier1_peers(now))
-                if avoid:
-                    tier1 = [p for p in tier1 if p.node_id not in avoid]
-                fallback = self._solve(job, tier1)
+                fallback = self._solve(job, [
+                    p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
+                    if p.node_id not in avoid and p.node_id not in held
+                ])
             except TopologyError as anchor_exc:
+                waits = self._waits_for(job, now, avoid, held)
+                if waits is not None:
+                    reason, said, _ = waits
+                    return self._wait(job, reason, said, soft)
                 return self._refuse(
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,
                     _said(anchor_exc),
@@ -1163,6 +1315,7 @@ class JobQueue:
             self._settle_outgoing(job)
             job.plan = fallback
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
+            self._no_longer_waiting(job)
             self._register_stages(job)
             log.warning(
                 "job planned on Tier 1 alone",
@@ -1205,6 +1358,7 @@ class JobQueue:
                 "the boundary time for this plan is unknown, not zero"
             )
         job.warnings = tuple(warnings)
+        self._no_longer_waiting(job)
         self._register_stages(job)
         log.info(
             "job planned",
@@ -1778,6 +1932,10 @@ class JobQueue:
                                 resume_step=at_step, was=a.resume_step,
                             )
                             a = dataclasses.replace(a, resume_step=at_step)
+                    # From here this group trains again, so its curves forget
+                    # what it trains over (T18).
+                    if a.resume_step >= 0 and job.progress.rewind_group(a.group_id, a.resume_step):
+                        self._persist(job, progress=True)
                     # Recorded because it makes the plan binding. A worker that
                     # has fetched this is already loading weights, which takes
                     # a cold minute and reports nothing, so re-planning the job
@@ -2167,8 +2325,21 @@ class JobQueue:
             sched = Schedule(count=job.corpus_windows, seed=job.corpus_seed)
             self._schedules[job.job_id] = sched
         per_step = max(1, job.microbatches * job.batch)
-        lo = max(0, resume_step) * per_step
-        hi = min(job.corpus_windows, lo + skip_steps * per_step)
+        led = self.ledger_for(job)
+        held = [x for x in led.outstanding.values() if x.group_id == group_id] if led else []
+        if held:
+            # Leased (D25), the trainer reads its lease from where the resume
+            # falls in it and skips no further than its end (T6b).
+            into = (
+                rates.updates_before(max(0, resume_step) % job.sync_every,
+                                     job.group_rates.get(group_id, 1.0)) * per_step
+                if job.sync_every > 0 else max(0, resume_step) * per_step
+            )
+            lo = min(held[0].end, held[0].start + into)
+            hi = min(held[0].end, lo + skip_steps * per_step)
+        else:
+            lo = max(0, resume_step) * per_step
+            hi = min(job.corpus_windows, lo + skip_steps * per_step)
         if hi <= lo:
             return
         sched.skip(Span(lo, hi))
@@ -2311,6 +2482,18 @@ class JobQueue:
         return led
 
     @guarded
+    def _forget_skip(self, job: Job, group_id: int) -> None:
+        """Drop a group's rollback skip as its lease goes (T6b).
+
+        Leased, the skip is an offset into the lease it was set in, and it was
+        never cleared: every later resume of the group, a morning's wake or a
+        recovery hours on, stepped past the head of whatever lease it then
+        held. Unleased, positions are the run's own and the skip stays.
+        """
+        if job.group_skip.pop(group_id, None) is not None:
+            self._persist(job)
+
+    @guarded
     def lease_for(
         self, job: Job, group_id: int, node_id: str, at: float | None = None
     ) -> Lease | None:
@@ -2359,6 +2542,7 @@ class JobQueue:
             return []
         released = led.release_group(group_id)
         if released:
+            self._forget_skip(job, group_id)
             self._save_ledger(job, led)
             log.info(
                 "corpus positions returned",
@@ -2401,6 +2585,7 @@ class JobQueue:
         ]
         for lease in reclaimed:
             led.release(lease)
+            self._forget_skip(job, lease.group_id)
         if not reclaimed:
             return []
         self._save_ledger(job, led)
@@ -2433,6 +2618,9 @@ class JobQueue:
             # the ledger and in every log line as a lease nobody holds, which is
             # the one thing a ledger exists to make impossible to believe.
             node_id = held[0].node_id if held else self._stage_node(job, gid)
+            # A rollback's skip is counted in the lease it was set in (T6b): in
+            # the next one it would step past windows nobody spiked on.
+            self._forget_skip(job, gid)
             for old_lease in held:
                 try:
                     led.complete(old_lease)
@@ -3070,6 +3258,11 @@ class JobQueue:
         return frozen
 
     @guarded
+    def held_by(self, job: Job, node_id: str) -> tuple[int, int, bool, bool] | None:
+        """`_held_by` under the lock: what `node_id` holds in the plan now."""
+        return self._held_by(job, node_id)
+
+    @guarded
     def own_moments_path(
         self, job: Job, node_id: str, at_most: int | None = None
     ) -> tuple[Path, int] | None:
@@ -3376,8 +3569,10 @@ class JobQueue:
                 # empty spec instead of falling back to the smoke corpus the
                 # claimant actually trained on.
                 "dataset": json.loads(job.dataset) if job.dataset else None,
-                "lora_rank": 8,
-                "lora_alpha": 16,
+                # The job's, which a verifier must build the same adapter with
+                # to reproduce the claim (T9).
+                "lora_rank": job.lora_rank,
+                "lora_alpha": job.lora_alpha,
             })
         return out
 
@@ -3387,25 +3582,27 @@ class JobQueue:
 
     @guarded
     def _checkpoint_at(self, job: Job, step: int) -> int:
-        """The last step at or before `step` whose weights the pool still holds.
+        """The weights `step` ran on, by the step the pool holds them under, or -1.
 
-        An outer sync boundary or a stored checkpoint. A commitment made *during*
-        the step immediately after one is verifiable against it, because the
-        weights do not change again until that step ends.
+        Only those, exactly (D20): recomputed on any other weights an honest
+        stage's activation differs, the check fails and its credit is refused.
+        An outer sync's step is the next to run, so the boundary at `step` is
+        what `step` ran on; a frozen checkpoint's is the last step done (T18),
+        so the one at `step - 1` is. One further back is a model the weights
+        have moved on from, and a claim with neither is not challenged.
+
+        The frozen step is read without its file, which is the whole model for
+        a full-weight job, once per unchecked commitment and under the lock.
         """
         if self.store is None:
             return -1
-        best = -1
-        if job.sync_every > 0:
+        if job.sync_every > 0 and step > 0 and step % job.sync_every == 0:
             state = self.store.sync_meta(job.job_id)
-            if state is not None and int(state["outer_step"]) > 0:
-                at = int(state["outer_step"]) * job.sync_every
-                if at <= step:
-                    best = max(best, at)
-        frozen = self.store.get_resume(job.job_id, "adapter")
-        if frozen is not None and frozen[1] <= step:
-            best = max(best, frozen[1])
-        return best
+            if state is not None and int(state["outer_step"]) * job.sync_every == step:
+                return step
+        if self.store.resume_step(job.job_id, "adapter") == step - 1:
+            return step - 1
+        return -1
 
     @guarded
     def record_verdict(
@@ -3557,12 +3754,13 @@ class JobQueue:
 
         avoid = set(avoid or ()) | self.evaluators()
         # Machines the other groups are using. They are still training and must
-        # not be taken, whatever the solver would prefer.
+        # not be taken, whatever the solver would prefer; nor what other jobs
+        # hold (BACKLOG D25).
         elsewhere = {
             node
             for g in job.plan.groups if g.group_id != group_id
             for node in (s.node_id for s in g.stages)
-        }
+        } | set(self._held_elsewhere(job))
         candidates = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
             if p.node_id not in elsewhere and p.node_id not in avoid
@@ -3690,10 +3888,11 @@ class JobQueue:
         # and uses it for the heartbeats and the lease alike, so the two clocks
         # agree in a test and disagree everywhere else. Found on hardware with
         # three idle machines and `G` stuck at 2.
-        evs = self.evaluators()
+        # Nor an evaluator, nor a machine another job holds (BACKLOG D25).
+        taken = in_use | self.evaluators() | set(self._held_elsewhere(job))
         candidates = [
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers())
-            if p.node_id not in in_use and p.node_id not in evs
+            if p.node_id not in taken
         ]
         if not candidates:
             return False, "no spare machines"
@@ -4976,6 +5175,11 @@ class Assignment:
     lr_schedule: str = "wsd"
     decay_steps: int = 0
     warmup_steps: int = 0
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    lora_rank: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.0
     # Set when this job is picking up after a machine went away. The worker
     # fetches the merged adapter and hands the trainer the layers it needs; -1
     # means start from scratch.
@@ -5630,6 +5834,11 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     lr_schedule=job.lr_schedule,
                     decay_steps=job.decay_steps,
                     warmup_steps=job.warmup_steps,
+                    lr=job.lr,
+                    weight_decay=job.weight_decay,
+                    lora_rank=job.lora_rank,
+                    lora_alpha=job.lora_alpha,
+                    lora_dropout=job.lora_dropout,
                     eval_batches=job.eval_batches,
                     recompute=job.recompute,
                     loss_chunk=job.loss_chunk,

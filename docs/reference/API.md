@@ -17,6 +17,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `POST /workers/register`, `/heartbeat`, `/link` | join the pool, stay in it, report a measured hop |
 | `GET /workers`, `DELETE /workers/{id}` | who is here, every interface each advertised, and evict |
 | `GET /workers/{id}/probe-targets` | which peers an idle worker should measure its link to, with every address to try (D28) |
+| `POST /workers/unreached` | a probe found no path to that peer: the pair is closed in that direction on every boundary port until a probe gets through (S11) |
 | `POST /workers/{id}/reachable` | the machine asks to be dialled back on ports it is listening on, and is told which answered (Sprint O) |
 | `GET /workers/links` | every measured link, which address and kind of path carried it, and the wired islands |
 | `GET /endpoints` | every address the orchestrator answers on, so a worker on a cable to it can send the heavy transfers there |
@@ -69,7 +70,7 @@ Each machine in `GET /api/v1/workers` carries `idle_reason`: null while it holds
 |---|---|
 | `paused` | its owner paused it (`yield_reason` includes `paused`) |
 | `stepped-aside` | a guard fired: on battery, running hot, full screen, a busy GPU (`yield_reason` says which) |
-| `unwell` | not offered work for its health: suspect, draining, migrating or unheard of |
+| `unwell` | not offered work for its health: suspect, draining or unheard of |
 | `no-job` | nothing is running or waiting in the pool |
 | `too-little-memory` | its usable memory (free less the 0.7 GB the planner reserves) is below the smallest stage of every job running or planned |
 | `standing-by` | a running training job takes new machines at its next outer sync (D17), or a job waits to be placed or woken |
@@ -269,6 +270,7 @@ The coordinator opens a TCP connection to each (2 s) and says what answered.
 - **A machine with two addresses asks from each**, binding the request to one address at a time, and `"first": false` on all but the first keeps what the round has learned so far; a request without the field starts a round, which is what an older agent sends.
   A port counts as open if any address answered on it, since a peer is handed every address and tries them in turn.
   Closed at one address and open at another is the machine's problem `port-closed-on`, which names both.
+- **Closed everywhere, and dialled at an address that is not the machine's own, is `behind-nat`** (S19): the answer's `address` is where the coordinator dialled, which behind a NAT is the router, and no firewall command on the machine can help.
   Only addresses with a route to the coordinator can be asked from: a cable the coordinator is not on is measured by the two machines on it.
 - **An older coordinator answers 404** and the agent learns nothing and says nothing.
 
@@ -1000,6 +1002,8 @@ A model split across the pool answers at the coordinator's own address, in the s
 
 A serving job is placed like any generation job and then stays loaded until it is cancelled (`DELETE /api/v1/jobs/{id}`).
 `/v1/models` lists the models with a serving job that has not ended; `model` in a request is that job's `model_name`.
+Each says whether it can answer now in `status` (I17): `ready` once its first stage has asked for a request since it was placed, which it does only when loaded and idle; `loading` while placed and not yet asking; `asleep` while hibernating; `waiting` with no machines yet.
+A request to a model that is not ready still waits for it, as one queued through a re-placement does (I3).
 `seq_len` is the context the placement is sized for, prompt and answer together: a longer prompt is refused with 400 `context_length_exceeded`, and `max_tokens` is cut to what is left.
 The job's JSON carries `serve`: `{slots, context, answering, waiting}`, the conversations it takes at once, their length, how many a stage is answering now and how many wait for a row (F11); null on any other job.
 
@@ -1111,6 +1115,9 @@ The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/ad
 
     GET .../sync/{n}, GET .../resume     -> x-dscp-sha256: <digest of the whole file>
                                             and 206 for the rest when asked by Range
+
+`GET .../resume?node_id=` from a machine the plan names is that stage's part of the checkpoint: its own blocks, every tensor of no block, and the file's metadata (T12).
+Cut again at every ask into the same bytes, so the digest holds across a Range.
 
 A body is written beside its destination under a name made from the digest and takes the destination's name only once it has hashed, so a merge or an outer step never reads a file that is short or altered.
 One part is kept per destination: a part for other bytes is removed when a new upload starts.

@@ -487,6 +487,19 @@ pub struct Assignment {
     /// existed, so a worker talking to an older orchestrator is unchanged.
     #[serde(default)]
     pub warmup_steps: u32,
+    /// The inner optimiser and the adapter (T9). The defaults are the
+    /// trainer's own, which is what every job ran at before a job could name
+    /// them, so a worker talking to an older orchestrator is unchanged.
+    #[serde(default = "default_lr")]
+    pub lr: f64,
+    #[serde(default)]
+    pub weight_decay: f64,
+    #[serde(default = "default_eval_lora_rank")]
+    pub lora_rank: u32,
+    #[serde(default = "default_eval_lora_alpha")]
+    pub lora_alpha: u32,
+    #[serde(default)]
+    pub lora_dropout: f64,
     /// Where to pick up, when this job is recovering from a machine that went
     /// away. -1 means start from scratch, which is the usual answer.
     #[serde(default = "no_resume")]
@@ -562,6 +575,10 @@ fn default_lr_schedule() -> String {
     "wsd".to_string()
 }
 
+fn default_lr() -> f64 {
+    1e-3
+}
+
 // An orchestrator too old to send these still produces a runnable job: the same
 // single-micro-batch run the worker did before it could be asked for anything else.
 fn default_steps() -> u32 {
@@ -591,6 +608,26 @@ pub struct HostFacts {
     /// D24. Part of the hardware fingerprint, and the one component of it that
     /// survives a reinstall of the operating system.
     pub gpu_uuid: String,
+    /// The NVIDIA driver, `(major, minor)`, when nvidia-smi says (S5).
+    pub driver: Option<(u32, u32)>,
+}
+
+/// The oldest NVIDIA driver CUDA 12 runs on. Below it a machine gets CPU torch.
+pub const MIN_DRIVER: (u32, u32) = (525, 60);
+
+/// `"525.105.17"` as `(525, 105)`. A version, not a number: read as a float,
+/// 525.105 is less than 525.60, and a driver newer than the floor was given
+/// CPU torch (S5).
+pub fn parse_driver(text: &str) -> Option<(u32, u32)> {
+    let mut it = text.trim().split('.');
+    let major = it.next()?.trim().parse().ok()?;
+    let minor = it.next().map_or(Some(0), |m| m.trim().parse().ok())?;
+    Some((major, minor))
+}
+
+/// `(525, 105)` as a person writes it.
+pub fn driver_words((major, minor): (u32, u32)) -> String {
+    format!("{major}.{minor:02}")
 }
 
 /// The card this worker uses, when a person chose one (`DSCP_GPU`): its index
@@ -718,7 +755,10 @@ pub fn confine_to_card() {
 pub fn probe_host() -> HostFacts {
     let mut facts = HostFacts::default();
     let mut cmd = smi();
-    cmd.args(["--query-gpu=name,memory.free,memory.total,compute_cap,uuid", "--format=csv,noheader,nounits"]);
+    cmd.args([
+        "--query-gpu=name,memory.free,memory.total,compute_cap,uuid,driver_version",
+        "--format=csv,noheader,nounits",
+    ]);
     if let Ok(out) = output_within(cmd, PROBE_TIMEOUT) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -735,6 +775,7 @@ pub fn probe_host() -> HostFacts {
                     // rather than a guess: a fingerprint that varied with the
                     // driver version would identify a driver, not a laptop.
                     facts.gpu_uuid = f.get(4).map(|s| s.to_string()).unwrap_or_default();
+                    facts.driver = f.get(5).and_then(|v| parse_driver(v));
                 }
             }
         }
@@ -748,7 +789,65 @@ pub fn probe_host() -> HostFacts {
             facts.vram_free_gb = facts.vram_free_gb.min(cap);
         }
     }
+    offer_only_what_trains(&mut facts);
+    say_why_no_card(&facts, std::path::Path::new("/sys/class/drm"));
     facts
+}
+
+/// Why a machine with no NVIDIA card nvidia-smi can read is not given work (S6).
+///
+/// It registered, idled and was never told: an AMD or Intel GPU, or an NVIDIA
+/// one with no driver, reads here as no GPU at all. From the PCI vendor of
+/// each display device, so a machine with an NVIDIA card beside an integrated
+/// one (node-a) is not told its card is unsupported.
+fn say_why_no_card(facts: &HostFacts, drm: &std::path::Path) {
+    let why = if facts.gpu_name.is_empty() { no_card_reason(drm) } else { None };
+    for code in ["gpu-unsupported", "driver-missing"] {
+        if why.as_ref().is_none_or(|p| p.code != code) {
+            status::clear(code);
+        }
+    }
+    if let Some(p) = why {
+        status::raise(p);
+    }
+}
+
+fn no_card_reason(drm: &std::path::Path) -> Option<problems::Problem> {
+    let vendors: Vec<String> = std::fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("device").join("vendor")).ok())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .collect();
+    if vendors.iter().any(|v| v == "0x10de") {
+        return Some(problems::say("driver-missing", &[]));
+    }
+    let other = if vendors.iter().any(|v| v == "0x1002") {
+        "AMD"
+    } else if vendors.iter().any(|v| v == "0x8086") {
+        "Intel"
+    } else if cfg!(target_os = "macos") {
+        "Apple"
+    } else {
+        return None;
+    };
+    Some(problems::say("gpu-unsupported", &[("vendor", other)]))
+}
+
+/// A card this machine's torch cannot use is offered as no memory at all (S5).
+///
+/// Below `MIN_DRIVER` provisioning installs CPU torch, and the card went on
+/// being advertised: the planner put GPU-sized stages on it and every job it
+/// took failed. The card stays named, and the total stays a fact about it.
+fn offer_only_what_trains(facts: &mut HostFacts) {
+    match facts.driver {
+        Some(v) if v < MIN_DRIVER => {
+            facts.vram_free_gb = 0.0;
+            status::raise(problems::say("driver-too-old", &[("version", &driver_words(v))]));
+        }
+        _ => status::clear("driver-too-old"),
+    }
 }
 
 /// Resolve a host to one address, in Rust, never through glibc.
@@ -1030,6 +1129,10 @@ fn pool_http() -> Result<reqwest::blocking::Client, String> {
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
+
+/// What a dial-back answered: each port and whether it opened, and the
+/// address the pool dialled, which an older pool does not say.
+pub type DialedBack = (Vec<(u16, bool)>, Option<String>);
 
 pub struct Client {
     conn: std::sync::Mutex<Conn>,
@@ -1481,12 +1584,7 @@ impl Client {
     /// The orchestrator dials where the request came from and nowhere else,
     /// so a machine with two addresses asks once from each (`from`), and
     /// `first` marks the one that starts a round.
-    pub fn reachable(
-        &self,
-        ports: &[u16],
-        from: Option<IpAddr>,
-        first: bool,
-    ) -> Result<Option<Vec<(u16, bool)>>, String> {
+    pub fn reachable(&self, ports: &[u16], from: Option<IpAddr>, first: bool) -> Result<Option<DialedBack>, String> {
         let bound;
         let http = match from {
             Some(ip) => {
@@ -1511,7 +1609,10 @@ impl Client {
             return Err(format!("dial-back rejected with {}", resp.status()));
         }
         let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
-        Ok(Some(ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect()))
+        let ports = ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect();
+        // Where the pool dialled: the request's source, which behind a NAT is
+        // the router and not this machine (S19).
+        Ok(Some((ports, v["address"].as_str().map(str::to_string))))
     }
 
     /// Report one measured link, and which of the peer's addresses carried it.
@@ -1527,6 +1628,21 @@ impl Client {
             .map_err(|e| format!("link report: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("link report rejected with {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    /// Report that no path to `dst` answered as `dst` (S11), so the pool does
+    /// not plan a boundary this machine would dial and never reach.
+    pub fn record_unreached(&self, dst: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "src": self.node_id, "dst": dst });
+        let resp = self
+            .authed(self.http().post(self.url("/workers/unreached")))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("unreached report: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("unreached report rejected with {}", resp.status()));
         }
         Ok(())
     }
@@ -1697,6 +1813,17 @@ impl Client {
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
         })
+    }
+
+    /// A job's state as the pool holds it, or None when it does not answer
+    /// or does not know the job. `GET /jobs/{id}` is open and changes nothing,
+    /// where an empty progress batch would read as this machine's stage alive.
+    pub fn job_state(&self, job_id: &str) -> Option<String> {
+        let resp = self.http().get(self.url(&format!("/jobs/{job_id}?outputs=false"))).send().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
     }
 
     /// The next request for the model this stage is serving, if one came.
@@ -3597,6 +3724,70 @@ mod corpus_tests {
     }
 
     #[test]
+    fn a_machine_with_no_usable_nvidia_card_is_told_why() {
+        let drm = std::env::temp_dir().join(format!("dscp-drm-{}", std::process::id()));
+        let card = |name: &str, vendor: &str| {
+            std::fs::create_dir_all(drm.join(name).join("device")).unwrap();
+            std::fs::write(drm.join(name).join("device").join("vendor"), format!("{vendor}\n")).unwrap();
+        };
+        let _ = std::fs::remove_dir_all(&drm);
+        std::fs::create_dir_all(&drm).unwrap();
+        // Connectors are entries too, with no device under them.
+        std::fs::create_dir_all(drm.join("card0-eDP-1")).unwrap();
+        if !cfg!(target_os = "macos") {
+            assert!(no_card_reason(&drm).is_none(), "a headless machine has nothing to be told");
+        }
+        card("card0", "0x8086");
+        let p = no_card_reason(&drm).unwrap();
+        assert_eq!(p.code, "gpu-unsupported");
+        assert!(p.sentence.contains("Intel"), "{}", p.sentence);
+        card("card1", "0x1002");
+        assert!(no_card_reason(&drm).unwrap().sentence.contains("AMD"));
+        // An NVIDIA card beside them that nvidia-smi cannot read has no driver.
+        card("card2", "0x10de");
+        assert_eq!(no_card_reason(&drm).unwrap().code, "driver-missing");
+        std::fs::remove_dir_all(&drm).unwrap();
+    }
+
+    #[test]
+    fn a_driver_is_a_version_and_one_too_old_offers_no_memory() {
+        // Read as a float, 525.105 was less than 525.60 (S5).
+        assert_eq!(parse_driver("525.105.17"), Some((525, 105)));
+        assert!(parse_driver("525.105.17").unwrap() >= MIN_DRIVER);
+        assert!(parse_driver("525.60.13").unwrap() >= MIN_DRIVER);
+        assert!(parse_driver("470.256.02").unwrap() < MIN_DRIVER);
+        assert_eq!(parse_driver("610"), Some((610, 0)));
+        assert_eq!(parse_driver("[N/A]"), None);
+        assert_eq!(driver_words((525, 60)), "525.60");
+
+        let card = |driver| HostFacts {
+            gpu_name: "NVIDIA GeForce GTX 1060".into(),
+            vram_free_gb: 6.0,
+            vram_total_gb: 6.0,
+            driver,
+            ..HostFacts::default()
+        };
+        let mut old = card(Some((470, 256)));
+        offer_only_what_trains(&mut old);
+        assert_eq!((old.vram_free_gb, old.vram_total_gb), (0.0, 6.0), "the card stays named, offering nothing");
+        let mut new = card(Some((535, 183)));
+        offer_only_what_trains(&mut new);
+        assert_eq!(new.vram_free_gb, 6.0);
+    }
+
+    #[test]
+    fn a_job_s_optimiser_and_adapter_reach_the_stage() {
+        let a: Assignment = serde_json::from_value(serde_json::json!({
+            "assigned": true, "job_id": "j", "model_name": "SmolLM2-135M",
+            "stage_index": 0, "total_stages": 1, "layer_start": 0, "layer_end": 12,
+            "lr": 3e-4, "weight_decay": 0.1, "lora_rank": 32, "lora_alpha": 64, "lora_dropout": 0.05,
+        }))
+        .unwrap();
+        assert_eq!((a.lr, a.weight_decay, a.lora_dropout), (3e-4, 0.1, 0.05));
+        assert_eq!((a.lora_rank, a.lora_alpha), (32, 64));
+    }
+
+    #[test]
     fn an_assignment_poll_deserializes_stage_eval_and_ignores_unknown() {
         let stage_body = serde_json::json!({
             "assigned": true,
@@ -3640,7 +3831,13 @@ mod corpus_tests {
 
         let res1 = c.assignment().unwrap();
         match res1 {
-            Some(WorkAssignment::Stage(a)) => assert_eq!(a.job_id, "job-stage"),
+            Some(WorkAssignment::Stage(a)) => {
+                assert_eq!(a.job_id, "job-stage");
+                // An older orchestrator names none of these: the trainer's own
+                // defaults, which every job ran at (T9).
+                assert_eq!((a.lr, a.weight_decay, a.lora_dropout), (1e-3, 0.0, 0.0));
+                assert_eq!((a.lora_rank, a.lora_alpha), (8, 16));
+            }
             other => panic!("expected WorkAssignment::Stage, got {:?}", other),
         }
 

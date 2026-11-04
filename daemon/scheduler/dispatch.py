@@ -633,6 +633,10 @@ class Dispatcher:
         self.queue.plan(job, now=t)
         if job.state is JobState.PLANNED:
             report.replanned.append(job.job_id)
+        elif job.state is JobState.ADMITTED:
+            # What it needs another job holds (BACKLOG D25): asleep, it is
+            # placed by the morning path once they are free.
+            self._hibernate(job, t, report, job.reason)
         else:
             report.failed.append((job.job_id, job.reason))
 
@@ -1283,6 +1287,10 @@ class Dispatcher:
         job.handed_out_at = None
         job.last_report_at = None
         replanned = self.queue.plan(job, now=t, avoid=avoid)
+        if replanned.state is JobState.ADMITTED:
+            # Not a refusal: it fits once machines another job holds are free
+            # (BACKLOG D25). The resume point is frozen, so it sleeps on it.
+            return self._hibernate(job, t, report, replanned.reason)
         if replanned.state is not JobState.PLANNED:
             # Rejected: there is nothing left that can hold the job. It has
             # already recorded why, and that reason is more useful than the

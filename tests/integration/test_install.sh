@@ -46,8 +46,10 @@ openssl pkey -in "$WORK/sign.key" -pubout -out "$WORK/sign.pub" 2>/dev/null
 cp scripts/install.sh "$WORK/install.sh"
 python3 scripts/ops/embed_key.py "$WORK/sign.pub" "$WORK/install.sh"
 
+# A shell script standing in for the binary: the installer runs what it
+# downloaded (`version`) before putting it anywhere, so the stand-in has to run.
 mkdir -p "$WORK/good"
-printf 'not really a binary\n' > "$WORK/good/$ASSET"
+printf '#!/bin/sh\n[ "$1" = version ] && echo "dscp-worker 9.9.9"\n' > "$WORK/good/$ASSET"
 cp "$WORK/install.sh" "$WORK/good/install.sh"
 ( cd "$WORK/good" && sha256sum "$ASSET" install.sh > SHA256SUMS )
 openssl pkeyutl -sign -inkey "$WORK/sign.key" -rawin \
@@ -117,6 +119,88 @@ copy_of bare
 rm "$WORK/bare/SHA256SUMS" "$WORK/bare/SHA256SUMS.sig"
 run "a release with no SHA256SUMS at all is refused" die "$WORK/bare"
 
+# ── an openssl older than 3 (S15) ────────────────────────────────────────────
+# Ubuntu 20.04, Debian 11 and RHEL 8 ship OpenSSL 1.1, which cannot verify
+# Ed25519. The only remedy used to be DSCP_INSECURE=1; the signature is now
+# checked in Python against the same key, and still refuses what it should.
+mkdir -p "$WORK/old"
+printf '#!/bin/sh\n[ "$1" = version ] && { echo "OpenSSL 1.1.1w  11 Sep 2023"; exit 0; }\nexit 1\n' \
+  > "$WORK/old/openssl"
+chmod +x "$WORK/old/openssl"
+OLD="PATH=$WORK/old:$PATH"
+out=$(env "$OLD" DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+if [ $? -eq 0 ] && printf '%s' "$out" | grep -q "signature ok (checked with python"; then
+  ok "with openssl 1.1 a signed release still installs, checked in Python"
+else
+  bad "openssl 1.1 could not install a signed release" "$out"
+fi
+rm -rf "$WORK/bin" "$WORK/home"
+run "  ...and a swapped binary and SHA256SUMS is still refused" die "$WORK/evil" "$OLD"
+run "  ...and a release signed by an untrusted key is still refused" die "$WORK/foreign" "$OLD"
+run "  ...and DSCP_INSECURE does not override a bad signature there either" die "$WORK/foreign" "$OLD" DSCP_INSECURE=1
+copy_of flipped
+python3 - "$WORK/flipped/SHA256SUMS.sig" <<'PY'
+import sys
+b = bytearray(open(sys.argv[1], "rb").read()); b[40] ^= 1
+open(sys.argv[1], "wb").write(bytes(b))
+PY
+run "  ...and one flipped bit in the signature is refused" die "$WORK/flipped" "$OLD"
+
+# ── what is put in place (S22) ───────────────────────────────────────────────
+# A signed binary that cannot run on this machine (a wrong target, a missing
+# loader) is refused before it replaces the one that works.
+copy_of broken
+printf '#!/bin/sh\necho "cannot execute binary file" >&2\nexit 126\n' > "$WORK/broken/$ASSET"
+( cd "$WORK/broken" && sha256sum "$ASSET" install.sh > SHA256SUMS )
+openssl pkeyutl -sign -inkey "$WORK/sign.key" -rawin \
+  -in "$WORK/broken/SHA256SUMS" -out "$WORK/broken/SHA256SUMS.sig"
+env DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" >/dev/null 2>&1
+before=$(sha256sum "$WORK/bin/dscp-worker" 2>/dev/null)
+out=$(env DSCP_DIST="$WORK/broken" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+rc=$?
+if [ $rc -ne 0 ] && [ "$(sha256sum "$WORK/bin/dscp-worker" 2>/dev/null)" = "$before" ] \
+   && printf '%s' "$out" | grep -q "cannot execute"; then
+  ok "a binary that does not run here is refused, and the one installed stays"
+else
+  bad "a binary that does not run was installed (rc $rc)" "$out"
+fi
+if ls -A "$WORK/bin" | grep -q '^\.'; then
+  bad "a staged file was left beside the binary" "$(ls -la "$WORK/bin")"
+else
+  ok "  ...and nothing staged is left beside it"
+fi
+out=$(env DSCP_DIST="$WORK/good" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+if printf '%s' "$out" | grep -q "dscp-worker 9.9.9"; then
+  ok "an install says which version it put in place"
+else
+  bad "the installed version is not said" "$out"
+fi
+rm -rf "$WORK/bin" "$WORK/home"
+
+# "latest" by the download redirect, not the API: the API allows 60 requests
+# an hour per address, and a lab behind one NAT installs more than that.
+mkdir -p "$WORK/fake"
+cat > "$WORK/fake/curl" <<FAKE
+#!/bin/sh
+for a in "\$@"; do case "\$a" in http*) url="\$a" ;; esac; done
+printf '%s\n' "\$url" >> "$WORK/asked"
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out="\$2"; shift; done
+f="$WORK/good/\${url##*/}"
+[ -f "\$f" ] || exit 22
+if [ -n "\${out:-}" ]; then cp "\$f" "\$out"; else cat "\$f"; fi
+FAKE
+chmod +x "$WORK/fake/curl"
+out=$(env PATH="$WORK/fake:$PATH" DSCP_BIN="$WORK/bin" DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+rc=$?
+if [ $rc -eq 0 ] && ! grep -q api.github.com "$WORK/asked" \
+   && grep -q '/releases/latest/download/' "$WORK/asked"; then
+  ok "the latest release is fetched without the rate-limited API"
+else
+  bad "latest went through the API, or failed (rc $rc)" "$out
+$(cat "$WORK/asked" 2>/dev/null)"
+fi
+rm -rf "$WORK/bin" "$WORK/home" "$WORK/asked"
+
 # ── where things are kept ────────────────────────────────────────────────────
 # A machine with no ~/.dscp is given its root by the installer. The disks are
 # handed in (DSCP_ROOTS), because a rehearsal must not write to this machine's.
@@ -156,6 +240,16 @@ if is_at "$H" "$WORK/big disk/dscp" && [ ! -e "$WORK/c drive/dscp" ]; then
   ok "  ...and never the disk Windows is installed on, however much room it has"
 else
   bad "the root went on, or was offered, a Windows system disk" "$out"
+fi
+
+# A /tmp of its own is a disk, and often a roomy one, but it is emptied at boot.
+H="$WORK/h7"
+ROOTS=$(printf '1000\t%s\n90000000\t%s\n9000\t%s' "$H/.dscp" "/tmp/dscp" "$WORK/big disk/dscp")
+out=$(place "$H")
+if is_at "$H" "$WORK/big disk/dscp"; then
+  ok "  ...nor a /tmp partition"
+else
+  bad "the root went on /tmp" "$out"
 fi
 
 H="$WORK/h2"

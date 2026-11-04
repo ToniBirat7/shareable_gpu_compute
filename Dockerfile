@@ -58,9 +58,14 @@ FROM test AS test-torch
 # library and nothing else. Pinned to the worker's TRANSFORMERS_VERSION
 # (worker/src/main.rs): unpinned, a rebuild tested a release no worker runs
 # (tests/unit/test_architectures.py checks the two agree).
+#
+# accelerate as well, at the worker's ACCELERATE_VERSION: the streaming loader
+# builds on meta through it and falls back to `from_pretrained` without it, so
+# every streamed-loader test compared `from_pretrained` with itself and passed
+# (found by T8, whose MoE stages the stream could not load at all).
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --index-url https://download.pytorch.org/whl/cpu torch numpy && \
-    uv pip install transformers==5.8.1
+    uv pip install transformers==5.8.1 accelerate==1.14.0
 ENV DSCP_TORCH_TESTS=1
 CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
 

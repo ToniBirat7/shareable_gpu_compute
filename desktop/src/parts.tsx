@@ -1,6 +1,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 
+import { SLOW_MS, THROTTLE_MS } from "@dash/lib/refresh";
 import { ASIDE_SAYS, asideReasons, lossText } from "@dash/lib/words";
 import { inApp, type LocalStatus } from "./api";
 import { oneAtATime } from "./poll";
@@ -12,10 +13,6 @@ export interface PoolEvent {
   data: { job_id?: string } | null;
 }
 
-/** How often a query is asked while the pool's stream says what changed. */
-const SLOW_MS = 30_000;
-/** At most one answer to events a second, per query: progress comes from every stage. */
-const THROTTLE_MS = 1_000;
 
 let streamOpen = false;
 // `null` is the stream opening or closing.

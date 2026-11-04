@@ -51,6 +51,16 @@
     "sentence": "The pool could not open a connection to this machine on port {ports}: a firewall here is closing it. It still takes work, as the end of a link that dials out.",
     "remedy": "{command}"
   },
+  "wsl-nat": {
+    "kind": "one-action",
+    "sentence": "This machine runs Linux inside WSL, whose network Windows keeps behind its own address: other machines cannot reach its ports, and no firewall rule inside Linux opens them. It still takes work, as the end of a link that dials out.",
+    "remedy": "In Windows, set networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, allow TCP 47599 to 47620 with New-NetFirewallHyperVRule, then run wsl --shutdown and start the worker again."
+  },
+  "behind-nat": {
+    "kind": "one-action",
+    "sentence": "The pool sees this machine as {seen}, which is not one of its own addresses: a router in between answers for it, and no firewall rule here can open that. It still takes work, as the end of a link that dials out.",
+    "remedy": "Join the pool over Tailscale, or from a network where the pool reaches this machine's own address."
+  },
   "port-closed-on": {
     "kind": "one-action",
     "sentence": "The pool reached this machine at {open} and not at {closed}, on port {ports}: a firewall here is closing that address. Other machines reach it by the first.",
@@ -65,6 +75,12 @@
     "kind": "fixing-itself",
     "sentence": "This machine is installing what it trains with, once: Python and PyTorch, a few GB. It joins the pool when that is done.",
     "remedy": ""
+  },
+  "runtime-behind": {
+    "kind": "one-action",
+    "sentence": "This machine trains with {have}, and building the release's own failed, so it goes on with the one it has: {why}",
+    "remedy": "dscp provision",
+    "action": "restart-worker"
   },
   "runtime-failed": {
     "kind": "one-action",
@@ -111,6 +127,31 @@
     "kind": "one-action",
     "sentence": "{who} holds {have} credits and this job costs about {cost}.",
     "remedy": "Lend a machine to the pool to earn credit, or ask the pool's owner for some."
+  },
+  "driver-too-old": {
+    "kind": "one-action",
+    "sentence": "This machine's NVIDIA driver is {version}, older than 525.60, the first that runs CUDA 12, so its GPU cannot train and is not offered to the pool.",
+    "remedy": "Update the NVIDIA driver, then restart this program."
+  },
+  "gpu-unsupported": {
+    "kind": "cannot-run",
+    "sentence": "This machine's GPU is {vendor}, and only NVIDIA cards train here yet, so it is not given work.",
+    "remedy": "Lend a machine with an NVIDIA card instead."
+  },
+  "driver-missing": {
+    "kind": "one-action",
+    "sentence": "This machine has an NVIDIA GPU and no NVIDIA driver, so its GPU cannot train and it is not given work.",
+    "remedy": "Install the NVIDIA driver, 525.60 or newer, then restart this program."
+  },
+  "fullscreen-blind": {
+    "kind": "one-action",
+    "sentence": "This desktop does not say which window is full screen, so sharing does not stop by itself for a game or a video.",
+    "remedy": "Pause sharing before you play or watch full screen."
+  },
+  "job-waits-for-machines": {
+    "kind": "fixing-itself",
+    "sentence": "This job waits for {machines}, which another job holds. It is placed by itself when they are free.",
+    "remedy": ""
   },
   "eval-diverged": {
     "kind": "one-action",

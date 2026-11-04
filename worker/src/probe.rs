@@ -38,7 +38,18 @@ use sha2::{Digest, Sha256};
 
 use crate::netif;
 
-const MAGIC: &[u8; 8] = b"DSCPPRB1";
+/// `2` since the listener speaks first with a nonce (S21): a mixed pool fails
+/// as "not a probe", and a pool runs one version.
+const MAGIC: &[u8; 8] = b"DSCPPRB2";
+/// The listener's challenge, which the proof is bound to, so a recorded hello
+/// is good for one connection and no other (S21).
+const NONCE: usize = 16;
+/// Rounds one connection may ask for: the prober's own ladder is 1, 16 and
+/// 64 MB, so an admitted connection costs a listener 81 MB at most (S21).
+const MAX_ROUNDS: usize = 3;
+/// For the hello alone, so a silent connection holds one of the two slots
+/// briefly rather than for `IO_TIMEOUT` (S21).
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most one round may ask the listener to swallow. Enough to time a
 /// Thunderbolt link to a few percent; small enough that nobody can use the
 /// listener to fill a disk-backed buffer.
@@ -72,8 +83,25 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-fn proof(secret: &str, node_id: &str) -> String {
-    hex::encode(hmac(secret.as_bytes(), format!("probe:{node_id}").as_bytes()))
+fn proof(secret: &str, node_id: &str, nonce: &[u8; NONCE]) -> String {
+    hex::encode(hmac(secret.as_bytes(), format!("probe:{node_id}:{}", hex::encode(nonce)).as_bytes()))
+}
+
+fn send_challenge(s: &mut impl Write, nonce: &[u8; NONCE]) -> std::io::Result<()> {
+    let mut buf = MAGIC.to_vec();
+    buf.extend_from_slice(nonce);
+    s.write_all(&buf)
+}
+
+fn recv_challenge(s: &mut impl Read) -> std::io::Result<[u8; NONCE]> {
+    let mut head = [0u8; 8 + NONCE];
+    s.read_exact(&mut head)?;
+    if &head[..8] != MAGIC {
+        return Err(std::io::Error::other("not a probe"));
+    }
+    let mut nonce = [0u8; NONCE];
+    nonce.copy_from_slice(&head[8..]);
+    Ok(nonce)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,10 +137,12 @@ fn recv_hello(s: &mut impl Read) -> std::io::Result<Hello> {
     serde_json::from_slice(&body).map_err(std::io::Error::other)
 }
 
-/// The first bytes a listener reads from whoever dialled it.
+/// The first bytes either end reads from the other: a listener's hello from
+/// whoever dialled it, and a dialler's challenge from whoever answered.
 #[cfg(fuzzing)]
-pub fn fuzz(mut data: &[u8]) {
-    let _ = recv_hello(&mut data);
+pub fn fuzz(data: &[u8]) {
+    let _ = recv_hello(&mut &data[..]);
+    let _ = recv_challenge(&mut &data[..]);
 }
 
 // ───────────────────────── listening ─────────────────────────
@@ -153,7 +183,7 @@ pub fn serve(port: u16, me: String) -> std::io::Result<()> {
             }
             let (me, active) = (me.clone(), Arc::clone(&active));
             thread::spawn(move || {
-                let _ = answer(stream, &me);
+                let _ = answer(stream, &me, &secret());
                 active.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -161,18 +191,22 @@ pub fn serve(port: u16, me: String) -> std::io::Result<()> {
     Ok(())
 }
 
-fn answer(mut s: TcpStream, me: &str) -> std::io::Result<()> {
-    s.set_read_timeout(Some(IO_TIMEOUT))?;
+fn answer(mut s: TcpStream, me: &str, key: &str) -> std::io::Result<()> {
     s.set_write_timeout(Some(IO_TIMEOUT))?;
     s.set_nodelay(true)?;
+    let mut nonce = [0u8; NONCE];
+    getrandom::getrandom(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    send_challenge(&mut s, &nonce)?;
+    s.set_read_timeout(Some(HELLO_TIMEOUT))?;
     let hello = recv_hello(&mut s)?;
-    let key = secret();
-    let ok = key.is_empty() || hello.proof == proof(&key, &hello.node_id);
+    s.set_read_timeout(Some(IO_TIMEOUT))?;
+    let ok = key.is_empty() || hello.proof == proof(key, &hello.node_id, &nonce);
     send_hello(&mut s, &Hello { node_id: me.to_string(), proof: String::new(), ok })?;
     if !ok {
         return Ok(());
     }
     let mut buf = vec![0u8; 1 << 20];
+    let mut rounds = 0;
     loop {
         let mut len = [0u8; 4];
         s.read_exact(&mut len)?;
@@ -180,6 +214,11 @@ fn answer(mut s: TcpStream, me: &str) -> std::io::Result<()> {
         if n == 0 || n > MAX_ROUND {
             return Ok(());
         }
+        if rounds == MAX_ROUNDS {
+            // A fourth round is not the prober's ladder: closed unread.
+            return Ok(());
+        }
+        rounds += 1;
         let mut left = n as usize;
         let mut first: Option<Instant> = None;
         while left > 0 {
@@ -259,8 +298,9 @@ fn time_link(s: &mut TcpStream, me: &str, expect: &str) -> Option<f64> {
     s.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
     s.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
     s.set_nodelay(true).ok()?;
+    let nonce = recv_challenge(s).ok()?;
     let key = secret();
-    let p = if key.is_empty() { String::new() } else { proof(&key, me) };
+    let p = if key.is_empty() { String::new() } else { proof(&key, me, &nonce) };
     send_hello(s, &Hello { node_id: me.to_string(), proof: p, ok: false }).ok()?;
     let back = recv_hello(s).ok()?;
     if !back.ok || back.node_id != expect {
@@ -345,6 +385,63 @@ mod tests {
             assert!(sent.len() - left.len() <= 10 + MAX_HELLO);
         }
         assert!(read > 100 && refused > 10_000, "{read} read, {refused} refused");
+    }
+
+    /// A listener on loopback that answers one connection with `key`.
+    fn one_listener(me: &'static str, key: &'static str) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                let _ = answer(s, me, key);
+            }
+        });
+        port
+    }
+
+    fn hello_bytes(h: &Hello) -> Vec<u8> {
+        let mut out = Vec::new();
+        let body = serde_json::to_vec(h).unwrap();
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn a_recorded_hello_is_refused_by_a_second_listener() {
+        // One proper exchange, its hello kept, as a capture on the wire would.
+        let mut a = TcpStream::connect(("127.0.0.1", one_listener("lab-b", "pool-key"))).unwrap();
+        let nonce = recv_challenge(&mut a).unwrap();
+        let said =
+            hello_bytes(&Hello { node_id: "lab-a".into(), proof: proof("pool-key", "lab-a", &nonce), ok: false });
+        a.write_all(&said).unwrap();
+        assert!(recv_hello(&mut a).unwrap().ok, "the proper hello is admitted");
+
+        // Replayed to another connection, which asked with its own nonce.
+        let mut b = TcpStream::connect(("127.0.0.1", one_listener("lab-b", "pool-key"))).unwrap();
+        let other = recv_challenge(&mut b).unwrap();
+        assert_ne!(other, nonce);
+        b.write_all(&said).unwrap();
+        assert!(!recv_hello(&mut b).unwrap().ok, "a replayed hello was admitted (S21)");
+    }
+
+    #[test]
+    fn a_fourth_round_closes_the_connection() {
+        let mut s = TcpStream::connect(("127.0.0.1", one_listener("lab-b", ""))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        recv_challenge(&mut s).unwrap();
+        s.write_all(&hello_bytes(&Hello { node_id: "lab-a".into(), proof: String::new(), ok: false })).unwrap();
+        assert!(recv_hello(&mut s).unwrap().ok);
+        let mut receipt = [0u8; 8];
+        for _ in 0..MAX_ROUNDS {
+            s.write_all(&1u32.to_be_bytes()).unwrap();
+            s.write_all(&[0x5a]).unwrap();
+            s.read_exact(&mut receipt).unwrap();
+        }
+        let _ = s.write_all(&1u32.to_be_bytes());
+        let _ = s.write_all(&[0x5a]);
+        assert!(s.read_exact(&mut receipt).is_err(), "a fourth round was answered");
     }
 
     #[test]

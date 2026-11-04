@@ -399,3 +399,17 @@ def test_a_remedy_the_app_can_take_has_a_button(desk: Desk) -> None:
               "sentence": "The runtime could not be built.", "remedy": "dscp provision"}
     desk.agent(problems=[failed])
     assert "Restart the worker" not in desk.page("This machine", "dscp provision")
+
+
+def test_the_window_promises_only_what_stops_it(desk: Desk) -> None:
+    """"Stops within seconds. Your work always comes first." was said on a
+    desktop whose full screen the worker cannot see, where a game does not stop
+    it (U34). It says what does, and the problem says what to do instead."""
+    desk.agent()
+    seen = desk.page("This machine", "Stops within seconds")
+    assert "Stops within seconds for full screen, battery or heat." in seen
+    assert "always comes first" not in seen
+    blind = json.loads((ROOT / "daemon" / "problems.json").read_text())["fullscreen-blind"]
+    desk.agent(problems=[{"code": "fullscreen-blind", **blind}])
+    seen = desk.page("This machine", "Pause sharing before you play")
+    assert "Stops within seconds on battery or when the card runs hot." in seen

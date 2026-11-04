@@ -685,6 +685,31 @@ def test_the_streamed_slice_is_the_in_memory_one(tmp_path):
         for_layers_to(src, tmp_path / "none.safetensors", 8, 12)
 
 
+def test_a_resume_part_keeps_everything_a_stage_could_hold(tmp_path):
+    """T12. A trainer takes what a resume file has of its stage and a key it
+    lacks is not an error, so the part cut for it keeps every tensor of no
+    block, and the metadata, where a moments file keeps Adam's step counts."""
+    import json
+
+    from daemon.models.diloco import stage_part_to
+
+    f32 = lambda name: Tensor(name=name, dtype="F32", shape=(2,), data=struct.pack("<2f", 1.0, 2.0))  # noqa: E731
+    names = [f"model.layers.{i}.mlp.up_proj.weight|exp_avg" for i in range(4)]
+    names += ["model.embed_tokens.weight|exp_avg", "model.norm.weight|exp_avg", "lm_head.weight|exp_avg"]
+    scalars = json.dumps({"model.layers.1.mlp.up_proj.weight|step": [40, True]})
+    src = _write(tmp_path / "moments.safetensors",
+                 write([f32(n) for n in names], metadata={"format": "pt", "scalars": scalars}))
+
+    out = tmp_path / "part.safetensors"
+    assert stage_part_to(src, out, 1, 3) == 5
+    kept = {t.name for t in read(out.read_bytes())[0]}
+    assert kept == set(names) - {names[0], names[3]}
+    assert read(out.read_bytes())[1]["scalars"] == scalars
+    # Every block is the stage's: nothing to cut, and the file is the answer.
+    assert stage_part_to(src, tmp_path / "all.safetensors", 0, 4) is None
+    assert not (tmp_path / "all.safetensors").exists()
+
+
 def test_the_streamed_slice_carries_the_ends_to_their_owner(tmp_path):
     """A full-weight run trains the embedding on exactly one stage, and that
     stage has to get the averaged copy back or it drifts from the blocks around

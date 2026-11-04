@@ -39,4 +39,5 @@ exec docker compose run --rm \
   -v "$(pwd)/CLAUDE.md:/app/CLAUDE.md:ro" \
   -v "$(pwd)/README.md:/app/README.md:ro" \
   -v "$(pwd)/AGENTS.md:/app/AGENTS.md:ro" \
+  -v "$(pwd)/Dockerfile:/app/Dockerfile:ro" \
   "$SERVICE" "$@"

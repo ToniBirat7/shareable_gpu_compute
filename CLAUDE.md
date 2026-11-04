@@ -37,7 +37,7 @@ Full entries: `docs/reference/GOTCHAS.md`. Dated incidents: `docs/reference/INCI
 - Selftest fixtures (`worker/*.selftest.*`, `daemon/election.json`) are regenerated only by the commands their tests name.
 - `core.filemode` is false: `git update-index --chmod=+x` on a new script.
 - The repository path has a space (`New Volume`, NTFS, dirty after a crash); node-a's pilot home is `~/.local/share/dscp-office` on btrfs.
-- A job's `model_name` is a directory basename: submit `SmolLM2-360M`, not `HuggingFaceTB/SmolLM2-360M`.
+- A job's `model_name` is a path under `models/`; a Hub id falls back to its basename there, in the worker and the corpus build alike.
 - CI runs on pull requests and by hand only, never on a push.
 
 ## Conventions

@@ -7,7 +7,7 @@ import { defineConfig, type Plugin } from "vite";
 
 // The dashboard's design system and components are imported, not copied (D31):
 // `@dash` is `../dashboard`, and a token edited there is the desktop's too.
-const dashboard = path.resolve(__dirname, "../dashboard");
+const dashboard = path.resolve(import.meta.dirname, "../dashboard");
 
 /** Development only: what the Rust side answers inside the app, answered here
  *  from the same files, so the UI can be built and checked in a browser against
@@ -138,6 +138,6 @@ export default defineConfig({
     "process.env.NEXT_PUBLIC_DSCP_SAME_ORIGIN": "undefined",
   },
   clearScreen: false,
-  server: { port: 1420, strictPort: true, fs: { allow: [__dirname, dashboard] } },
+  server: { port: 1420, strictPort: true, fs: { allow: [import.meta.dirname, dashboard] } },
   build: { target: "es2022", outDir: "dist", chunkSizeWarningLimit: 400 },
 });

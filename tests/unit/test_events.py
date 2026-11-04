@@ -194,21 +194,17 @@ async def test_an_idle_stream_says_something_before_a_nat_drops_it(monkeypatch):
 
 
 async def test_a_disconnected_client_ends_its_stream(monkeypatch):
-    """Checked at the keepalive rather than in a tight loop: a disconnect
-    noticed fifteen seconds late costs nothing, and one checked continuously is
-    a busy wait on every connected browser."""
+    """How a stream really ends when its client goes (D23): the server fails
+    the next write, a keepalive at the latest, and closes the generator.
+    `request.is_disconnected()` was asked at each keepalive and never once said
+    yes behind the app's middleware, so that check is gone and this is what is
+    tested: a closed stream takes its queue with it."""
     monkeypatch.setattr(events, "KEEPALIVE_S", 0.01)
-
-    async def gone() -> bool:
-        return True
-
     hub = events.EventHub()
-    stream = hub.stream(gone)
-    # The keepalive comes first - the stream does not know yet - and the
-    # disconnect is noticed immediately after it.
+    stream = hub.stream()
     assert await asyncio.wait_for(anext(stream), timeout=1.0) == events.PING  # type: ignore[arg-type]
-    with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(anext(stream), timeout=1.0)  # type: ignore[arg-type]
+    assert hub.subscribers == 1
+    await stream.aclose()  # type: ignore[attr-defined]
     assert hub.subscribers == 0, "a disconnected client kept its queue"
 
 
