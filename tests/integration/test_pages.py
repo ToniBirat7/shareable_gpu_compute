@@ -681,6 +681,45 @@ def test_a_job_names_the_machines_on_it_and_those_that_left(tmp_path: Path) -> N
     assert "dipa-laptop" in card and "Left" in card
 
 
+def test_the_queue_shows_the_jobs_in_the_state_asked_for(pool: DemoPool) -> None:
+    """A pool's list is mostly runs that ended, and the one being watched was
+    somewhere among them (F10)."""
+    shown = pool.measure("/jobs/", (
+        "(async () => {"
+        " const sleep = (ms) => new Promise((r) => setTimeout(r, ms));"
+        " const pick = (label) => [...document.querySelectorAll('[aria-label=Show] button')]"
+        ".find((b) => b.textContent.startsWith(label));"
+        " for (let i = 0; i < 200 && !(pick('Live') && Object.keys(pick('Live')).some((k) => k.startsWith('__reactProps'))); i++)"
+        " await sleep(50);"
+        " const queue = () => pick('All').closest('section').innerText;"
+        " const out = {};"
+        " for (const label of ['Live', 'Finished', 'All']) {"
+        " pick(label).click(); await sleep(150);"
+        " out[label] = [pick(label).getAttribute('aria-pressed'), queue()]; }"
+        " return out;"
+        "})()"), "Live")
+    assert shown["Finished"][0] == "true"
+    assert "Nothing has finished yet." in shown["Finished"][1]
+    assert TRAINING not in shown["Finished"][1]
+    assert TRAINING in shown["Live"][1] and SERVED in shown["Live"][1]
+    assert TRAINING in shown["All"][1]
+
+
+def test_a_finished_job_says_how_it_scored_on_both_its_pages(tmp_path: Path) -> None:
+    """A finished run's evaluation was a paragraph under who carried it on the
+    run page and nowhere on the job page (F9)."""
+    with DemoPool(tmp_path) as p:
+        job = p.jobs["train"]
+        for n in {s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]}:
+            p.progress(job, n, [{"event": "done", "step": 900}])
+        assert p.api.get(f"/jobs/{job['job_id']}").json()["state"] == "done"
+        pages = [p.measure(path, "document.body.innerText", "Evaluation")
+                 for path in (f"/jobs/?job={job['job_id']}", f"/runs/view/?job={job['job_id']}")]
+    for shown in pages:
+        # Nothing has scored it yet: the demo pool runs no evaluator.
+        assert re.search(r"Evaluation\s+scored by a machine of the pool once the run finished\s+Not evaluated yet\.", shown)
+
+
 def test_an_invitation_handed_out_can_be_taken_back(tmp_path: Path) -> None:
     """An invitation lived only in the coordinator's store: once handed out, a
     code on a projector let machines in for the day whatever happened in the

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Card, Chip, Empty, Row, RowPairs, Span } from "@/components/ui";
 import { LossChart } from "@/components/charts";
+import { Evaluation } from "@/components/runs";
 import { ProblemList, type Problem } from "@/components/problems";
 import { Copyable } from "@/components/copy";
 import { useNodeColor } from "@/components/fleet";
@@ -1225,6 +1226,7 @@ export function JobDetail({ job }: { job: Job | undefined }) {
         </Card>
       ) : null}
 
+      <Evaluation job={job} />
       <OnIt job={job} />
       <JobTimeline jobId={job.job_id} />
     </div>
@@ -1337,19 +1339,53 @@ function JobTimeline({ jobId }: { jobId: string }) {
   );
 }
 
+const ENDED_EARLY = new Set(["failed", "rejected", "cancelled"]);
+
+/** Which jobs the queue shows (F10). A pool's list is mostly runs that ended,
+ *  and the one being watched was somewhere among them. */
+const SHOWS = [
+  { key: "all", label: "All", has: () => true, none: "" },
+  { key: "live", label: "Live", has: (j: Job) => j.state !== "done" && !ENDED_EARLY.has(j.state), none: "Nothing is live." },
+  { key: "done", label: "Finished", has: (j: Job) => j.state === "done", none: "Nothing has finished yet." },
+  { key: "early", label: "Not finished", has: (j: Job) => ENDED_EARLY.has(j.state), none: "No job has failed, been refused or been cancelled." },
+] as const;
+
 export function JobQueue({
   selected, onSelect, max,
 }: { selected: string | null; onSelect: (id: string) => void; max?: number }) {
   const { data, error } = useSWR<{ count: number; jobs: Job[] }>(`${V1}/jobs`, fetcher, {
     refreshInterval: every(2000),
   });
-  const jobs = [...(data?.jobs ?? [])].reverse().slice(0, max);
+  const [show, setShow] = useState<(typeof SHOWS)[number]["key"]>("all");
+  const all = [...(data?.jobs ?? [])].reverse();
+  // The Desk's short queue is the newest few, whatever their state.
+  const shows = max === undefined ? SHOWS.find((x) => x.key === show)! : SHOWS[0];
+  const jobs = all.filter(shows.has).slice(0, max);
 
   return (
     <Card title="Queue" right={data ? <Chip>{data.count}</Chip> : null} bodyClass="space-y-2 p-3">
       {error && <p className="text-[13px] text-[var(--ink-muted)]">Cannot reach the coordinator</p>}
       {data?.jobs.length === 0 && (
         <Empty title="Nothing submitted" body="A job is planned from a few kilobytes of config.json." />
+      )}
+      {max === undefined && all.length > 0 && (
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-1 pb-1">
+          {SHOWS.map((x) => (
+            <button
+              key={x.key} type="button" aria-pressed={show === x.key} onClick={() => setShow(x.key)}
+              className={`focusable press rounded-[3px] border px-1.5 py-1 text-[11px] transition-colors ${
+                show === x.key
+                  ? "border-[var(--signal)] text-[var(--signal)]"
+                  : "border-[var(--line)] text-[var(--ink-3)] hover:border-[var(--line-strong)] hover:text-[var(--ink-2)]"
+              }`}
+            >
+              {x.label} <span className="num">{all.filter(x.has).length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {all.length > 0 && jobs.length === 0 && (
+        <p className="px-1 text-[13px] text-[var(--ink-muted)]">{shows.none}</p>
       )}
       {jobs.map((j) => (
         <JobRow key={j.job_id} job={j} selected={selected === j.job_id} onSelect={() => onSelect(j.job_id)} />

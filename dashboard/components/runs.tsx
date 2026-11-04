@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { Chip } from "@/components/ui";
+import { Card, Chip } from "@/components/ui";
 import { runState, served, workerSentence } from "@/lib/words";
 import {
   ago, compact, nodeColors, runRank, type Attendance, type Fleet, type Job, type Worker,
@@ -189,14 +189,17 @@ export function evaluationLines(job: Job): string[] {
   return ["Not evaluated yet."];
 }
 
+/** How a finished run scored, or why it was not scored (F9): a card of its
+ *  own on the job and the run pages. It was a paragraph under who carried the
+ *  run on one page and nowhere on the other. */
 export function Evaluation({ job }: { job: Job }) {
   if (job.state !== "done" || job.mode === "generate") return null;
-  const lines = evaluationLines(job);
-  if (!lines.length) return null;
   return (
-    <div className="mt-3 space-y-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
-      {lines.map((line) => <p key={line}>{line}</p>)}
-    </div>
+    <Card title="Evaluation" note="scored by a machine of the pool once the run finished">
+      <div className="space-y-1 text-[13px] leading-relaxed text-[var(--ink-2)]">
+        {evaluationLines(job).map((line) => <p key={line}>{line}</p>)}
+      </div>
+    </Card>
   );
 }
 

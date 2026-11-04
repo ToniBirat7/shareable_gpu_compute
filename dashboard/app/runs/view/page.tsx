@@ -173,13 +173,13 @@ function Run() {
             note="Lit means here now. The rest contributed and went home."
           >
             <Presence job={job} fleet={fleet} />
-            <Evaluation job={job} />
             {standingAside(job, fleet).map((said) => (
               <p key={said} className="mt-3 text-[13px] leading-relaxed text-[var(--ink-2)]">
                 {said}
               </p>
             ))}
           </Card>
+          <Evaluation job={job} />
 
           <Card title={job.serve ? "The model" : "The run"}>
             <Row label="Model" value={job.model_name} />
