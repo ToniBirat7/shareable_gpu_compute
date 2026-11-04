@@ -10,7 +10,7 @@ export default function JobsPage() {
     <Page
       eyebrow="jobs"
       title="Submit, plan, watch"
-      lede={
+      notes={
         <>
           A job is planned from the model&apos;s config.json and nothing else, so no weights are
           fetched to decide whether it can run at all. Admission is against the anchors alone;

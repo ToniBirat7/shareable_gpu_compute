@@ -22,7 +22,7 @@ export default function FleetPage() {
     <Page
       eyebrow="fleet"
       title="Who is online, and what they have"
-      lede={
+      notes={
         <>
           Free VRAM rather than total, because that is the figure the planner sizes against. An
           anchor with someone logged in at it has less to offer than its spec sheet says, and the
@@ -45,9 +45,13 @@ export default function FleetPage() {
               tone={!data ? "ink" : data.unmeasured_links ? "warn" : "good"}
               sub="an unmeasured link is unknown, not average" />
       </div>
+      {/* The machines first: who is here is what the page is for, and an
+          invitation is made a few times a term (F24). */}
+      <div className="mb-4">
+        <FleetGrid />
+      </div>
       <Refused />
       <InviteCard />
-      <FleetGrid />
     </Page>
   );
 }

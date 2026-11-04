@@ -33,7 +33,7 @@ export default function LedgerPage() {
     <Page
       eyebrow="ledger"
       title="Credit meters finished work, not time attached"
-      lede={
+      notes={
         <>
           A node that joins a pipeline group and leaves mid-step has negative value: it stalled
           every other node in the group and forced a recovery. Per-second accrual pays exactly that

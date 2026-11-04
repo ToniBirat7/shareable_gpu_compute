@@ -1,10 +1,14 @@
 import type { ReactNode } from "react";
 
-/** A page. One eyebrow, one large title, one line of lede, and the work. */
+/** A page. One eyebrow, one large title, one line of lede, and the work.
+ *
+ *  `notes` is the reasoning behind the page, closed under "How this works":
+ *  three pages opened on five lines of it on a phone, above anything about
+ *  the pool (F24). Kept, not cut: it is why the numbers are the ones shown. */
 export function Page({
-  eyebrow, title, lede, actions, children,
+  eyebrow, title, lede, notes, actions, children,
 }: {
-  eyebrow: ReactNode; title: ReactNode; lede?: ReactNode;
+  eyebrow: ReactNode; title: ReactNode; lede?: ReactNode; notes?: ReactNode;
   actions?: ReactNode; children: ReactNode;
 }) {
   return (
@@ -15,6 +19,15 @@ export function Page({
           <h1 className="display mt-2.5 text-[38px] text-[var(--ink)] lg:text-[46px]">{title}</h1>
           {lede && (
             <p className="mt-3 max-w-2xl text-[13px] leading-relaxed text-[var(--ink-2)]">{lede}</p>
+          )}
+          {notes && (
+            <details className="group mt-3 max-w-2xl">
+              <summary className="focusable inline-flex cursor-pointer list-none items-center gap-1.5 rounded-[3px] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink-2)] [&::-webkit-details-marker]:hidden">
+                <span aria-hidden className="inline-block transition-transform group-open:rotate-90">&#9656;</span>
+                How this works
+              </summary>
+              <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{notes}</p>
+            </details>
           )}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}

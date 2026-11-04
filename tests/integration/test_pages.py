@@ -544,3 +544,21 @@ def test_a_figure_says_what_it_measures(pool: DemoPool) -> None:
     assert ">yes<" not in ledger
     job = pool.dom("/jobs/", "Moved at the last sync")
     assert ">Drift<" not in job
+
+
+@pytest.mark.parametrize(("path", "note"), [
+    ("/fleet/", "Free VRAM rather than total"),
+    ("/jobs/", "planned from the model"),
+    ("/ledger/", "has negative value"),
+])
+def test_a_page_opens_on_the_pool_and_keeps_its_reasoning_one_click_away(
+        pool: DemoPool, path: str, note: str) -> None:
+    """Three pages opened on a paragraph of design reasoning, five lines of it
+    on a phone, above anything about the pool (F24). The reasoning is still
+    there, closed, under "How this works"."""
+    dom = pool.dom(path, "How this works")
+    closed = re.search(r"<details(?![^>]*\bopen\b)[^>]*>(.*?)</details>", dom, re.S)
+    assert closed is not None and note in closed.group(1)
+    if path == "/fleet/":
+        dom = pool.dom(path, "lab-a")
+        assert dom.index("Worker fleet") < dom.index("Add a machine")
