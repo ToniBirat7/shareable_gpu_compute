@@ -756,8 +756,6 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     """Nothing listened for the client before its first token, so a request
     an SDK gave up on at 60 s stayed in the line, counted against its
     person's sixteen, and was then generated for nobody (I9)."""
-    import time
-
     from daemon.api.orchestrator import get_serving
     from daemon.api.server import create_app
 
@@ -773,14 +771,17 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
         "client": ("127.0.0.1", 1), "server": ("test", 80),
     }
     asked = False
-    gone_at = time.monotonic() + 0.5
+    # The client hangs up once the test has seen it in the line: hanging up
+    # at a fixed time let a loaded machine queue and drop it between two
+    # looks, and the look then waited for ever.
+    in_line = asyncio.Event()
 
     async def receive():
         nonlocal asked
         if not asked:
             asked = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await asyncio.sleep(max(0.0, gone_at - time.monotonic()))
+        await in_line.wait()
         return {"type": "http.disconnect"}
 
     said: list[dict] = []
@@ -790,6 +791,8 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
 
     call = asyncio.create_task(create_app()(scope, receive, send))
     while not get_serving().waiting(job_id):
+        assert not call.done(), f"the request was answered without joining the line: {said}"
         await asyncio.sleep(0.01)
+    in_line.set()
     await asyncio.wait_for(call, timeout=10)
     assert get_serving().waiting(job_id) == 0, "the request left the line with its client"
