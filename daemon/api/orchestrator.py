@@ -97,7 +97,7 @@ from daemon.scheduler.jobs import (
 )
 from daemon.scheduler.serving import EVENTS as SERVING_EVENTS
 from daemon.scheduler.serving import Ask, Serving
-from daemon.scheduler.topology import TIER_LAB, TopologyError
+from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
 
@@ -1428,43 +1428,49 @@ def _job_json_locked(job: Job) -> dict[str, Any]:
         "eval_candidates": list(job.eval_candidates),
     }
     if job.plan is not None:
-        boundary = job.plan.slowest_boundary_seconds()
-        # The plan sizes a boundary at two bytes a value. An int8 boundary
-        # sends one (D32; the scales are 0.1% at h=2048), and a figure that
-        # ignored it would show a job the network cost it chose not to pay.
-        if job.boundary_codec == "int8" and job.mode != "generate":
-            boundary /= 2
-        out["plan"] = {
-            "groups": job.plan.num_groups,
-            "stages_per_group": job.plan.stages_per_group,
-            "activation_bytes": job.plan.activation_bytes
-            // (2 if job.boundary_codec == "int8" and job.mode != "generate" else 1),
-            # None rather than a number when links are unmeasured. Reporting a
-            # figure here would imply the communication cost is known.
-            "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
-            "assignments": [
-                {
-                    "group": g.group_id,
-                    "stages": [
-                        {
-                            "node_id": s.node_id,
-                            "layers": [s.layer_start, s.layer_end],
-                            "holds_embedding": s.holds_embedding,
-                            "holds_head": s.holds_head,
-                            "bytes_required": s.bytes_required,
-                        }
-                        for s in g.stages
-                    ],
-                }
-                for g in job.plan.groups
-            ],
-        }
+        out["plan"] = _plan_json(job, job.plan)
     return out
 
 
-@router.post("/jobs")
-def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
-    auth.require_operator(request)
+def _plan_json(job: Job, plan: Plan) -> dict[str, Any]:
+    """A plan as a job carries it, and as a dry run shows it (F8)."""
+    boundary = plan.slowest_boundary_seconds()
+    # The plan sizes a boundary at two bytes a value. An int8 boundary
+    # sends one (D32; the scales are 0.1% at h=2048), and a figure that
+    # ignored it would show a job the network cost it chose not to pay.
+    if job.boundary_codec == "int8" and job.mode != "generate":
+        boundary /= 2
+    return {
+        "groups": plan.num_groups,
+        "stages_per_group": plan.stages_per_group,
+        "activation_bytes": plan.activation_bytes
+        // (2 if job.boundary_codec == "int8" and job.mode != "generate" else 1),
+        # None rather than a number when links are unmeasured. Reporting a
+        # figure here would imply the communication cost is known.
+        "slowest_boundary_seconds": None if boundary == float("inf") else round(boundary, 3),
+        "assignments": [
+            {
+                "group": g.group_id,
+                "stages": [
+                    {
+                        "node_id": s.node_id,
+                        "layers": [s.layer_start, s.layer_end],
+                        "holds_embedding": s.holds_embedding,
+                        "holds_head": s.holds_head,
+                        "bytes_required": s.bytes_required,
+                    }
+                    for s in g.stages
+                ],
+            }
+            for g in plan.groups
+        ],
+    }
+
+
+def _submission(body: SubmitBody) -> tuple[ModelProfile, dict[str, Any]]:
+    """A submission's profile and everything else `JobQueue.submit` takes, or
+    the 422 that refuses it. One for `POST /jobs` and its dry run, so the dry
+    run refuses exactly what a submission does (F8)."""
     try:
         profile = profile_config(
             body.config, name=body.model_name, dtype=body.dtype, seq_len=body.seq_len
@@ -1540,8 +1546,7 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=422, detail="prompts and serve are only for mode=generate")
 
-    job = _jobs.submit(
-        body.model_name, profile,
+    return profile, dict(
         dtype=body.dtype,
         seq_len=body.seq_len,
         submitter_id=body.submitter_id,
@@ -1574,6 +1579,13 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
         warmup_steps=body.warmup_steps,
         max_missed_syncs=body.max_missed_syncs,
     )
+
+
+@router.post("/jobs")
+def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
+    auth.require_operator(request)
+    profile, kwargs = _submission(body)
+    job = _jobs.submit(body.model_name, profile, **kwargs)
     try:
         _jobs.plan(job)
     except TopologyError as exc:  # pragma: no cover - plan() handles its own
@@ -1595,6 +1607,30 @@ def submit_job(body: SubmitBody, request: Request) -> dict[str, Any]:
     # machine can, and machines that ask in the meantime are told to wait.
     _build_corpus_here(job)
     return _job_json(job)
+
+
+@router.post("/jobs/plan")
+def preview_job(body: SubmitBody, request: Request) -> dict[str, Any]:
+    """What `POST /jobs` would do with this body now, doing none of it (F8).
+
+    `{fits, reason, problem, plan, warnings, credits}`. `plan` is the split
+    the job would get, as a job carries it (`groups`, `stages_per_group`,
+    `activation_bytes`, `slowest_boundary_seconds`, and per stage its node,
+    layers and `bytes_required`), or null; `reason` and `problem` are what a
+    refusal would say, word for word, and `fits` false; `credits` D22's
+    estimate, null when there is no Tier 1 plan to estimate on. 200 either
+    way, since the answer to the question asked may be no; 422 for what a
+    submission refuses before planning. No job is made and nothing audited,
+    so a refusal leaves no rejected job behind. The operator token, as for
+    submitting.
+    """
+    auth.require_operator(request)
+    profile, kwargs = _submission(body)
+    job = _jobs.submit(body.model_name, profile, draft=True, **kwargs)
+    told = _jobs.preview(job)
+    with _registry.lock:
+        plan = _plan_json(job, told["plan"]) if told["plan"] is not None else None
+    return {**told, "plan": plan}
 
 
 @router.delete("/jobs/{job_id}")

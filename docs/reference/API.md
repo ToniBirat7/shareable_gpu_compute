@@ -23,6 +23,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
 | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
+| `POST /jobs/plan` | a dry run: the split a submission would get, or why not, keeping nothing (F8) |
 | `GET /jobs/{id}/timeline` | each change of the job's state, when, by whom and why (F2) |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
 | `GET /events` | live `job_progress` events, including the reporting group's `throughput` |
@@ -59,6 +60,27 @@ In `GET /api/v1/credits`, `net` sums the entries of jobs with a submitter, and a
 A job nobody submitted pays the pool and bills no one (D22), so its credit is `unbilled`, apart from the net.
 
 From the command line: `dscp jobs`, `dscp job <id>`, `dscp workers`, `dscp pool-credits`.
+
+## A dry run (F8)
+
+    POST /api/v1/jobs/plan      (the operator token; the body of POST /jobs)
+
+    {"fits": true, "reason": "", "problem": null, "credits": 0.412,
+     "warnings": [],
+     "plan": {"groups": 2, "stages_per_group": 1, "activation_bytes": 2097152,
+              "slowest_boundary_seconds": null,
+              "assignments": [{"group": 0, "stages": [{"node_id": "lab-a", "layers": [0, 36],
+                "holds_embedding": true, "holds_head": true, "bytes_required": 6012954214}]}, ...]}}
+
+    {"fits": false, "reason": "no Tier 1 machine is online to anchor the job",
+     "problem": {"code": "job-needs-lab", "kind": "...", "sentence": "...", "remedy": "..."},
+     "plan": null, "warnings": [], "credits": null}
+
+What `POST /jobs` would decide with that body now, through the same admission, credit floor, planner, Tier 1 fallback and disk check, and none of it kept: no job, no audit line, nothing on any page.
+A refusal says what the submission's would, word for word, so a job that would not fit leaves no rejected job behind.
+`plan` is shaped as a job's `plan`; `credits` is D22's estimate on the Tier 1 plan admission checks a balance against, null when there is none.
+200 whether or not it fits; 422 for what a submission refuses before planning.
+The pool can change between a dry run and the submission; the submission's answer is the one that counts.
 
 ## A job's timeline (F2)
 

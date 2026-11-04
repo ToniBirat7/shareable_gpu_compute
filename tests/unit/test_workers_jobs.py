@@ -648,14 +648,20 @@ def test_the_tier1_fallback_sizes_a_job_the_same_way_the_main_path_does():
     undercount, on the one branch taken when the pool has just shrunk.
     """
     import inspect
+    import re
 
     from daemon.scheduler import jobs as jobs_mod
 
-    src = inspect.getsource(jobs_mod.JobQueue.plan)
-    calls = src.count("solve(")
-    assert calls == 2, f"expected the main call and the fallback, found {calls}"
-    assert src.count("batch=job.batch") == calls
-    assert src.count("microbatches=job.microbatches") == calls
+    # One call does it now, so they cannot disagree: every path plans through
+    # `_solve`, and the dry run (F8) too, so it cannot disagree with them.
+    for method, calls in (("plan", 2), ("admit", 1), ("preview", 3)):
+        src = inspect.getsource(getattr(jobs_mod.JobQueue, method))
+        assert src.count("self._solve(job, ") == calls, method
+        assert not re.search(r"(?<![._])solve\(", src), f"{method} calls solve() directly"
+    helper = inspect.getsource(jobs_mod.JobQueue._solve)
+    for arg in ("batch=job.batch", "microbatches=job.microbatches", "mode=job.mode",
+                "optimizer=job.optimizer", "recompute=job.recompute"):
+        assert arg in helper, arg
 
 
 def test_cancelling_a_running_job_stops_it_and_pays_for_what_it_did():

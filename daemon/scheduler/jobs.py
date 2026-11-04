@@ -854,7 +854,10 @@ class JobQueue:
         warmup_steps: int = 0,
         outer_momentum: float = OUTER_MOMENTUM,
         job_id: str | None = None,
+        draft: bool = False,
     ) -> Job:
+        """A new job, queued. With `draft`, the Job alone, kept nowhere: what
+        `preview` is asked about (F8)."""
         job = Job(
             job_id=job_id or uuid.uuid4().hex[:12],
             model_name=model_name,
@@ -895,6 +898,8 @@ class JobQueue:
             tier1_only=tier1_only or dataset_privacy != "public",
             submitted_at=time.time(),
         )
+        if draft:
+            return job
         self._jobs[job.job_id] = job
         self._persist(job)
         log.info(
@@ -908,6 +913,99 @@ class JobQueue:
         return job
 
     @guarded
+    def _solve(self, job: Job, peers: list[Peer]) -> Plan:
+        """The planner on `peers`, with everything about the job it sizes by.
+
+        One call for admission, planning, the Tier 1 fallback and the dry run:
+        `batch` once reached three of these and not the fourth, and that
+        branch sized against weights alone - the 42% undercount, on the path
+        taken when the pool has just shrunk and is least able to absorb it.
+        """
+        return solve(
+            peers,
+            self.registry.links(),
+            job.profile,
+            seq_len=job.seq_len,
+            submitter_id=job.submitter_id,
+            pinned_first_k=job.pinned_first_k,
+            batch=job.batch,
+            microbatches=job.microbatches,
+            recompute=job.recompute,
+            loss_chunk=job.loss_chunk,
+            tier1_only=job.tier1_only,
+            # D21. A full-weight stage pays for gradients and optimiser
+            # state; a LoRA stage does not.
+            mode=job.mode,
+            optimizer=job.optimizer,
+        )
+
+    @guarded
+    def preview(self, job: Job, now: float | None = None) -> dict[str, Any]:
+        """What `admit` and then `plan` would decide for `job` now, deciding
+        nothing (F8): no job is kept, no state changes, nothing is audited.
+
+        `{fits, reason, problem, plan, warnings, credits}`: `plan` the Plan it
+        would get, or None; `reason` and `problem` what a refusal would say,
+        word for word; `credits` D22's estimate on the Tier 1 plan admission
+        checks a balance against, or None when there is none.
+
+        The same steps in the same order as `admit` and `plan`, through the
+        same `_solve`, `_disk_shortfall` and credit floor; the tests hold the
+        two to the same answer. A change to either is a change to this.
+        """
+        def no(
+            reason: str, said: dict[str, str] | None, credits: float | None = None,
+        ) -> dict[str, Any]:
+            return {"fits": False, "reason": reason, "problem": said, "plan": None,
+                    "warnings": [], "credits": credits}
+
+        anchors = self.registry.tier1_peers(now)
+        if not anchors:
+            return no("no Tier 1 machine is online to anchor the job",
+                      problems.say("job-needs-lab"))
+        try:
+            anchored = self._solve(job, anchors)
+        except TopologyError as exc:
+            return no(f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
+        owed = estimate_credits(job, anchored)
+        if job.submitter_id:
+            have = self.balance_of(job.submitter_id)
+            floor = -abs(self.max_overdraft)
+            if have - owed < floor:
+                return no((
+                    f"{INSUFFICIENT_CREDIT}: {job.submitter_id} holds "
+                    f"{have:.3f} and this job costs about {owed:.3f}, which is "
+                    f"past the {floor:.3f} overdraft floor"
+                ), problems.say(
+                    "job-no-credit", who=job.submitter_id, have=f"{have:.2f}", cost=f"{owed:.2f}",
+                ), owed)
+
+        avoid = self.evaluators()
+        peers = [
+            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
+            if p.node_id not in avoid
+        ]
+        try:
+            plan = self._solve(job, peers)
+            warnings = list(plan.warnings)
+        except TopologyError as exc:
+            try:
+                plan = self._solve(job, [
+                    p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
+                    if p.node_id not in avoid
+                ])
+            except TopologyError as anchor_exc:
+                return no(f"nothing left that can hold this job: {anchor_exc}",
+                          _said(anchor_exc), owed)
+            warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}"]
+        else:
+            short, said = self._disk_shortfall(job, plan)
+            if short:
+                return no(short, said or None, owed)
+        return {"fits": True, "reason": "", "problem": None, "plan": plan,
+                "warnings": warnings, "credits": owed}
+
+    @guarded
     def admit(self, job: Job, now: float | None = None) -> Job:
         """D16: size against Tier 1 alone, ignoring whoever happens to be online."""
         anchors = self.registry.tier1_peers(now)
@@ -917,27 +1015,7 @@ class JobQueue:
                 problems.say("job-needs-lab"),
             )
         try:
-            anchored = solve(
-                anchors,
-                self.registry.links(),
-                job.profile,
-                seq_len=job.seq_len,
-                submitter_id=job.submitter_id,
-                pinned_first_k=job.pinned_first_k,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-            )
+            anchored = self._solve(job, anchors)
         except TopologyError as exc:
             return self._reject(job, f"Tier 1 alone cannot hold this job: {exc}", _said(exc))
 
@@ -999,27 +1077,7 @@ class JobQueue:
         if avoid:
             peers = [p for p in peers if p.node_id not in avoid]
         try:
-            plan = solve(
-                peers,
-                self.registry.links(),
-                job.profile,
-                seq_len=job.seq_len,
-                submitter_id=job.submitter_id,
-                pinned_first_k=job.pinned_first_k,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-            )
+            plan = self._solve(job, peers)
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
             # here is usually about the wider pool. Usually: a job being
@@ -1031,31 +1089,7 @@ class JobQueue:
                 tier1 = credit_own_footprint(job, self.registry.tier1_peers(now))
                 if avoid:
                     tier1 = [p for p in tier1 if p.node_id not in avoid]
-                fallback = solve(
-                    tier1,
-                    self.registry.links(),
-                    job.profile,
-                    seq_len=job.seq_len,
-                    submitter_id=job.submitter_id,
-                    pinned_first_k=job.pinned_first_k,
-                    # Missed when the shape joined the job, so this path alone
-                    # kept sizing against weights and calling it memory - the
-                    # 42% undercount, on the one branch taken when the pool has
-                    # just shrunk and is least able to absorb being wrong.
-                    batch=job.batch,
-                    microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-                )
+                fallback = self._solve(job, tier1)
             except TopologyError as anchor_exc:
                 return self._refuse(
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,

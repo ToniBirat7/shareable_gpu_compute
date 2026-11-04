@@ -86,6 +86,7 @@ OWNERS: dict[tuple[str, str], str] = {
     # ── the pool's owner ──
     ("DELETE", f"{V1}/workers/{{node_id}}"): OWNER,
     ("POST", f"{V1}/jobs"): OWNER,
+    ("POST", f"{V1}/jobs/plan"): OWNER,
     ("DELETE", f"{V1}/jobs/{{job_id}}"): OWNER,
     ("POST", f"{V1}/jobs/{{job_id}}/revive"): OWNER,
     ("POST", f"{V1}/keys"): OWNER,
