@@ -164,6 +164,14 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   Its last defect was D14's own sentence, "commitments are made at float32 even in a bfloat16 run": a bfloat16 stage upcasts and keeps eight mantissa bits, so judged at float32's 1e-3 every honest claim failed, though the gap to a float32 recompute is 1.9% at most on SmolLM2-360M.
   `40f84ae` makes a claim name the dtype its stage computed in (bfloat16's 15% bound; the verifier still recomputes at float32), so it waits for the owner's word on D14 before it merges.
   Waiting for the owner: D14 and `claude/d20`, `docker compose build test-torch` (accelerate), release 0.12.10.
+- **2026-11-05, the last morning: the week's job failed at 07:13 NPT on node-c's card.**
+  node-c's RTX 5070 had needed a reset since 2026-11-04 04:55Z (GSP heartbeat timeout, Xid 175, then Xid 154 "recovery action Reset"), so it did no GPU work after yesterday morning.
+  This morning the job woke onto node-c alone at its frozen step 5080, every trainer died in a second ("no usable CUDA device"), the coordinator heard nothing, handed the assignment out 95 times and failed the job on its 600 s start clock, 20 minutes before node-a joined.
+  `nvidia-smi -r` is not supported in the VM; the owner rebooted node-c (04:09Z, in `interventions.log`), and the card came back healthy (`gpu_recovery_action` None, CUDA available).
+  The job stays `failed`: 0.12.9's revive takes only a rejected job. Its frozen point is intact (5080, adapter and optimiser).
+  The three defects behind it are fixed on `claude/backlog-4` (`9a702dd`, `3d7a150`, `8d91a22`, `7a8e13e`, BACKLOG W28, D26, W29), each red first: the trainer's refusal is sent as an error marked as the machine's fault; a plan nobody trained on is planned around a broken machine or sleeps instead of failing; the agent steps aside (`gpu-fault`, problem `gpu-unusable`) on that refusal or on the driver's recovery action; a runtime with no pip gets it from `ensurepip`; and an operator can revive a failed job.
+  `netns_chaos.py --scenario 10` (a card hidden from CUDA alone) went from handed out until the clock failed it to 5 of 5, asleep in 12 s after one hand-out.
+  Waiting for the owner: how to bring the job back (a coordinator with `7a8e13e` on node-c, an edit of the pilot's database, or the week ends here and the verdict reads up to 5080); round 7 for `claude/backlog-4` needs the GPU, which is the pilot's until 22:00.
 
 ### Phase 2: after the verdict
 
