@@ -514,6 +514,13 @@ Note the shape of it: the *device count* stays right while *availability* goes f
 checks only `is_available()` reads this as "no GPU on this machine" rather than "the GPU on this
 machine is broken", which is a much more actionable thing to say.
 
+The card can also get there on its own. node-c took an Xid 154 mid-run on 2026-11-04: the driver
+then reports `nvidia-smi --query-gpu=gpu_recovery_action --format=csv` as `Reset` (healthy reads
+`None`), the trainer hangs inside CUDA, and SIGKILL does not end it, so its supervisor stays
+blocked until a reboot. `nvidia-smi -r` is not supported inside a VM. The agent now reads the
+recovery action itself and steps aside (`gpu-unusable`); the person's part is the reboot
+(`reference/INCIDENTS.md`, 2026-11-04).
+
 ## The trainer used to fall back to CPU without saying so
 
 `torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))`.
