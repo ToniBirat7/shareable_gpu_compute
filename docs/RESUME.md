@@ -171,7 +171,8 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   The job stays `failed`: 0.12.9's revive takes only a rejected job. Its frozen point is intact (5080, adapter and optimiser).
   The three defects behind it are fixed on `claude/backlog-4` (`9a702dd`, `3d7a150`, `8d91a22`, `7a8e13e`, BACKLOG W28, D26, W29), each red first: the trainer's refusal is sent as an error marked as the machine's fault; a plan nobody trained on is planned around a broken machine or sleeps instead of failing; the agent steps aside (`gpu-fault`, problem `gpu-unusable`) on that refusal or on the driver's recovery action; a runtime with no pip gets it from `ensurepip`; and an operator can revive a failed job.
   `netns_chaos.py --scenario 10` (a card hidden from CUDA alone) went from handed out until the clock failed it to 5 of 5, asleep in 12 s after one hand-out.
-  Waiting for the owner: how to bring the job back (a coordinator with `7a8e13e` on node-c, an edit of the pilot's database, or the week ends here and the verdict reads up to 5080); round 7 for `claude/backlog-4` needs the GPU, which is the pilot's until 22:00.
+  Revived 05:19Z on the owner's word (in `interventions.log`): node-c's `dscp-worker` stopped (standing rule), the pilot coordinator stopped for 4 s, its database backed up to `backups/orchestrator-pre-revive-20261105T051924Z.db`, the job row set from failed to rejected, the coordinator started, and 0.12.9's `POST /jobs/15955223842d/revive` put it to sleep at 5080; it woke on node-c at once, ran from 05:19:59Z, and node-a was admitted as group 1 at the 05:21:22Z boundary (both stepping, 5129 and 5119, at 05:25Z).
+  Round 7 for `claude/backlog-4` needs the GPU, which is the pilot's until 22:00.
 
 ### Phase 2: after the verdict
 
