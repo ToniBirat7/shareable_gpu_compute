@@ -63,7 +63,7 @@ Design: `design/ELASTIC_PARTICIPATION.md`. Adjudication of the outside review:
 four nights of an empty pool and an arbitrary number of arrivals and departures, with no human
 intervention and no restart of the run. Every phase below is a piece of that sentence.
 How the week is run and judged: [`design/PILOT.md`](design/PILOT.md).
-**Stage 0, the dry run, 2026-11-01 to 11-05: not passed** ([`spikes/PILOT_DRY_RUN_RESULTS.md`](spikes/PILOT_DRY_RUN_RESULTS.md)): it trained through three nights and 27 arrivals and was running at the end, and it was also rejected once (D24), failed once and restarted once (node-c's card), and grew by two leaks; the open causes are W30 and D27 in `BACKLOG.md`.
+**Stage 0, the dry run, 2026-11-01 to 11-05: not passed** ([`spikes/PILOT_DRY_RUN_RESULTS.md`](spikes/PILOT_DRY_RUN_RESULTS.md)): it trained through three nights and 27 arrivals and was running at the end, and it was also rejected once (D24), failed once and restarted once (node-c's card), and grew by two leaks; its causes, W30, D27 and D28 among them, are fixed on `claude/backlog-4`, which merges once round 7 passes on the GPU (`RESUME.md`, *Next session*).
 **Rehearsed in software** (2026-09-30, `scripts/ops/netns_pilot.py`): two compressed days on node-a, and PILOT's table all passes, after the rehearsal found eight defects that would each have failed the dry run (`reference/INCIDENTS.md`).
 Extended on 2026-10-01 with machines that step aside rather than leave, which found two more (a room leaving a group at a time was rejected, and the orchestrator's memory grew with every admission); both fixed, all eleven checks pass.
 
