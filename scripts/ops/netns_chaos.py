@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fault injection chaos harness for DSCP rootless network namespaces.
 
-Simulates 8 real-world failure scenarios without root privileges:
+Simulates real-world failure scenarios without root privileges:
 1. SIGTERM to worker agent in each phase (idle, provisioning, training,
    mid-sync, mid-checkpoint-upload over slowed link). Stop budget <= 30s.
 2. Worker home disk exhaustion mid-job (tmpfs mount reproducing ENOSPC).
@@ -12,9 +12,11 @@ Simulates 8 real-world failure scenarios without root privileges:
 7. Clock skew on one machine during a job.
 8. A group lost mid-span: its corpus lease goes back whole and is trained (D25).
 10. A card CUDA cannot use: the machine steps aside and the job waits (2026-11-05).
+11. A trainer that hangs mid-run and says nothing: its machine is held out (D27, D28).
+12. A machine behind a relay in pre-training: its group is dropped and it says why.
 
 Usage:
-    uv run scripts/ops/netns_chaos.py [--scenario 1..8|10|all]
+    uv run scripts/ops/netns_chaos.py [--scenario 1..8|10|11|12|all]
 """
 
 from __future__ import annotations
@@ -1322,9 +1324,86 @@ def run_scenario_11_hung_trainer(run_dir: Path) -> dict[str, bool]:
     return results
 
 
+def run_scenario_12_relayed_machine(run_dir: Path) -> dict[str, bool]:
+    """A machine behind a relay in a pre-training job (RELAYED_MACHINE 3.2).
+
+    node-a's link is shaped as the pilot's relay measured, 5 Mbit/s and 65 ms
+    each way (`netns_uplink.py`). Its share of a 135M pre-training sync takes
+    minutes there, and node-c's group can cover seconds of it by training on,
+    so node-a's group is dropped at a close, is not taken back, node-a says
+    why (`uplink-slow`), and the job finishes on node-c.
+    """
+    print("\n=== Scenario 12: A Machine Behind a Relay in Pre-Training ===", flush=True)
+    results: dict[str, bool] = {}
+    cluster = ChaosCluster(run_dir, ["c", "a"])
+    try:
+        cluster.setup_network()
+        netem = ("root", "netem", "delay", "65ms", "rate", "5mbit", "limit", "10000")
+        ns(cluster.pids["a"], "tc", "qdisc", "replace", "dev", "n_a", *netem)
+        sh("tc", "qdisc", "replace", "dev", "s_a", *netem)
+        cluster.start_orchestrator()
+        # Two one-stage groups of 135M need this much each; at 1.8 GB the
+        # planner makes one pipeline, which never syncs.
+        vram = {"DSCP_VRAM_LIMIT_GB": os.environ.get("NETNS_VRAM_GB", "2.8")}
+        cluster.start_worker("c", vram, tier=1)
+        cluster.start_worker("a", vram, tier=1)
+        deadline = time.monotonic() + 60
+        while {w["node_id"] for w in cluster.api("/workers").get("workers", [])} != {"node-c", "node-a"}:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 12: both workers did not register")
+            time.sleep(1)
+
+        model = "SmolLM2-135M"
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "pretrain", "init": "random", "optimizer": "adamw",
+            "dtype": "bfloat16", "seq_len": 256, "batch": 2, "steps": 300, "sync_every": 10,
+            "eval_every": 10_000, "eval_batches": 1, "dataset": DATASET,
+            "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
+        })
+        jid = job["job_id"]
+
+        def planned(j: dict) -> set[str]:
+            return {s["node_id"] for g in (j.get("plan") or {}).get("assignments", []) for s in g["stages"]}
+
+        results["both_machines_planned_at_first"] = planned(job) == {"node-c", "node-a"}
+        cluster.log(f"job {jid}: groups on {sorted(planned(job))}, node-a at 5mbit and 130 ms")
+
+        dropped_at: float | None = None
+        taken_back = False
+        deadline = time.monotonic() + 2400
+        while time.monotonic() < deadline:
+            j = cluster.api(f"/jobs/{jid}")
+            on = planned(j)
+            if dropped_at is None and on and "node-a" not in on:
+                dropped_at = time.monotonic()
+                cluster.log(f"node-a left the plan; job {j['state']}, {j.get('warnings')}")
+            elif dropped_at is not None and "node-a" in on:
+                taken_back = True
+                cluster.log("node-a was planned again")
+            if j["state"] in ("done", "failed", "rejected", "cancelled"):
+                break
+            time.sleep(3)
+        orch = (run_dir / "orchestrator.log").read_text(errors="replace")
+        said = []
+        with contextlib.suppress(OSError, ValueError):
+            status = json.loads((cluster.home_for("a") / "status.json").read_text())
+            said = [p for p in status.get("problems", []) if p.get("code") == "uplink-slow"]
+        cluster.log(f"job {j['state']}; node-a says {said[0]['sentence'] if said else 'nothing'}")
+
+        results["the_relayed_group_was_dropped_for_its_sync"] = (
+            dropped_at is not None and "group dropped for a slow sync" in orch
+        )
+        results["it_was_not_taken_back"] = not taken_back
+        results["the_machine_says_why"] = bool(said)
+        results["the_job_finished_on_node_c"] = j["state"] == "done"
+    finally:
+        cluster.teardown()
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "all"), default="all")
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "12", "all"), default="all")
     parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
     args = parser.parse_args()
 
@@ -1352,6 +1431,7 @@ def main() -> int:
         "8": ("Scenario 8 (Group Lost Mid-Span D25)", run_scenario_8_lost_group),
         "10": ("Scenario 10 (A Card That Cannot Run CUDA)", run_scenario_10_gpu_fault),
         "11": ("Scenario 11 (A Trainer That Hangs)", run_scenario_11_hung_trainer),
+        "12": ("Scenario 12 (A Machine Behind a Relay in Pre-Training)", run_scenario_12_relayed_machine),
     }
 
     to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]

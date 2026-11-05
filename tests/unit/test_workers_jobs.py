@@ -192,6 +192,17 @@ def test_the_uplink_is_the_median_of_the_last_few():
     assert reg.uplink_of("a") == pytest.approx(2.0), "older uploads should age out"
 
 
+def test_a_link_timed_hours_ago_is_not_this_link():
+    """A laptop's link is the network it is on now, and a machine left out of
+    pre-training for a slow one sends no sync to time it again: after its
+    person opens a direct path it would be refused for good (RELAYED_MACHINE
+    3.1). Six hours on, it is unknown, and tried."""
+    reg = WorkerRegistry()
+    reg.record_upload("a", 10_000_000, 20.0, at=1000.0)
+    assert reg.uplink_of("a", now=1000.0 + 6 * 3600) == pytest.approx(0.5)
+    assert reg.uplink_of("a", now=1001.0 + 6 * 3600) is None
+
+
 def test_unmeasured_pairs_are_reported():
     reg = WorkerRegistry()
     t = populate(reg, [lab(0), lab(1)])

@@ -61,6 +61,11 @@
     "sentence": "The pool sees this machine as {seen}, which is not one of its own addresses: a router in between answers for it, and no firewall rule here can open that. It still takes work, as the end of a link that dials out.",
     "remedy": "Join the pool over Tailscale, or from a network where the pool reaches this machine's own address."
   },
+  "uplink-slow": {
+    "kind": "one-action",
+    "sentence": "This machine sends the coordinator {rate} MB/s, so its share of a pre-training sync takes about {sync} up and back, and the other groups can keep training for only {covered} while they wait for it: past that they stand idle at every sync. It is left out of pre-training jobs, and fine-tuning jobs still use it.",
+    "remedy": "Give this machine a direct path to the coordinator: a wired network, or port mapping (UPnP or NAT-PMP) switched on in this network's router."
+  },
   "port-closed-on": {
     "kind": "one-action",
     "sentence": "The pool reached this machine at {open} and not at {closed}, on port {ports}: a firewall here is closing that address. Other machines reach it by the first.",

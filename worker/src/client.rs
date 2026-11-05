@@ -2040,6 +2040,10 @@ impl Client {
         let body = self.send_file_said("sync upload", &format!("/jobs/{job_id}/sync/{outer_step}"), &[], path)?;
         let v: serde_json::Value =
             serde_json::from_str(&body).map_err(|e| Failed::Refused(format!("sync upload reply was not JSON: {e}")))?;
+        match uplink_said(&v) {
+            Some(p) => status::raise(p),
+            None => status::clear("uplink-slow"),
+        }
         // `accepted: false` means this stage was late and the step is already
         // closed - which is a reason to go and fetch, not a reason to fail.
         Ok(v["closed"].as_bool().unwrap_or(false) || !v["accepted"].as_bool().unwrap_or(true))
@@ -2962,6 +2966,50 @@ pub fn write_served(
                 }
             }
         }
+    }
+}
+
+/// `uplink-slow` from a sync reply, when the coordinator judged this machine's
+/// share of a pre-training sync longer than the other groups can cover by
+/// training on while they wait (D35, RELAYED_MACHINE 3.2).
+/// None when it judged it fast enough or did not judge it at all: a LoRA job,
+/// or nothing measured yet, which the caller takes as the condition gone.
+fn uplink_said(reply: &serde_json::Value) -> Option<problems::Problem> {
+    let u = &reply["uplink"];
+    if u["slow"].as_bool() != Some(true) {
+        return None;
+    }
+    let span = |s: f64| if s >= 120.0 { format!("{:.0} minutes", s / 60.0) } else { format!("{s:.0} s") };
+    Some(problems::say(
+        "uplink-slow",
+        &[
+            ("rate", &format!("{:.2}", u["mb_s"].as_f64()?)),
+            ("sync", &span(u["sync_s"].as_f64()?)),
+            ("covered", &span(u["covered_s"].as_f64()?)),
+        ],
+    ))
+}
+
+#[cfg(test)]
+mod uplink_tests {
+    use super::uplink_said;
+
+    #[test]
+    fn a_sync_judged_slower_than_the_interval_says_so_in_the_catalogue_s_words() {
+        let reply = serde_json::json!({"closed": false, "uplink": {"mb_s": 0.27, "sync_s": 1834.2, "covered_s": 61.0, "slow": true}});
+        let p = uplink_said(&reply).unwrap();
+        assert_eq!(p.code, "uplink-slow");
+        assert!(p.sentence.contains("0.27 MB/s"), "{}", p.sentence);
+        assert!(p.sentence.contains("31 minutes") && p.sentence.contains("61 s"), "{}", p.sentence);
+        assert!(!p.sentence.contains('{') && !p.remedy.contains('{'));
+    }
+
+    #[test]
+    fn a_sync_judged_fast_enough_or_not_judged_raises_nothing() {
+        let fast = serde_json::json!({"uplink": {"mb_s": 9.0, "sync_s": 4.0, "covered_s": 61.0, "slow": false}});
+        assert!(uplink_said(&fast).is_none());
+        // A LoRA job's reply carries no reading, nor a coordinator older than it.
+        assert!(uplink_said(&serde_json::json!({"closed": true})).is_none());
     }
 }
 

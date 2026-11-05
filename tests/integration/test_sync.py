@@ -570,6 +570,47 @@ async def test_a_sync_upload_times_the_machine_s_link_to_the_coordinator(client,
     fleet = {w["node_id"]: w for w in (await client.get("/api/v1/workers")).json()["workers"]}
     assert fleet[node]["uplink_mb_s"] > 0
     assert fleet[other]["uplink_mb_s"] is None
+    # A LoRA's share is an adapter, which no link here is too slow for: the
+    # reply judges nothing (RELAYED_MACHINE 3.2).
+    assert "uplink" not in r.json()
+
+
+async def test_a_pretraining_sync_reply_says_whether_the_others_can_cover_it(
+    client, tmp_path, monkeypatch,
+):
+    """RELAYED_MACHINE 3.2. The reply carries the coordinator's reading of the
+    machine's link against what D35 can cover, which the worker raises as
+    `uplink-slow` when it cannot."""
+    from daemon.api.orchestrator import reset_state
+    from daemon.node import workers
+
+    monkeypatch.setattr(workers, "UPLINK_MIN_BYTES", 1)
+    reset_state(str(tmp_path / "orch.db"))
+    for i in range(2):
+        await enrol(client, f"lab{i}", tier=1)
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M",
+        "config": {**json.loads((CONFIGS / "smollm2-135m.json").read_text()),
+                   "num_hidden_layers": 2, "vocab_size": 1024},
+        "seq_len": 256, "dtype": "bfloat16", "mode": "pretrain", "init": "random",
+        "sync_codec": "none",
+    })).json()
+    by_group = stages_by_group(job)
+    assert len(by_group) == 2, job
+    for g in by_group:
+        for node, _ in by_group[g]:
+            await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
+                "node_id": node,
+                "events": [{"event": "step", "step": i, "ms": 3000.0} for i in range(1, 6)],
+            })
+    node, layers = by_group[sorted(by_group)[0]][0]
+    r = await upload(client, job["job_id"], node, 0, 1.0, layers)
+    assert r.status_code == 200, r.text
+    # In process the link is fast; 20 steps of 3 s, and the other group can
+    # take up to 8 updates a step: 20 x (8 x 3 - 3) s.
+    assert r.json()["uplink"]["slow"] is False
+    assert r.json()["uplink"]["covered_s"] == 420.0
+    assert r.json()["uplink"]["mb_s"] > 0
 
 
 async def test_a_faster_group_is_given_more_updates_a_step_at_the_close(client, tmp_path):
