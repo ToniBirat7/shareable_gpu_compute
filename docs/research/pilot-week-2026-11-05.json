@@ -1,0 +1,38 @@
+{
+ "never failed or rejected, cancelled only at the end": {
+  "pass": false,
+  "evidence": "19 state changes; failed or rejected: ['rejected', 'failed']"
+ },
+ "still training at the end": {
+  "pass": true,
+  "evidence": "last live snapshot: running"
+ },
+ "no restart of the run": {
+  "pass": false,
+  "evidence": "restarts 1"
+ },
+ "it trained": {
+  "pass": true,
+  "evidence": "125 points, first 2.4757, last 1.2374, worst of the later half 1.3384"
+ },
+ "3 nights of an empty pool": {
+  "pass": true,
+  "evidence": "hibernated 4, woke 4"
+ },
+ "arrivals and departures": {
+  "pass": true,
+  "evidence": "admitted 27, excused 6"
+ },
+ "no human intervention": {
+  "pass": null,
+  "evidence": "the intervention log, read by a person"
+ },
+ "everyone is paid": {
+  "pass": true,
+  "evidence": "took part ['gpu-vm', 'tonibirat'], settled ['gpu-vm', 'tonibirat']"
+ },
+ "nothing grows without bound": {
+  "pass": false,
+  "evidence": "over 20 snapshots while training, first quarter then last: shards 0.31 then 0.53 GB (peaks 0.33, 0.53); memory 104 then 104 MB (peaks 107, 114)"
+ }
+}

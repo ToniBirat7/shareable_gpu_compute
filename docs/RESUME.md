@@ -176,9 +176,10 @@ node-a's trainer failed at 16:14 with `No space left on device`: the root btrfs 
   **Ended 2026-11-05 16:00 +0545 (10:15:22Z)**: cancelled from `running` (the planned intervention, in `interventions.log`), settled, both pilot workers stopped at 10:18Z; node-c's standing `dscp-worker.service` stays stopped until its owner says.
   **Verdict (`--nights 3`, master's script): not passed, 5 pass, 3 fail, 1 for a person.**
   FAIL never failed or rejected: rejected 11-03 16:15Z (D24 at the evening stop, fixed in the 0.12.9 hotfix, revived at 4460) and failed 11-05 01:28Z (the start clock, after node-c's card faulted at 11-04 04:55Z; fixed on `claude/backlog-4`).
-  FAIL no restart: 1, the same 11-05 01:28Z failure.
+  FAIL no restart: 1, on 11-04 08:01:38Z, the stall clock after node-a yielded (`fullscreen`) beside node-c's hung trainer.
   FAIL nothing grows: shards 0.31 then 0.53 GB (over the 1.5x bound), the known refused-checkpoint leak of 0.12.8/0.12.9, fixed on master in `464e9ad`; memory flat at 104 MB.
   PASS still training at the end; it trained (125 points, 2.4757 to 1.2374, worst of the later half 1.3384); 3 nights (hibernated 4, woke 4); arrivals and departures (admitted 27, excused 6); everyone paid (gpu-vm, tonibirat settled).
+  The result, with where the week went, the open questions' numbers and two open defects (W30, D27), is `spikes/PILOT_DRY_RUN_RESULTS.md`.
   Not checked, the intervention log: 24 lines; beyond the submit, the nights, the cancel and the planned 0.12.8 hotfix, it holds the 0.12.9 hotfix, two revives and node-c's reboot for its card (hardware, not the software).
 
 ### Phase 2: after the verdict

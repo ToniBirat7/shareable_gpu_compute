@@ -1,6 +1,7 @@
 # The week-long pilot
 
 **A plan, not a result.** Written 2026-09-29, when every sprint of v2.0 had been accepted on node-a and node-c but no run had lasted longer than a few minutes.
+Stage 0's first week, 2026-11-01 to 11-05, did not pass: [`../spikes/PILOT_DRY_RUN_RESULTS.md`](../spikes/PILOT_DRY_RUN_RESULTS.md).
 It says how v2.0's one acceptance test is run, what is recorded, and what decides pass or fail, so that the week is spent watching rather than improvising.
 
 ## What it has to show
