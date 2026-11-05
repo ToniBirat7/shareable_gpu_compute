@@ -183,6 +183,9 @@ class JobState(StrEnum):
 # told to run the same stage forever.
 TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLED)
 
+# What an operator may bring back to sleep at its frozen resume point.
+REVIVABLE = frozenset({JobState.REJECTED, JobState.FAILED})
+
 # A job in one of these is somebody's work in progress: it has been placed, it
 # may be reported on, and it must not be treated as finished merely because
 # nothing is happening on it right now. `HIBERNATING` is the whole reason this
@@ -2031,17 +2034,23 @@ class JobQueue:
 
     @guarded
     def revivable(self, job: Job) -> bool:
-        """Whether `revive` would act: rejected, with its resume point frozen on
-        disk. What the dashboard offers a Revive button from (F1)."""
-        if job.state is not JobState.REJECTED or job.resume_step < 0:
+        """Whether `revive` would act: rejected or failed, with its resume point
+        frozen on disk. What the dashboard offers a Revive button from (F1)."""
+        if job.state not in REVIVABLE or job.resume_step < 0:
             return False
         frozen = self.store.resume_step(job.job_id) if self.store is not None else None
         return frozen == job.resume_step
 
     @guarded
     def revive(self, job: Job, why: str) -> str | None:
-        """Put a rejected job back to sleep at its frozen resume point. Returns
-        why it cannot, or None.
+        """Put a rejected or failed job back to sleep at its frozen resume
+        point. Returns why it cannot, or None.
+
+        Failed as well since 2026-11-05: the pilot's week woke onto a card that
+        needed a reset and its start clock failed it, though the run itself
+        was whole at its frozen point. Whether a failure was the room's or the
+        job's is the operator's judgment; this only makes it possible to act
+        on it.
 
         For a rejection that was the pool's absence and not the job's fault,
         found after the fact: the pilot week's job was rejected at an evening
@@ -2054,8 +2063,10 @@ class JobQueue:
         the plan, and the wake's `_settle_outgoing` meters the old stages under
         no plan, which pays nobody, before it forgets them.
         """
-        if job.state is not JobState.REJECTED:
-            return f"job {job.job_id} is {job.state.value}; only a rejected job is revived"
+        if job.state not in REVIVABLE:
+            return (
+                f"job {job.job_id} is {job.state.value}; only a rejected or failed job is revived"
+            )
         if not self.revivable(job):
             return f"job {job.job_id} has no frozen checkpoint to wake from"
         job.state = JobState.HIBERNATING

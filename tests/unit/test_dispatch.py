@@ -1123,7 +1123,7 @@ def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off
 def test_only_a_rejected_job_with_a_frozen_point_is_revived():
     d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
     assert q.revive(job, "once") is None
-    assert "only a rejected job" in (q.revive(job, "twice") or "")
+    assert "only a rejected or failed job" in (q.revive(job, "twice") or "")
 
     # Without a checkpoint a recovery refuses rather than rejects; this one
     # was rejected some other way, with nothing to wake from.
@@ -1131,6 +1131,33 @@ def test_only_a_rejected_job_with_a_frozen_point_is_revived():
     q2._reject(bare, "nothing left that can hold this job: no peers offered")  # noqa: SLF001
     assert "no frozen checkpoint" in (q2.revive(bare, "x") or "")
     assert bare.state is JobState.REJECTED
+
+
+def test_a_job_failed_by_its_start_clock_after_waking_is_revived_at_its_frozen_point():
+    """The pilot's week, 2026-11-05 07:13: it woke at its frozen resume point
+    onto a card that needed a reset, nothing reported, and the start clock
+    failed it. The card is fixed by a reboot; the operator brings the run back
+    to where it slept, as for a rejection (D24)."""
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    for n in ids:
+        reg.heartbeat(n, vram_free_gb=8.0, at=morning)
+    d.tick(now=morning)
+    for n in sorted(job.progress.stages):
+        q.assignment_for(n, reg, at=morning)
+    late = morning + d.start_within_s + 1
+    beat(reg, ids, upto=late, start=morning)
+    d.tick(now=late)
+    assert job.state is JobState.FAILED, job.reason
+    assert "no stage reported" in job.reason
+
+    assert q.revivable(job) is True
+    assert q.revive(job, "its card was reset") is None
+    assert job.state is JobState.HIBERNATING and not job.settled
+    assert job.resume_step == 40 and "hibernating at step 40" in job.reason
 
 
 def test_a_job_says_whether_it_can_be_revived_before_anyone_tries():
