@@ -59,6 +59,7 @@ export const ASIDE_SAYS: Record<string, string> = {
   thermal: "The GPU is running hot. Work resumes once it has cooled down.",
   fullscreen: "Something is running full screen. Your game or video comes first.",
   "gpu-busy": "Another program is using the GPU. Work resumes when it is done.",
+  "gpu-fault": "The GPU cannot run CUDA and needs a reset. Reboot this machine, and work resumes after.",
 };
 
 /** Why a machine is standing aside: "on battery, running hot". A code this

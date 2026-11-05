@@ -62,7 +62,7 @@
 //! thrash a laptop between loading a 4 GB model and dropping it.
 
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -108,6 +108,12 @@ const THROTTLE_MARGIN_C: f64 = 15.0;
 /// D18's "non-DSCP GPU utilisation above ~75%".
 const DEFAULT_GPU_PCT: f64 = 75.0;
 
+/// How many samples between asks of the driver whether the card needs a reset.
+///
+/// 15 x 2 s is 30 s. A card does not fall over and recover inside that, and a
+/// fault the trainer finds first is marked at once without waiting for this.
+const FAULT_PROBE_EVERY: u32 = 15;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     /// The person at the machine said so (D31): `dscp-worker pause`, or the
@@ -117,6 +123,10 @@ pub enum Signal {
     Thermal,
     Fullscreen,
     ForeignGpu,
+    /// The card cannot run CUDA: its trainer said so, or the driver asks for a
+    /// reset (`gpu_recovery_action`). A fact about the machine, not a sensor,
+    /// so like a pause it fires at once and is said with the guards off.
+    GpuFault,
 }
 
 impl Signal {
@@ -130,6 +140,7 @@ impl Signal {
             Signal::Thermal => "thermal",
             Signal::Fullscreen => "fullscreen",
             Signal::ForeignGpu => "gpu-busy",
+            Signal::GpuFault => "gpu-fault",
         }
     }
 }
@@ -246,6 +257,13 @@ pub struct Guard {
     /// standing fact about this machine, and repeating it forever in journald
     /// would bury the events that are not.
     warned_blind: AtomicBool,
+    /// Why this machine's card cannot run CUDA, once its trainer found that.
+    /// Kept until the agent restarts: a card that needs a reset is not fixed
+    /// by watching it, and the reboot that fixes it restarts the agent.
+    gpu_fault: Mutex<Option<String>>,
+    /// What the driver last said about the card's recovery action.
+    driver_fault: AtomicBool,
+    samples: AtomicU32,
 }
 
 impl Guard {
@@ -256,6 +274,50 @@ impl Guard {
             running: Mutex::new(None),
             committed: AtomicBool::new(false),
             warned_blind: AtomicBool::new(false),
+            gpu_fault: Mutex::new(None),
+            driver_fault: AtomicBool::new(false),
+            samples: AtomicU32::new(0),
+        }
+    }
+
+    /// This machine's card cannot run CUDA: a trainer found it unusable.
+    ///
+    /// Found on the pilot, 2026-11-05: node-c's card had needed a reset for a
+    /// day, `nvidia-smi` still answered, and the agent took the same assignment
+    /// 95 times in ten minutes, each trainer dying in a second, until the job
+    /// was failed. Marked here, the machine steps aside on the next sample and
+    /// the person at it is told what to do.
+    pub fn mark_gpu_fault(&self, why: &str) {
+        let first = match self.gpu_fault.lock() {
+            Ok(mut slot) => slot.replace(why.to_string()).is_none(),
+            Err(_) => false,
+        };
+        if first {
+            warn!("  this machine's GPU cannot run CUDA; stepping aside until the card is reset");
+            crate::status::raise(crate::problems::say("gpu-unusable", &[("why", short(why))]));
+        }
+    }
+
+    /// Whether this machine's card is known not to run CUDA.
+    pub fn gpu_faulted(&self) -> bool {
+        self.gpu_fault.lock().map(|s| s.is_some()).unwrap_or(false) || self.driver_fault.load(Ordering::Relaxed)
+    }
+
+    /// Ask the driver, every `FAULT_PROBE_EVERY` samples, whether the card
+    /// needs a reset. An answer of "not supported" changes nothing.
+    fn probe_driver(&self) {
+        if !self.samples.fetch_add(1, Ordering::Relaxed).is_multiple_of(FAULT_PROBE_EVERY) {
+            return;
+        }
+        let Some(needs) = recovery_needed() else {
+            return;
+        };
+        let was = self.driver_fault.swap(needs, Ordering::Relaxed);
+        if needs && !was {
+            warn!("  the driver says this machine's GPU needs a reset; stepping aside");
+            crate::status::raise(crate::problems::say("gpu-unusable", &[("why", "the driver asks for a reset")]));
+        } else if was && !needs && self.gpu_fault.lock().map(|s| s.is_none()).unwrap_or(false) {
+            crate::status::clear("gpu-unusable");
         }
     }
 
@@ -390,6 +452,11 @@ impl Guard {
         if self.cfg.pause_file.as_ref().is_some_and(|f| owner_paused(f, crate::status::now())) {
             hit.push(Signal::Paused);
         }
+        // Before the sensor switch, like the pause: a fact, not an opinion.
+        self.probe_driver();
+        if self.gpu_faulted() {
+            hit.push(Signal::GpuFault);
+        }
         if !self.cfg.enabled {
             return hit;
         }
@@ -455,7 +522,7 @@ impl Guard {
         }
         s.clear_since = None;
         s.firing = s.firing.saturating_add(1);
-        if s.firing < FIRE_SAMPLES && !hit.contains(&Signal::Paused) {
+        if s.firing < FIRE_SAMPLES && !hit.contains(&Signal::Paused) && !hit.contains(&Signal::GpuFault) {
             return None;
         }
         let reason = hit.iter().map(|g| g.label()).collect::<Vec<_>>().join(",");
@@ -584,6 +651,46 @@ fn gpu() -> Option<Gpu> {
         return None;
     }
     gpu_from(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Whether the driver asks for this machine's card to be reset or rebooted.
+///
+/// `None` when it cannot say: no `nvidia-smi`, a driver older than the field
+/// (it refuses the whole query), or a card that does not support it.
+fn recovery_needed() -> Option<bool> {
+    let mut cmd = crate::client::smi();
+    cmd.args(["--query-gpu=gpu_recovery_action", "--format=csv,noheader"]);
+    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    recovery_from(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Read `gpu_recovery_action`, one row a card: `None` is a healthy card, and
+/// every action (`Reset`, `Reboot`, `Drain_and_Reset`, ...) or a bracketed
+/// complaint about one is a card that cannot be trusted with work. `N/A` and
+/// `Not Supported` are no answer.
+pub fn recovery_from(text: &str) -> Option<bool> {
+    let mut seen = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let bare = line.trim_start_matches('[').trim_end_matches(']');
+        if bare.eq_ignore_ascii_case("N/A") || bare.eq_ignore_ascii_case("Not Supported") {
+            continue;
+        }
+        if bare.eq_ignore_ascii_case("None") {
+            seen = Some(seen.unwrap_or(false));
+        } else {
+            return Some(true);
+        }
+    }
+    seen
+}
+
+/// The first line of a trainer's refusal, which is the part a person reads.
+fn short(why: &str) -> &str {
+    let line = why.lines().next().unwrap_or(why);
+    line.split(". ").next().unwrap_or(line)
 }
 
 /// Parse one `nvidia-smi` row. Split out because the interesting cases -
@@ -1040,6 +1147,64 @@ mod tests {
         assert!(x11_fullscreen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED, _NET_WM_STATE_FULLSCREEN"));
         assert!(!x11_fullscreen("_NET_WM_STATE(ATOM) = _NET_WM_STATE_MAXIMIZED_VERT"));
         assert!(!x11_fullscreen("_NET_WM_STATE:  not found."));
+    }
+
+    // ───────── a card that needs a reset ─────────
+
+    #[test]
+    fn the_recovery_action_a_faulted_card_reports_is_read_as_a_fault() {
+        // node-c, 2026-11-05: `nvidia-smi -q` said "GPU Recovery Action : Reset"
+        // for a day while every other field it was asked for still answered.
+        assert_eq!(recovery_from("None\n"), Some(false));
+        assert_eq!(recovery_from("Reset\n"), Some(true));
+        assert_eq!(recovery_from("Drain_and_Reset\n"), Some(true));
+        assert_eq!(recovery_from("Reboot\n"), Some(true));
+        assert_eq!(recovery_from("[GPU requires reset]\n"), Some(true));
+        // Two cards, one of them faulted: the machine is.
+        assert_eq!(recovery_from("None\nReset\n"), Some(true));
+        // Not supported by this card or driver is no answer, never a fault.
+        assert_eq!(recovery_from("[N/A]\n"), None);
+        assert_eq!(recovery_from("N/A\n"), None);
+        assert_eq!(recovery_from(""), None);
+        assert_eq!(recovery_from("[Not Supported]\n"), None);
+    }
+
+    #[test]
+    fn a_card_cuda_cannot_use_yields_at_once_and_stays_yielded() {
+        // Not a sensor that flaps: the trainer found the card unusable, and
+        // waiting four seconds would hand the same assignment out again.
+        let g = guard();
+        assert!(!g.gpu_faulted());
+        g.mark_gpu_fault("no usable CUDA device");
+        assert!(g.gpu_faulted());
+        assert!(g.sample().contains(&Signal::GpuFault));
+        let t = Instant::now();
+        let v = g.step(&[Signal::GpuFault], t).expect("fires on the first sample");
+        assert!(v.yielded && v.reason == "gpu-fault", "{v:?}");
+        // A card that needs a reset is not fixed by the agent watching it.
+        assert!(g.sample().contains(&Signal::GpuFault));
+    }
+
+    #[test]
+    fn a_card_fault_is_said_with_the_sensor_guards_off() {
+        // DSCP_GUARD=0 turns off this machine's opinions about batteries and
+        // games. A card that cannot run CUDA is not an opinion.
+        let g = Guard::new(Config { enabled: false, ..Config::default() });
+        g.mark_gpu_fault("no usable CUDA device");
+        assert!(g.sample().contains(&Signal::GpuFault));
+    }
+
+    #[test]
+    fn every_reason_a_machine_steps_aside_has_words_on_the_page_and_in_the_tray() {
+        // The page and the desktop's tray both say these from one file, and a
+        // code missing from it reaches a person as `gpu-fault`.
+        let words: serde_json::Value =
+            serde_json::from_str(include_str!("../../dashboard/lib/aside.json")).expect("aside.json parses");
+        for s in
+            [Signal::Paused, Signal::Battery, Signal::Thermal, Signal::Fullscreen, Signal::ForeignGpu, Signal::GpuFault]
+        {
+            assert!(words[s.label()].is_string(), "{} has no words in aside.json", s.label());
+        }
     }
 
     // ───────── debouncing ─────────

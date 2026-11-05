@@ -2611,7 +2611,9 @@ fn agent() -> Result<(), String> {
         // Stepped aside. Not polling at all is the point: the orchestrator has
         // been told, and asking for work we would immediately abandon would
         // churn a plan for nothing.
-        if guards.yielded() {
+        // A card found unusable counts at once, not on the guard thread's next
+        // sample: by then this loop has asked again and been handed the job.
+        if guards.yielded() || guards.gpu_faulted() {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         }
@@ -3901,6 +3903,15 @@ fn launch_trainer(
                 if v["event"] == "error" && !watchdog_armed {
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
+                }
+                // The trainer found this machine's card unusable. Stepping
+                // aside is what stops the same assignment coming straight back
+                // (95 times on node-c, 2026-11-05); the error itself still goes
+                // on below, so the job is planned around this machine.
+                if v["event"] == "error" && v["fault"] == "machine" {
+                    if let Some(g) = guards {
+                        g.mark_gpu_fault(v["error"].as_str().unwrap_or("the trainer found no usable GPU"));
+                    }
                 }
                 if tx.send(v).is_err() {
                     break;
