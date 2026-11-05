@@ -2522,6 +2522,7 @@ fn agent() -> Result<(), String> {
     };
     let probing = Arc::new(AtomicBool::new(false));
     let mut last_probe: Option<Instant> = None;
+    let mut unfinished = Unfinished::default();
 
     let poller = client::Client::new(&base, &node_id, tier, data_port())?.with_device(&device_id);
     // D18's guards (#35). Started before the first assignment poll, so a
@@ -2738,6 +2739,7 @@ fn agent() -> Result<(), String> {
                 // as nothing to do, so a laptop does not log a refusal every
                 // five seconds for doing exactly what D16 says it should.
                 match poller.verification_work() {
+                    Ok(Some(ch)) if !unfinished.due(&ch, Instant::now()) => {}
                     Ok(Some(ch)) => {
                         println!(
                             "\n  spot-checking {} step {} micro-batch {} of {}",
@@ -2754,7 +2756,10 @@ fn agent() -> Result<(), String> {
                             // finding about the node being checked. Saying so
                             // quietly beats leaving somebody to read "could not
                             // verify" as "did not verify".
-                            warn!("  spot-check not completed: {e}");
+                            let wait = unfinished.failed(&ch, Instant::now());
+                            warn!("  spot-check not completed: {e}; asked again in {} min", wait.as_secs() / 60);
+                        } else {
+                            unfinished.done(&ch);
                         }
                     }
                     Ok(None) => {}
@@ -3077,6 +3082,19 @@ fn answer_challenge(
     // check left a copy of the weights behind (W15).
     let _discard = Discard(adapter.clone());
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
+    // The windows the claim names, from the pool (D20): a leased stage
+    // trained what it was handed, which a stream rebuilt from the step is not.
+    let windows = home().join("adapters").join(format!("{}-verify-{}-{}.span", ch.job_id, ch.step, ch.microbatch));
+    let _discard_windows = Discard(windows.clone());
+    let named = match ch.windows_query() {
+        Some(query) => match c.fetch_span(&ch.corpus, &query, &windows)? {
+            Some(_) => true,
+            None => {
+                return Err(format!("the pool does not hold {}, which the claim names; skipping this check", ch.corpus))
+            }
+        },
+        None => false,
+    };
 
     let mut cmd = Command::new(&py);
     dies_with_us(&mut cmd);
@@ -3105,6 +3123,11 @@ fn answer_challenge(
         .arg(ch.groups.to_string())
         .arg("--adapter-in")
         .arg(&adapter)
+        .args(if named {
+            vec![std::ffi::OsString::from("--windows-file"), windows.clone().into_os_string()]
+        } else {
+            vec![]
+        })
         .env("PYTHONPATH", repo_root())
         .current_dir(repo_root());
     if ch.seq_len > 0 {
@@ -4794,6 +4817,8 @@ fn spawn_reporter(
         let mut batch: Vec<serde_json::Value> = Vec::new();
         let mut sent_at = Instant::now();
         let mut stopping = false;
+        // How many progress replies running said this machine holds no stage (W27).
+        let mut released = 0u32;
         loop {
             // A piece of an answer somebody is reading goes now. Whatever else
             // arrived while the last report was in flight goes with it, so a
@@ -4852,6 +4877,19 @@ fn spawn_reporter(
                 // Failed as well as cancelled: a job fails when one of its
                 // stages does, and every other stage is then working for
                 // nothing on a card somebody else could use.
+                // Dropped from the job while it trained (W27): a group that
+                // missed its syncs through an outage, a re-plan without it.
+                // Nothing it computes counts, and a trainer left to it ran on
+                // until something else stopped it (netns_pilot's week). Twice
+                // running, so one answer from a coordinator mid-restart is not
+                // enough; the agent loop then asks for work, and the pool
+                // assigns it again if it has a place for it.
+                if went_on_without(&reply, &mut released) && !stopping {
+                    stopping = true;
+                    status::told("released");
+                    ended.store(true, Ordering::Relaxed);
+                    stop_trainer(pid, &job_id, &gone, "the pool went on without this machine");
+                }
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
                     status::told(&reply.state);
@@ -4963,6 +5001,18 @@ fn gather_until(rx: &mpsc::Receiver<serde_json::Value>, batch: &mut Vec<serde_js
 /// Send a batch, or keep it for the next attempt if the orchestrator is not
 /// answering. Dropping the oldest costs resolution on a chart: the `done` event
 /// carries the whole curve, so the end result is complete either way.
+/// Whether the pool has said, twice running, that this machine holds no stage
+/// of the job (W27). `seen` counts those answers; any other answer resets it,
+/// and a report that did not arrive says nothing either way.
+fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
+    if reply.state == client::NOT_A_STAGE {
+        *seen += 1;
+    } else if !reply.state.is_empty() {
+        *seen = 0;
+    }
+    *seen >= 2
+}
+
 fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> client::Reply {
     match c.report_progress(job_id, batch) {
         Ok(reply) => {
@@ -5192,6 +5242,42 @@ fn main() {
     }
 }
 
+/// Checks this machine could not complete, and when each may be tried again
+/// (D20). One was asked again on every idle poll, and each try fetched the
+/// claim's weights and loaded the model: eleven tries of one claim in seven
+/// minutes of `netns_chaos.py` 9, for an argument the verifier never got.
+#[derive(Default)]
+struct Unfinished {
+    tries: std::collections::HashMap<String, (Instant, u32)>,
+}
+
+/// The first wait after a check could not be completed; it doubles to the cap.
+const UNFINISHED_FIRST: Duration = Duration::from_secs(5 * 60);
+const UNFINISHED_CAP: Duration = Duration::from_secs(60 * 60);
+
+impl Unfinished {
+    fn key(ch: &client::Challenge) -> String {
+        format!("{}/{}/{}/{}", ch.job_id, ch.node_id, ch.step, ch.microbatch)
+    }
+
+    /// Whether `ch` may be tried at `now`: never tried, or its wait is over.
+    fn due(&self, ch: &client::Challenge, now: Instant) -> bool {
+        self.tries.get(&Self::key(ch)).is_none_or(|(after, _)| now >= *after)
+    }
+
+    /// `ch` could not be completed at `now`. How long until it is tried again.
+    fn failed(&mut self, ch: &client::Challenge, now: Instant) -> Duration {
+        let tries = self.tries.get(&Self::key(ch)).map_or(0, |(_, n)| *n);
+        let wait = UNFINISHED_FIRST.saturating_mul(1 << tries.min(4)).min(UNFINISHED_CAP);
+        self.tries.insert(Self::key(ch), (now + wait, tries + 1));
+        wait
+    }
+
+    fn done(&mut self, ch: &client::Challenge) {
+        self.tries.remove(&Self::key(ch));
+    }
+}
+
 /// Which trainer lines this agent's own output repeats.
 ///
 /// Under the desktop app that output is `agent.log`, emptied only when the
@@ -5248,6 +5334,53 @@ fn trainer_lines(out: impl Read) -> impl Iterator<Item = String> {
             None
         }
     })
+}
+
+#[cfg(test)]
+mod unfinished_tests {
+    use super::*;
+
+    #[test]
+    fn a_stage_is_let_go_only_when_the_pool_says_so_twice_running() {
+        let said = |state: &str| client::Reply { state: state.into(), ..Default::default() };
+        let mut seen = 0;
+        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        // A report that did not arrive says nothing either way.
+        assert!(!went_on_without(&said(""), &mut seen));
+        assert!(went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        let mut seen = 0;
+        went_on_without(&said(client::NOT_A_STAGE), &mut seen);
+        assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
+        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+    }
+
+    fn challenge(step: u32) -> client::Challenge {
+        serde_json::from_value(serde_json::json!({
+            "job_id": "j", "node_id": "lab-a", "step": step, "microbatch": 0,
+            "layers": [0, 2], "indices": [1], "weights_at": 20, "count": 8,
+            "model_name": "m", "microbatches": 1, "batch": 1, "seq_len": 8,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_check_that_could_not_be_completed_waits_longer_each_time() {
+        let mut u = Unfinished::default();
+        let (ch, other, t0) = (challenge(40), challenge(80), Instant::now());
+        assert!(u.due(&ch, t0));
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_FIRST);
+        // Not on the next poll, five seconds on, and not for another claim.
+        assert!(!u.due(&ch, t0 + Duration::from_secs(5)));
+        assert!(u.due(&other, t0 + Duration::from_secs(5)));
+        assert!(u.due(&ch, t0 + UNFINISHED_FIRST));
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_FIRST * 2);
+        for _ in 0..8 {
+            u.failed(&ch, t0);
+        }
+        assert_eq!(u.failed(&ch, t0), UNFINISHED_CAP);
+        u.done(&ch);
+        assert!(u.due(&ch, t0));
+    }
 }
 
 #[cfg(test)]
@@ -6021,6 +6154,27 @@ mod tests {
         // `null` and not an empty string: a verifier handed `""` would parse an
         // empty spec instead of falling back to the corpus the claimant used.
         assert!(ch.dataset.as_ref().filter(|s| s.is_object()).is_none());
+        // A claim that names no windows: the verifier rebuilds the stream.
+        assert!(ch.windows_query().is_none());
+    }
+
+    #[test]
+    fn a_challenge_that_names_windows_asks_the_pool_for_those() {
+        // D20: a leased stage trained what it was handed, so the verifier
+        // reads the claim's own windows rather than rebuilding a stream.
+        let body = r#"{
+            "job_id": "abc123", "node_id": "lab0", "step": 40, "microbatch": 1,
+            "layers": [0, 12], "indices": [3], "count": 64, "weights_at": 40,
+            "windows": [4017, 12, 999], "corpus": "0123abcd.bin", "width": 513
+        }"#;
+        let ch: client::Challenge = serde_json::from_str(body).expect("parses");
+        assert_eq!(
+            ch.windows_query(),
+            Some(vec![("width", "513".to_string()), ("windows", "4017,12,999".to_string())])
+        );
+        let no_corpus: client::Challenge =
+            serde_json::from_str(&body.replace("\"0123abcd.bin\"", "\"\"")).expect("parses");
+        assert!(no_corpus.windows_query().is_none());
     }
 
     #[test]

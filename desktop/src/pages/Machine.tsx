@@ -200,6 +200,8 @@ const ENDED: Record<LastJob["ended"], { label: string; tone: Tone }> = {
   finished: { label: "Finished", tone: "good" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   failed: { label: "Failed", tone: "crit" },
+  // The pool went on without this machine, after an outage say (W27).
+  released: { label: "Let go", tone: "neutral" },
   "stepped-aside": { label: "Stepped aside", tone: "warn" },
   stopped: { label: "Stopped", tone: "neutral" },
 };

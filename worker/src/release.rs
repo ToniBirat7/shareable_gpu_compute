@@ -409,7 +409,8 @@ fn latest_version(client: &reqwest::blocking::Client) -> Result<String, String> 
 /// a failure at either step deletes what was downloaded rather than leaving it
 /// next to the real binary for somebody to find and run.
 pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let running = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let exe = target_for(&running, &crate::home())?;
     let client = http()?;
     // A departmental mirror, for the case this project keeps running into: a
     // closed campus network, or a private repository whose releases an
@@ -439,6 +440,13 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
     println!("==> {version}");
     let installed = replace_from(&client, &base, &exe, &wanted)?;
     println!("    installed {installed} ({version}) at {}", exe.display());
+    if exe != running {
+        println!(
+            "    {} is in a folder only an administrator can change, so the release is this user's own \
+             copy; the agent and the desktop app start it in its place",
+            running.display()
+        );
+    }
     println!("\nRestart any running `dscp agent` to pick it up.");
     Ok(())
 }
@@ -452,10 +460,54 @@ pub fn upgrade(requested: Option<&str>) -> Result<(), String> {
 /// against the key compiled in here, as `upgrade`'s are.
 /// `version` is what the pool said it runs, and what the release served must be.
 pub fn align(pool: &str, version: &str) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let running = std::env::current_exe().map_err(|e| format!("cannot find this binary's own path: {e}"))?;
+    let home = crate::home();
+    if let Some(copy) = own_copy_at(&home, version).filter(|c| *c != running) {
+        println!("  the pool's release is already at {}", copy.display());
+        return Ok(copy);
+    }
+    let exe = target_for(&running, &home)?;
     let client = for_downloads(crate::client::to_pool()?)?;
     replace_from(&client, &format!("{pool}/api/v1/release"), &exe, &Wanted::Exactly(version.to_string()))?;
     Ok(exe)
+}
+
+/// This user's own copy of the worker, for a binary a package put where only
+/// an administrator writes: `/usr/bin` from a `.deb`, Program Files from an
+/// installer (S8). Only as trusted as `DSCP_HOME`, which is this user's: it
+/// is checked against the release key when it is fetched, as any release is.
+pub fn own_copy(home: &Path) -> PathBuf {
+    home.join("bin").join(if cfg!(windows) { "dscp-worker.exe" } else { "dscp-worker" })
+}
+
+/// The user's own copy, when it says it is `version`.
+fn own_copy_at(home: &Path, version: &str) -> Option<PathBuf> {
+    let copy = own_copy(home);
+    let said = copy.is_file().then(|| starts_here(&copy).ok()).flatten()?;
+    check_version(&said, &Wanted::Exactly(version.to_string())).is_ok().then_some(copy)
+}
+
+/// Where a release goes in place of `running`: there, when this user can
+/// change its folder, else this user's own copy.
+fn target_for(running: &Path, home: &Path) -> Result<PathBuf, String> {
+    match running.parent() {
+        Some(dir) if writable(dir) => Ok(running.to_path_buf()),
+        _ => {
+            let copy = own_copy(home);
+            let dir = copy.parent().unwrap_or(home);
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            Ok(copy)
+        }
+    }
+}
+
+/// Whether a file can be made in `dir`, found by making one: permission bits
+/// say nothing of a read-only mount, an ACL or Program Files.
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".probe-{}", std::process::id()));
+    let made = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    made
 }
 
 /// `SHA256SUMS` and its signature from `base`, checked.

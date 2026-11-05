@@ -53,6 +53,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from daemon import problems
+from daemon.accounting.commit import MAX_WINDOWS as MAX_CLAIM_WINDOWS
 from daemon.accounting.commit import CommitError, Evidence
 from daemon.accounting.credits import INSUFFICIENT_CREDIT, MAX_OVERDRAFT_CREDITS
 from daemon.api import auth, events
@@ -60,7 +61,7 @@ from daemon.api.keys import Keys
 from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
-from daemon.data.store import Corpus
+from daemon.data.store import Corpus, cut
 from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
@@ -363,6 +364,10 @@ class CommitmentBody(BaseModel):
     norm: float
     indices: list[int]
     values: list[float]
+    # What the micro-batch was made of (D20); checked by `Commitment.validate`.
+    windows: list[int] = []
+    corpus: str = ""
+    width: int = 0
 
 
 class VerdictBody(BaseModel):
@@ -3719,7 +3724,7 @@ def fetch_span(
     width: int = Query(ge=2, le=1 << 20), seed: int = 0,
     start: int = -1, end: int = -1, epoch: int = Query(0, ge=0),
     wrap: int = Query(0, ge=0), held: int = Query(0, ge=0),
-    holdout: float = Query(0.0, ge=0.0, lt=1.0),
+    holdout: float = Query(0.0, ge=0.0, lt=1.0), windows: str = "",
 ) -> Response:
     """The windows a machine is about to train on, cut out of a corpus (D25).
 
@@ -3732,6 +3737,9 @@ def fetch_span(
     202 where there is no span to send, saying why: `absent` when the corpus is
     not here, `whole` when the corpus is what to fetch - no lease to cut, or
     one so large that a span of it would be most of the file.
+
+    A fourth, `windows`: those ids, in that order, which a verifier recomputes
+    a claim from (D20).
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
@@ -3743,7 +3751,18 @@ def fetch_span(
         return told("absent")
     try:
         with Corpus(path) as corpus:
-            if held:
+            if windows:
+                try:
+                    wids = [int(w) for w in windows.split(",")]
+                except ValueError:
+                    raise HTTPException(status_code=422, detail="windows are ids") from None
+                total = corpus.windows(width)
+                if len(wids) > MAX_CLAIM_WINDOWS or any(not 0 <= w < total for w in wids):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"at most {MAX_CLAIM_WINDOWS} windows, each below {total}")
+                blob = cut(corpus, wids, width)
+            elif held:
                 blob = spans.held(corpus, width, seed, holdout, held)
             else:
                 if start < 0:

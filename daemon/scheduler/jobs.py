@@ -3549,6 +3549,11 @@ class JobQueue:
                 # which is the cheapest possible way to be a useless verifier.
                 "indices": claim["indices"],
                 "count": claim["count"],
+                # The windows the claim says it read, which the verifier reads
+                # too rather than rebuilding a stream a lease made (D20).
+                "windows": claim.get("windows", []),
+                "corpus": claim.get("corpus", ""),
+                "width": claim.get("width", 0),
                 # What weights to load. The verifier fetches this checkpoint
                 # rather than guessing, because "the current adapter" is a
                 # different model from the one that produced the claim.

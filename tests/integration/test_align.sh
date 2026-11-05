@@ -42,7 +42,7 @@ done
 
 WORK=$(mktemp -d)
 PID=""
-trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; wait 2>/dev/null; rm -rf "$WORK"' EXIT
+trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; wait 2>/dev/null; chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 URL="http://127.0.0.1:$PORT"
 
@@ -185,6 +185,42 @@ if ! replaced && grep -q "not aligning to 9.9.9 by itself: this is a build of it
 else
   bad "a development build aligned by itself" "$(tail -8 "$WORK/agent.log")"
 fi
+
+# ── a package's binary, in a folder only an administrator writes (S8) ───────
+# A `.deb` puts it in /usr/bin and an installer in Program Files. Staging
+# beside it was refused, the agent ended, and after every upgrade of the pool
+# its person could only fetch a new package by hand. The release goes to this
+# user's own copy instead, and the agent starts again as that.
+packaged() {
+  rm -rf "$WORK/install" "$WORK/home"
+  mkdir -p "$WORK/install" "$WORK/home"
+  cp "$BIN" "$WORK/install/dscp-worker"
+  chmod 555 "$WORK/install"
+}
+started() { grep -c "=== dscp-worker agent ===" "$WORK/agent.log"; }
+own="$WORK/home/bin/dscp-worker"
+packaged
+( cd "$WORK/install" && "${CLEAN[@]}" DSCP_HOME="$WORK/home" DSCP_ORCHESTRATOR="$URL" DSCP_NODE_ID=old-pc \
+    DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_ALIGN=1 timeout 120 ./dscp-worker agent ) > "$WORK/agent.log" 2>&1
+if cmp -s "$WORK/install/dscp-worker" "$BIN" && [ -x "$own" ] && grep -q "the pool release marker" "$own" \
+    && [ "$(ls -A "$WORK/home/bin")" = dscp-worker ] \
+    && grep -q "aligned to 9.9.9; starting again as it" "$WORK/agent.log" && [ "$(started)" = 2 ]; then
+  ok "a binary in a folder only an administrator writes aligns into this user's own copy, and starts again as it"
+else
+  bad "a packaged binary did not align" "starts: $(started); bin: $(ls -A "$WORK/home/bin" 2>&1)
+$(tail -10 "$WORK/agent.log")"
+fi
+# Started from the package again, as a unit or the app would: that copy is
+# the pool's release already, so it is started, not fetched again.
+( cd "$WORK/install" && "${CLEAN[@]}" DSCP_HOME="$WORK/home" DSCP_ORCHESTRATOR="$URL" DSCP_NODE_ID=old-pc \
+    DSCP_GUARD=0 DSCP_PROVISION=0 DSCP_ALIGN=1 timeout 120 ./dscp-worker agent ) > "$WORK/agent.log" 2>&1
+if grep -q "the pool's release is already at $own" "$WORK/agent.log" && ! grep -q "signature ok" "$WORK/agent.log" \
+    && [ "$(started)" = 2 ]; then
+  ok "started from the package again, it goes to that copy without fetching it again"
+else
+  bad "the user's own copy was not used" "$(tail -10 "$WORK/agent.log")"
+fi
+chmod 755 "$WORK/install"
 stop
 
 # ── a machine already in the pool, when its coordinator comes back newer ─────
