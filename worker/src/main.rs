@@ -4960,6 +4960,16 @@ fn spawn_reporter(
                     ended.store(true, Ordering::Relaxed);
                     stop_trainer(pid, &job_id, &gone, "the pool went on without this machine");
                 }
+                // Asleep or rejected, the job has no stage running anywhere:
+                // what this trainer computes is for a plan that is gone. Only
+                // a trainer nobody else could stop is still here, one hung in
+                // the driver that says nothing (BACKLOG D28).
+                if put_away(&reply.state) && !stopping {
+                    stopping = true;
+                    status::told("released");
+                    ended.store(true, Ordering::Relaxed);
+                    stop_trainer(pid, &job_id, &gone, &format!("the job is {} at the orchestrator", reply.state));
+                }
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
                     status::told(&reply.state);
@@ -5074,6 +5084,12 @@ fn gather_until(rx: &mpsc::Receiver<serde_json::Value>, batch: &mut Vec<serde_js
 /// Whether the pool has said, twice running, that this machine holds no stage
 /// of the job (W27). `seen` counts those answers; any other answer resets it,
 /// and a report that did not arrive says nothing either way.
+/// Whether the job a trainer reports on is put away: asleep or rejected, with
+/// no stage running anywhere, so nothing the trainer computes counts.
+fn put_away(state: &str) -> bool {
+    matches!(state, "hibernating" | "rejected")
+}
+
 fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
     if reply.state == client::NOT_A_STAGE {
         *seen += 1;
@@ -5473,6 +5489,18 @@ mod unfinished_tests {
         went_on_without(&said(client::NOT_A_STAGE), &mut seen);
         assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
         assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+    }
+
+    /// BACKLOG D28: a job put to sleep or rejected has no stage running, so a
+    /// trainer still reporting on it is one nothing else stopped; a job
+    /// planned, running or draining is the trainer's to go on with.
+    #[test]
+    fn a_trainer_of_a_job_put_away_is_stopped() {
+        assert!(put_away("hibernating"));
+        assert!(put_away("rejected"));
+        for live in ["planned", "running", "draining", "", client::NOT_A_STAGE] {
+            assert!(!put_away(live), "{live}");
+        }
     }
 
     fn challenge(step: u32) -> client::Challenge {

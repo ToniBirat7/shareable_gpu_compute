@@ -1009,6 +1009,19 @@ async def test_a_worker_cannot_report_on_a_job_it_holds_no_stage_of(client):
     assert "holds no stage" in r.json()["detail"]
 
 
+async def test_a_keepalive_from_a_machine_that_holds_no_stage_is_told_so(client):
+    """A trainer hung in the driver says nothing, so its supervisor sends only
+    keepalives, and those were answered 200 whatever the plan said: the agent
+    never heard the pool had gone on without it, and never stopped the trainer
+    (the pilot, 2026-11-04; BACKLOG D28). A batch with events was told."""
+    job_id, _ = await planned(client)
+    r = await client.post(f"/api/v1/jobs/{job_id}/progress", json={
+        "node_id": "stranger", "events": [],
+    })
+    assert r.status_code == 409
+    assert "holds no stage" in r.json()["detail"]
+
+
 async def test_progress_for_an_unknown_job_is_not_found(client):
     r = await client.post("/api/v1/jobs/nope/progress", json={
         "node_id": "lab0", "events": [],
