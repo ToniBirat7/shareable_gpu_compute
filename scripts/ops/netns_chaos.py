@@ -1263,6 +1263,12 @@ def run_scenario_11_hung_trainer(run_dir: Path) -> dict[str, bool]:
         cluster.setup_network()
         cluster.start_orchestrator()
         p_c = cluster.start_worker("c", tier=1)
+        # Registered before the job, or the job is refused for an empty pool.
+        deadline = time.monotonic() + 60
+        while {w["node_id"] for w in cluster.api("/workers").get("workers", [])} != {"node-c"}:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 11: the worker did not register")
+            time.sleep(1)
         model = "SmolLM2-135M"
         job = cluster.api("/jobs", {
             "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
