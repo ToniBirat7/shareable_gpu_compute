@@ -1645,6 +1645,43 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
     pip_install_with(py, args, tmp, shutting_down)
 }
 
+/// Whether this interpreter has pip.
+fn has_pip(py: &Path) -> bool {
+    Command::new(py)
+        .args(["-m", "pip", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Give a runtime with no pip the one its interpreter carries (W29).
+///
+/// node-c's runtime had none on 2026-11-05, and every start spent four
+/// attempts and 30 s of backoff on "No module named pip" as though the network
+/// were down. `ensurepip` installs from a wheel inside the standard library, so
+/// it needs no network and cannot be helped by waiting.
+fn ensure_pip(py: &Path, tmp: &Path) -> Result<(), String> {
+    if has_pip(py) {
+        return Ok(());
+    }
+    println!("  this runtime has no pip; adding the one its Python carries");
+    let out = Command::new(py)
+        .args(["-m", "ensurepip", "--upgrade"])
+        .env("TMPDIR", tmp)
+        .env("PIP_CACHE_DIR", tmp)
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run ensurepip: {e}"))?;
+    if out.status.success() && has_pip(py) {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it said nothing");
+    Err(format!("this runtime has no pip, and `python -m ensurepip` could not add it: {}", last.trim()))
+}
+
 fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_shutting_down: F) -> Result<(), String> {
     let mut base: Vec<&str> = vec![
         "-m",
@@ -1663,6 +1700,7 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
     base.extend_from_slice(args);
 
     let mut last = String::new();
+    let mut repaired = false;
     for attempt in 1..=PIP_ATTEMPTS {
         if is_shutting_down() {
             return Err("interrupted by shutdown".into());
@@ -1691,6 +1729,13 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
         let tail = said.and_then(|t| t.join().ok()).unwrap_or_default();
         if status.success() {
             return Ok(());
+        }
+        // Asked only once pip says it is missing, so a runtime that has it
+        // spends nothing on the question. Repaired, it goes again at once.
+        if !repaired && tail.iter().any(|l| l.contains("No module named pip")) {
+            repaired = true;
+            ensure_pip(py, tmp)?;
+            continue;
         }
         let (cause, again) = pip_cause(&tail);
         last = format!("pip exited {}: {cause}", status.code().unwrap_or(-1));
@@ -1751,6 +1796,10 @@ fn pip_cause(tail: &[String]) -> (String, bool) {
     let has = |needles: &[&str]| needles.iter().any(|n| all.contains(n));
     if has(&["No space left on device", "Errno 28"]) {
         return ("the disk filled up".into(), false);
+    }
+    // Not the network, so not worth waiting on (W29).
+    if has(&["No module named pip"]) {
+        return ("this runtime has no pip".into(), false);
     }
     // Before "no build": offline, pip retries, then says it found no version.
     if has(&[
@@ -5932,6 +5981,31 @@ mod tests {
     fn a_build_that_keeps_failing_is_tried_less_and_less_often() {
         let mins: Vec<u64> = (1..=9).map(|n| build_backoff(n).as_secs() / 60).collect();
         assert_eq!(mins, [10, 20, 40, 80, 160, 320, 360, 360, 360]);
+    }
+
+    #[test]
+    fn a_runtime_without_pip_is_given_it_rather_than_retried() {
+        // node-c, 2026-11-05: its runtime had no pip, and every start spent
+        // four attempts and 30 s of backoff on "No module named pip" as though
+        // the network were down.
+        let root = std::env::temp_dir().join(format!("dscp-no-pip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let venv = root.join("v");
+        let made = Command::new("python3").args(["-m", "venv", "--without-pip"]).arg(&venv).status();
+        if !made.map(|s| s.success()).unwrap_or(false) {
+            eprintln!("no python3 venv here; skipped");
+            return;
+        }
+        let py = venv.join("bin").join("python3");
+        assert!(!has_pip(&py), "the venv was made without pip");
+
+        ensure_pip(&py, &root).expect("ensurepip adds it");
+        assert!(has_pip(&py));
+        // And a missing pip is not a network fault to wait out.
+        assert!(!pip_cause(&["/x/python3: No module named pip".to_string()]).1);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
