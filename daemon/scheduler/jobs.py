@@ -1867,6 +1867,7 @@ class JobQueue:
         registry's is: a test that cannot say when something happened has to
         wait for it to really happen.
         """
+        registry.note_asked(node_id, at)
         # A node designated as evaluator for any finished job is not handed a stage
         for job in self._jobs.values():
             if job.state is JobState.DONE:

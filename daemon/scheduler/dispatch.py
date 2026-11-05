@@ -98,6 +98,12 @@ YIELD_GRACE_S = 120.0
 # purpose: the cost of being wrong is killing a job that was about to start.
 START_WITHIN_S = 600.0
 
+# How long before the dispatcher first sees a stage an ask still counts as its
+# machine collecting it. An idle agent asks every 5 s and a pass runs every 10,
+# so a machine that took its stage asked at most a few seconds either side of
+# the pass that first saw it; one that asked an hour before did not (D27).
+ASKED_SLACK_S = 60.0
+
 # How often to look. Nothing here is urgent; the expensive mistake is acting on
 # a node that was merely slow.
 INTERVAL_S = 10.0
@@ -358,6 +364,9 @@ class Dispatcher:
         self._evacuating: dict[str, float] = {}
         # The last answer about the orchestrator's own network, and when.
         self._canary: tuple[float, bool] | None = None
+        # (job_id, node_id) -> when this dispatcher first saw that stage given
+        # and not yet heard from (`_hold_out_the_uncollected`).
+        self._assigned_since: dict[tuple[str, str], float] = {}
         # What the detector last said about each machine, so a change of opinion
         # is logged once instead of on every pass. D13's middle state exists to
         # be acted on, and until now nothing recorded that it had ever fired.
@@ -427,6 +436,7 @@ class Dispatcher:
         t = time.monotonic() if now is None else now
         report = DispatchReport()
         self._note_health(t)
+        self._hold_out_the_uncollected(t)
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
         self._seen_live |= live
         if self._first_tick is None:
@@ -647,6 +657,45 @@ class Dispatcher:
             self._hibernate(job, t, report, job.reason)
         else:
             report.failed.append((job.job_id, job.reason))
+
+    def _hold_out_the_uncollected(self, t: float) -> None:
+        """Leave out of every plan a machine given a stage it never asked for.
+
+        A plan nobody fetched has no clock (`handed_out_at` is set by the
+        fetch), and a machine that never asks is one whose agent is blocked:
+        on the pilot, 2026-11-04, node-c's trainer hung in the driver, its
+        heartbeats went on, and the coordinator gave it a new group at eleven
+        boundaries in a row and then a plan it waited on for 8 h 17 min
+        (BACKLOG D27). Held out, it is not live: the plan is made again
+        without it, or the job sleeps, and its group is dropped. It is back the
+        moment it asks, which an agent does as soon as whatever held it ends.
+
+        Only a stage never heard from, on a machine that has not asked since
+        the stage appeared: one that took its stage and is loading is the start
+        clock's, however long a model takes to arrive.
+        """
+        waiting: set[tuple[str, str]] = set()
+        for job in self.queue.all():
+            if job.state not in (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING):
+                continue
+            for node, sp in job.progress.stages.items():
+                if sp.state != "assigned":
+                    continue
+                key = (job.job_id, node)
+                waiting.add(key)
+                since = self._assigned_since.setdefault(key, t)
+                asked = self.registry.asked_at(node)
+                if asked is not None and asked >= since - ASKED_SLACK_S:
+                    continue
+                if t - since > self.start_within_s and not self.registry.held_out(node):
+                    self.registry.hold_out(
+                        node,
+                        f"{node} answers but has not asked for its stage of job "
+                        f"{job.job_id} in {self.start_within_s:.0f}s; its agent may "
+                        "be held by a trainer that will not stop",
+                    )
+        for key in [k for k in self._assigned_since if k not in waiting]:
+            del self._assigned_since[key]
 
     def _tend_running(
         self, job: Job, live: set[str], t: float, report: DispatchReport,

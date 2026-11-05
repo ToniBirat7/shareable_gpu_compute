@@ -1075,6 +1075,52 @@ def test_a_fresh_job_on_a_broken_card_waits_rather_than_failing():
     assert "CUDA" in job.reason
 
 
+def test_a_plan_a_machine_never_collects_does_not_wait_on_it_forever():
+    """The pilot, 2026-11-04: node-c's trainer hung in the driver, so its agent
+    never asked for work again while its heartbeats went on. The job was
+    planned onto it and sat `planned` for 8 h 17 min, since nothing times a plan
+    nobody fetched, with the laptop idle beside it (BACKLOG D27)."""
+    reg, ids = pool(n=1)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(layers=4)), now=300.0)
+    assert job.state is JobState.PLANNED and set(job.progress.stages) == {"lab0"}
+    d = Dispatcher(reg, q)
+    d.tick(now=300.0)
+
+    later = 300.0 + d.start_within_s + 30.0
+    beat(reg, ids, upto=later, start=300.0)       # heartbeats, and never an ask
+    report = d.tick(now=later)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert "lab0" not in {p.node_id for p in reg.dispatchable_peers(later)}
+    assert "asked" in reg.held_out("lab0")
+
+    # The machine asks again, as an agent does once whatever held it is over,
+    # and is a candidate again from that moment.
+    q.assignment_for("lab0", reg, at=later + 5)
+    assert reg.held_out("lab0") == ""
+    assert "lab0" in {p.node_id for p in reg.dispatchable_peers(later + 5)}
+
+
+def test_a_machine_that_collected_its_stage_and_is_still_loading_is_not_held_out():
+    """A laptop fetching a model over a slow link asks once and then says
+    nothing for as long as the download takes; that is the start clock's to
+    judge, not a machine that stopped asking."""
+    reg, ids = pool(n=1)
+    q = JobQueue(reg)
+    q.plan(q.submit("m", model(layers=4)), now=300.0)
+    assert q.assignment_for("lab0", reg, at=300.0) is not None
+    d = Dispatcher(reg, q)
+    d.tick(now=301.0)
+
+    later = 300.0 + d.start_within_s + 30.0
+    beat(reg, ids, upto=later, start=300.0)
+    d.tick(now=later)
+
+    assert reg.held_out("lab0") == ""
+
+
 def test_a_broken_card_the_job_woke_onto_is_planned_around_when_a_spare_can():
     d, q, job, reg, ids, bad, t = _woke_onto_a_broken_card(spare=1)
     report = d.tick(now=t)
