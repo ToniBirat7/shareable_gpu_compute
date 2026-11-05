@@ -1279,10 +1279,13 @@ def run_scenario_11_hung_trainer(run_dir: Path) -> dict[str, bool]:
             if time.monotonic() > deadline:
                 raise SystemExit("scenario 11: the job never reached step 25")
             time.sleep(2)
-        trainers = [
-            k for k in children_of(p_c.pid)
-            if "python" in Path(f"/proc/{k}/cmdline").read_bytes().decode(errors="replace")
-        ]
+        def cmdline(pid: int) -> str:
+            try:
+                return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+            except OSError:
+                return ""      # gone between the listing and the read
+
+        trainers = [k for k in children_of(p_c.pid) if jid in cmdline(k)]
         if not trainers:
             raise SystemExit("scenario 11: no trainer process under node-c's agent")
         hung_at = step_now()
