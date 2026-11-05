@@ -1240,9 +1240,88 @@ def run_scenario_10_gpu_fault(run_dir: Path) -> dict[str, bool]:
     return results
 
 
+def run_scenario_11_hung_trainer(run_dir: Path) -> dict[str, bool]:
+    """A trainer that hangs mid-run and says nothing (the pilot, 2026-11-04).
+
+    node-c's trainer hung in the driver after an Xid 154. Its agent, blocked on
+    the trainer's output, never asked for work again while its heartbeats went
+    on: the coordinator gave it a new group at eleven boundaries, then waited
+    8 h 17 min on a plan it never fetched, and nothing ever stopped the
+    trainer (BACKLOG D27, D28).
+
+    Reproduced by stopping the trainer with SIGSTOP, which silences it as the
+    hang did and which SIGKILL can still end. The pool has to stop waiting on
+    the machine, put the job to sleep rather than fail it, have the agent stop
+    the trainer, and train again once the agent asks for work.
+    """
+    print("\n=== Scenario 11: A Trainer That Hangs ===", flush=True)
+    results: dict[str, bool] = {}
+    cluster = ChaosCluster(run_dir, ["c"])
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+        p_c = cluster.start_worker("c", tier=1)
+        model = "SmolLM2-135M"
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 5000, "sync_every": 10,
+            "eval_every": 10_000, "eval_batches": 1, "dataset": DATASET,
+            "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
+        })
+        jid = job["job_id"]
+
+        def step_now() -> int:
+            j = cluster.api(f"/jobs/{jid}")
+            return max((int(s.get("step", -1)) for s in j["progress"]["stages"]), default=-1)
+
+        deadline = time.monotonic() + 300
+        while step_now() < 25:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 11: the job never reached step 25")
+            time.sleep(2)
+        trainers = [
+            k for k in children_of(p_c.pid)
+            if "python" in Path(f"/proc/{k}/cmdline").read_bytes().decode(errors="replace")
+        ]
+        if not trainers:
+            raise SystemExit("scenario 11: no trainer process under node-c's agent")
+        hung_at = step_now()
+        os.kill(trainers[0], signal.SIGSTOP)
+        cluster.log(f"job {jid}: trainer {trainers[0]} stopped at step {hung_at}; it says nothing from here")
+
+        # The stall (120 s), a plan the blocked agent never fetches, held out
+        # after 600 s, asleep, the trainer stopped, the agent asking again.
+        j: dict[str, Any] = {}
+        states: list[str] = []
+        resumed = False
+        deadline = time.monotonic() + 1500
+        while time.monotonic() < deadline:
+            j = cluster.api(f"/jobs/{jid}")
+            if not states or states[-1] != j["state"]:
+                states.append(j["state"])
+                cluster.log(f"job {j['state']}: {j.get('reason')}")
+            if j["state"] in ("failed", "rejected", "cancelled", "done"):
+                break
+            if "hibernating" in states and j["state"] == "running" and step_now() > hung_at:
+                resumed = True
+                break
+            time.sleep(3)
+        orch = (run_dir / "orchestrator.log").read_text(errors="replace")
+        agent = (run_dir / "worker-c.log").read_text(errors="replace")
+        cluster.log(f"states {states}; restarts {j.get('restarts')}")
+        results["the_machine_was_held_out_not_waited_on"] = "holding a machine out of every plan" in orch
+        results["the_job_slept_rather_than_failed"] = "hibernating" in states and "failed" not in states
+        results["the_agent_stopped_the_silent_trainer"] = "the job is hibernating at the orchestrator" in agent
+        results["it_trained_again_once_the_agent_asked"] = resumed
+        results["one_restart_at_most"] = int(j.get("restarts") or 0) <= 1
+    finally:
+        cluster.teardown()
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "all"), default="all")
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "all"), default="all")
     parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
     args = parser.parse_args()
 
@@ -1269,6 +1348,7 @@ def main() -> int:
         "7": ("Scenario 7 (Clock Skew +1 Hour)", run_scenario_7_clock_skew),
         "8": ("Scenario 8 (Group Lost Mid-Span D25)", run_scenario_8_lost_group),
         "10": ("Scenario 10 (A Card That Cannot Run CUDA)", run_scenario_10_gpu_fault),
+        "11": ("Scenario 11 (A Trainer That Hangs)", run_scenario_11_hung_trainer),
     }
 
     to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]
