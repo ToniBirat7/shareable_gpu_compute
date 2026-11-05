@@ -181,6 +181,10 @@ class StageProgress:
     bytes_sent: int = 0
     bytes_received: int = 0
     error: str = ""
+    # "machine" when the error is the machine's and not the job's - its card
+    # needs a reset - which another machine would not repeat. Anything else
+    # is "", and is taken to be the job's, as every error was before.
+    fault: str = ""
     # From the `ready` event. The orchestrator meters credit in FLOPs and cannot
     # derive these: batch size and microbatch count are the trainer's arguments,
     # not the plan's.
@@ -246,6 +250,7 @@ class StageProgress:
             "bytes_sent": self.bytes_sent,
             "bytes_received": self.bytes_received,
             "error": self.error,
+            "fault": self.fault,
             "microbatches": self.microbatches,
             "tokens_per_step": self.tokens_per_step,
             "adapter_tensors": self.adapter_tensors,
@@ -371,7 +376,8 @@ class JobProgress:
                 steps=row["steps"], ms=row["ms"], vram_mb=row["vram_mb"],
                 peak_vram_mb=row["peak_vram_mb"], wall_s=row["wall_s"],
                 bytes_sent=row["bytes_sent"], bytes_received=row["bytes_received"],
-                error=row["error"], microbatches=row["microbatches"],
+                error=row["error"], fault=row.get("fault") or "",
+                microbatches=row["microbatches"],
                 tokens_per_step=row["tokens_per_step"],
                 adapter_tensors=row["adapter_tensors"],
                 adapter_bytes=row["adapter_bytes"],
@@ -545,6 +551,7 @@ class JobProgress:
         if kind == "error":
             sp.state = "error"
             sp.error = str(event.get("error", "unspecified"))
+            sp.fault = "machine" if event.get("fault") == "machine" else ""
             return True
         return False
 
@@ -557,6 +564,27 @@ class JobProgress:
     @property
     def failed(self) -> bool:
         return any(s.state == "error" for s in self.stages.values())
+
+    @property
+    def trained(self) -> bool:
+        """Whether any stage has reported a step since this plan began.
+
+        Not `started`, which an error alone makes true. A plan nobody trained
+        on has lost nothing when a stage of it dies, so it can be planned again
+        from the resume point it was given, with no checkpoint to freeze.
+        """
+        return any(s.step >= 0 for s in self.stages.values())
+
+    @property
+    def machines_at_fault(self) -> bool:
+        """Every stage that errored says its machine, not the job, is at fault.
+
+        Only then is planning around them an answer. A job error - a model
+        that is not there, a config that does not load - fails the same way on
+        every machine, and waiting for another would wait forever.
+        """
+        errored = [s for s in self.stages.values() if s.state == "error"]
+        return bool(errored) and all(s.fault == "machine" for s in errored)
 
     @property
     def complete(self) -> bool:

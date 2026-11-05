@@ -488,11 +488,11 @@ def test_the_resume_point_is_set_before_the_job_becomes_assignable():
     seen: list[int] = []
     real = q.plan
 
-    def watched(j, now=None, avoid=None):
+    def watched(j, now=None, avoid=None, soft=False):
         # Whatever a poll would have seen at the moment the job became
         # assignable again.
         seen.append(j.resume_step)
-        return real(j, now=now, avoid=avoid)
+        return real(j, now=now, avoid=avoid, soft=soft)
 
     q.plan = watched  # type: ignore[method-assign]
     d.tick(now=900.0)
@@ -1011,6 +1011,78 @@ def _rejected_by_an_empty_pool(checkpoint_at: int | None = 40):
     assert d._recover(job, night, DispatchReport(), "gone")   # noqa: SLF001
     assert job.state is JobState.REJECTED, job.reason
     return d, q, job, reg, ids, night
+
+
+NO_CUDA = (
+    "no usable CUDA device: torch.cuda.is_available() is False. torch reports "
+    "1 device(s), so if that is not zero the card is present but unusable"
+)
+
+
+def _woke_onto_a_broken_card(spare: int):
+    """The pilot, 2026-11-05: a job that slept at a frozen resume point woke
+    in the morning, and one of the machines it woke onto had a card that needed
+    a reset. Its trainer died in a second, said so, and the agent asked again."""
+    d, q, job, reg, ids, nodes = evening(spare=spare)
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    assert job.state is JobState.HIBERNATING and job.resume_step == 40
+
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    for n in ids:                         # a night off: every card is free again
+        reg.heartbeat(n, vram_free_gb=8.0, at=morning)
+    d.tick(now=morning)
+    assert job.state is JobState.PLANNED
+    woke = sorted(job.progress.stages)
+    bad = woke[0]
+    for n in woke:
+        assert q.assignment_for(n, reg, at=morning) is not None
+    q.record_progress(job, bad, [{"event": "error", "error": NO_CUDA, "fault": "machine"}], at=morning + 1)
+    # Five seconds later it polls again, as the agent does after a failed job.
+    q.assignment_for(bad, reg, at=morning + 5)
+    return d, q, job, reg, ids, bad, morning + 6
+
+
+def test_a_broken_card_the_job_woke_onto_puts_it_back_to_sleep_not_to_failed():
+    """Nothing else could hold it, so it waits for a machine that can, at the
+    step it already froze. It was failed instead: the stage's error was never
+    seen, and ten minutes of hand-outs later the start clock ended the week."""
+    d, q, job, reg, ids, bad, t = _woke_onto_a_broken_card(spare=0)
+    report = d.tick(now=t)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed, report.failed
+    assert job.resume_step == 40, "the night's checkpoint is still the one to resume"
+    assert "CUDA" in job.reason and bad in job.reason
+    assert not job.settled
+
+
+def test_a_fresh_job_on_a_broken_card_waits_rather_than_failing():
+    """No checkpoint, and none needed: nobody trained on the plan, so nothing
+    is lost by placing it again. It used to fail on the first report, though a
+    machine that can run it might arrive a minute later."""
+    d, q, job, reg, ids = planned()
+    for n in sorted(job.progress.stages):
+        q.assignment_for(n, reg, at=300.0)
+    bad = sorted(job.progress.stages)[0]
+    q.record_progress(job, bad, [{"event": "error", "error": NO_CUDA, "fault": "machine"}], at=301.0)
+    assert job.state is JobState.PLANNED, job.reason
+
+    report = d.tick(now=302.0)
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert "CUDA" in job.reason
+
+
+def test_a_broken_card_the_job_woke_onto_is_planned_around_when_a_spare_can():
+    d, q, job, reg, ids, bad, t = _woke_onto_a_broken_card(spare=1)
+    report = d.tick(now=t)
+
+    assert job.state is JobState.PLANNED, job.reason
+    assert not report.failed, report.failed
+    assert bad not in job.progress.stages
+    assert job.resume_step == 40
 
 
 def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off():

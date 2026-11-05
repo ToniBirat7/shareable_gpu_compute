@@ -1461,12 +1461,18 @@ class JobQueue:
         if job.state in TERMINAL:
             return applied
         was = job.state
-        if job.progress.failed and (job.serves or self.checkpoint_step(job) >= 0):
+        if job.progress.failed and (
+            job.serves or self.checkpoint_step(job) >= 0
+            or (job.progress.machines_at_fault and not job.progress.trained)
+        ):
             # Leave it RUNNING. The dispatcher sees the errored stage on its
             # next pass, re-plans onto whoever is left, and resumes. With no
             # checkpoint there is nothing to resume from and failing now is the
             # honest answer, which is the branch below. A served model needs
             # none: a new placement loads the base weights it was serving (I3).
+            # Nor does a plan nobody has trained on whose stage broke on its
+            # machine, which loses nothing: a card that needed a reset failed
+            # a fresh plan at once, though a spare could have run it (2026-11-05).
             log.warning(
                 "stage reported an error; leaving it to the dispatcher to recover",
                 job_id=job.job_id, node_id=node_id,

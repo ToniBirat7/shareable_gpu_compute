@@ -4345,13 +4345,22 @@ def main() -> int:
         # is exactly what happened once a card needed a reset: `nvidia-smi`
         # showed it fine, `torch.cuda.is_available()` was False, and the run
         # reported `"device": "cpu"` and looked like a network fault.
-        raise SystemExit(
+        why = (
             "no usable CUDA device: torch.cuda.is_available() is False. "
             f"torch reports {torch.cuda.device_count()} device(s), so if that is "
             "not zero the card is present but unusable - check `nvidia-smi -q` "
             "for 'GPU requires reset'. Pass --device cpu to run anyway, which "
             "is far slower than the plan assumed."
         )
+        # Said as an error, not only as the exit message: this is outside
+        # `main`'s handler, and a refusal the coordinator never hears about is
+        # an assignment it hands straight back out. On 2026-11-05 that was 95
+        # times in ten minutes, and then the week's job failed on its start
+        # clock. `fault` says it is this machine's, so the job is planned
+        # around it rather than failed, and the supervisor steps aside.
+        emit(event="error", job_id=args.job_id, stage=args.stage_idx, error=why,
+             fault="machine")
+        raise SystemExit(why)
     torch.manual_seed(SEED)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()

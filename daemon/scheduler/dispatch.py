@@ -596,7 +596,15 @@ class Dispatcher:
                 (s.error for s in job.progress.stages.values() if s.state == "error"), ""
             )
             why = f"{', '.join(broken)} reported an error before starting: {first}"
-            if not self._recover(job, t, report, why, avoid=set(broken)):
+            if not self._recover(
+                job, t, report, why, avoid=set(broken),
+                # A served model never steps, so it is never "trained"; it has
+                # its own path, which has nothing to wait with.
+                untrained=(
+                    not job.serves and not job.progress.trained
+                    and job.progress.machines_at_fault
+                ),
+            ):
                 self._fail(job, report, why)
             return
 
@@ -1238,7 +1246,7 @@ class Dispatcher:
 
     def _recover(
         self, job: Job, t: float, report: DispatchReport, why: str,
-        avoid: set[str] | None = None,
+        avoid: set[str] | None = None, untrained: bool = False,
     ) -> bool:
         """Re-plan onto whoever is left and resume. Returns whether it could.
 
@@ -1247,6 +1255,14 @@ class Dispatcher:
         been training for an hour, which is worse than failing: the failure is at
         least visible. A served model is the exception: it holds nothing a new
         placement cannot load again, so it starts from its base weights (I3).
+
+        `untrained` is a plan no stage has stepped on, broken by its machines
+        rather than by the job (`machines_at_fault`), which is the other
+        exception: the resume point it was handed is still exact, so it needs no
+        freeze, and a pool with nothing else to hold it is a pool to wait for,
+        not a verdict (D23). The pilot's week ended the other way on
+        2026-11-05: it woke onto a card that needed a reset, had no new shards
+        to freeze, and was failed.
         """
         if job.serves:
             last = self.served_recovered_at.get(job.job_id)
@@ -1265,7 +1281,9 @@ class Dispatcher:
         # resume point out of. Found live: a replacement fetched its checkpoint,
         # got a 409, and started the job again from zero.
         step = -1 if job.serves else self.queue.freeze_checkpoint(job, at=t)
-        if step < 0 and not job.serves:
+        if step < 0 and untrained:
+            step = job.resume_step
+        elif step < 0 and not job.serves:
             log.warning(
                 "recovery refused: no checkpoint every stage reached",
                 job_id=job.job_id, why=why,
@@ -1286,7 +1304,15 @@ class Dispatcher:
         job.state = JobState.ADMITTED     # eligible to be planned again
         job.handed_out_at = None
         job.last_report_at = None
-        replanned = self.queue.plan(job, now=t, avoid=avoid)
+        replanned = self.queue.plan(job, now=t, avoid=avoid, soft=untrained)
+        if untrained and replanned.state is not JobState.PLANNED:
+            # The machines it broke on are left out, and nothing else holds it
+            # yet. They are not left out of tomorrow's plan: a machine whose
+            # card is fixed comes back, and one whose card is not steps aside
+            # itself (the worker's `gpu-fault`).
+            return self._hibernate(
+                job, t, report, f"{why}; nothing else in the pool can hold it yet",
+            )
         if replanned.state is JobState.ADMITTED:
             # Not a refusal: it fits once machines another job holds are free
             # (BACKLOG D25). The resume point is frozen, so it sleeps on it.

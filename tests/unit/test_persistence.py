@@ -396,6 +396,26 @@ def test_where_a_stages_time_went_survives_a_restart(db):
     }
 
 
+def test_whose_fault_an_error_was_survives_a_restart(db):
+    """A machine's fault is planned around and a job's is failed. Lost with
+    the process, a restarted coordinator would fail a job whose card merely
+    needed a reset (2026-11-05)."""
+    store = Store(db)
+    reg = pool(WorkerRegistry())
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    bad = sorted(job.progress.stages)[0]
+    q.record_progress(job, bad, [
+        {"event": "error", "error": "no usable CUDA device", "fault": "machine"},
+    ])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored is not None
+    assert restored.progress.stages[bad].fault == "machine"
+    assert restored.progress.machines_at_fault
+
+
 def test_a_table_keyed_before_kind_joined_its_key_is_rebuilt(tmp_path):
     """node-c's database, 2026-09-29. `kind` was added to `adapters`, `losses`
     and `resume` as a column, and `_migrate` cannot widen a key, so each kept

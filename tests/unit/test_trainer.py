@@ -16,6 +16,7 @@ checkpoint, which is an integration concern and a several-gigabyte image.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -420,6 +421,25 @@ def test_a_missing_gpu_refuses_rather_than_crawling_on_the_cpu(monkeypatch):
     assert "no usable CUDA device" in str(exc.value)
     assert "GPU requires reset" in str(exc.value)      # where to look next
     assert "--device cpu" in str(exc.value)            # and how to override
+
+
+def test_a_missing_gpu_tells_the_supervisor_as_an_error(monkeypatch, capsys):
+    """The pilot, 2026-11-05: node-c's card needed a reset, and the refusal
+    above left before `main`'s handler, so no `error` event reached the
+    coordinator. It handed the same assignment out 95 times in ten minutes and
+    then failed the week's job on its start clock. Said as an error, the stage
+    is known broken within seconds and the job re-planned around it."""
+    monkeypatch.setattr(sys, "argv", parse())
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+
+    with pytest.raises(SystemExit):
+        trainer.main()
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    errors = [e for e in events if e.get("event") == "error"]
+    assert len(errors) == 1, events
+    assert errors[0]["error"].startswith("no usable CUDA device")
+    assert errors[0]["fault"] == "machine", "the machine's fault, not the job's"
 
 
 def test_being_asked_to_stop_unwinds_instead_of_ending_where_it_stands(monkeypatch):
