@@ -2162,6 +2162,9 @@ fn run() -> Result<(), String> {
 /// is safe to make an HTTP request from.
 static SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static WATCH_SHUTDOWN: OnceLock<()> = OnceLock::new();
+/// The agent's guards, for the one stop that has to reach them from anywhere:
+/// a trainer that outlives SIGKILL (W30).
+static GUARDS: OnceLock<Arc<guard::Guard>> = OnceLock::new();
 
 fn shutdown_flag() -> &'static Arc<AtomicBool> {
     SHUTDOWN.get_or_init(|| Arc::new(AtomicBool::new(false)))
@@ -2583,6 +2586,7 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
+    let _ = GUARDS.set(Arc::clone(&guards));
     watch_reach(base.clone(), node_id.clone(), tier, listening, Arc::clone(&guards));
     // A machine that joined a pool takes part in choosing who coordinates it
     // when its coordinator falls silent (D37).
@@ -4800,6 +4804,12 @@ const TRAINER_GRACE: Duration = Duration::from_secs(30);
 /// release the CUDA context, which is the whole reason for asking first.
 const TRAINER_TERM_GRACE: Duration = Duration::from_secs(15);
 
+/// How long a trainer has to be gone after SIGKILL before the machine is taken
+/// to be unusable (W30). A killed process is gone within a second unless the
+/// kernel cannot let it go: one hung in the driver after an Xid 154 was still
+/// there 75 s later on the pilot, and only a reboot ended it.
+const TRAINER_KILL_GRACE: Duration = Duration::from_secs(30);
+
 /// How long the supervisor waits at an outer step before giving up on it.
 ///
 /// Longer than the orchestrator's own deadline for the slowest group, so a step
@@ -5162,19 +5172,30 @@ fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
 /// Where there is no TERM to send (Windows) the trainer is asked by a file it
 /// watches for (`daemon/utils/stop.py`), which it takes as that signal.
 fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
+    stop_trainer_within(pid, job_id, gone, why, TRAINER_TERM_GRACE, TRAINER_KILL_GRACE, |why| {
+        if let Some(g) = GUARDS.get() {
+            g.mark_gpu_fault(why);
+        }
+    });
+}
+
+/// `stop_trainer`, with its two waits and what to do about a trainer that
+/// outlives SIGKILL passed in, so a test can see the whole of it in a second.
+fn stop_trainer_within(
+    pid: u32,
+    job_id: &str,
+    gone: &Arc<AtomicBool>,
+    why: &str,
+    term_grace: Duration,
+    kill_grace: Duration,
+    unkillable: impl FnOnce(&str),
+) {
     warn!("  {job_id}: {why}; asking {pid} to stop");
     #[cfg(unix)]
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
     #[cfg(not(unix))]
     let _ = std::fs::write(stop_file(job_id), b"");
-    let hard = Instant::now() + TRAINER_TERM_GRACE;
-    while Instant::now() < hard {
-        if gone.load(Ordering::Relaxed) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    if gone.load(Ordering::Relaxed) {
+    if gone_within(gone, term_grace) {
         return;
     }
     error!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
@@ -5182,6 +5203,46 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
     #[cfg(not(unix))]
     let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status();
+    // W30. A process the kernel will not let go of holds its output open, so
+    // the agent waiting on it is blocked for good while its heartbeats go on,
+    // and the pool goes on offering it work. Only the card's own state can do
+    // that to a trainer; the machine steps aside and says it needs a reboot.
+    if gone_within(gone, kill_grace) || !still_running(pid) {
+        return;
+    }
+    let why = format!("trainer {pid} outlived SIGKILL for {}s", kill_grace.as_secs());
+    error!("  {job_id}: {why}; this machine needs a reboot");
+    unkillable(&why);
+}
+
+/// Whether `gone` says the trainer ended within `wait`.
+fn gone_within(gone: &AtomicBool, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        if gone.load(Ordering::Relaxed) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100.min(wait.as_millis() as u64).max(1)));
+    }
+    gone.load(Ordering::Relaxed)
+}
+
+/// Whether `pid` is still a live process: present and not a zombie. Only Linux
+/// is asked; elsewhere a trainer that will not go is not judged.
+fn still_running(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // `pid (comm) S ...`: the state follows the last `)`, as comm may hold one.
+        stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|s| s != "Z" && s != "X")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// The file whose appearing asks a job's trainer on this machine to stop.
@@ -6050,6 +6111,54 @@ mod tests {
         assert!(shown.contains(", lost, last heard never\n"), "{shown}");
         assert!(shown.contains("  runtime          : building, step 2 of 4: installing PyTorch\n"), "{shown}");
         assert!(!shown.contains("job "), "{shown}");
+    }
+
+    /// W30. On the pilot a trainer hung in the driver outlived SIGKILL, and
+    /// its agent sat blocked behind it, answering and offered work, for twelve
+    /// hours. No process can be made to outlive SIGKILL on purpose; pid 1 can
+    /// be made to outlive this user's, which is the same thing to the agent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trainer_that_outlives_sigkill_takes_the_machine_out_of_the_pool() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // as root the signals would reach pid 1
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let said = std::cell::RefCell::new(String::new());
+        let quick = Duration::from_millis(200);
+        stop_trainer_within(1, "job-w30", &gone, "test", quick, quick, |why| *said.borrow_mut() = why.to_string());
+        assert!(said.borrow().contains("outlived SIGKILL"), "{}", said.borrow());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trainer_that_ignores_sigterm_but_dies_on_sigkill_is_not_the_card() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let gone = Arc::new(AtomicBool::new(false)); // nothing reads its output here
+        let mut said = false;
+        stop_trainer_within(
+            child.id(),
+            "job-w30",
+            &gone,
+            "test",
+            Duration::from_millis(300),
+            Duration::from_millis(500),
+            |_| said = true,
+        );
+        assert!(!said, "a killed trainer is not a machine that needs a reboot");
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn a_process_is_running_until_it_is_reaped_or_a_zombie() {
+        assert!(still_running(std::process::id()) || cfg!(not(target_os = "linux")));
+        let mut child = Command::new("true").spawn().unwrap();
+        thread::sleep(Duration::from_millis(200)); // exited, not yet reaped: a zombie
+        assert!(!still_running(child.id()));
+        child.wait().unwrap();
+        assert!(!still_running(child.id()));
     }
 
     #[cfg(unix)]
