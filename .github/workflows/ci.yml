@@ -249,6 +249,10 @@ jobs:
       - name: cargo clippy
         working-directory: worker
         run: cargo clippy --all-targets -- -D warnings
+      # The election tests stand machines at 127.0.0.2 and up, which Linux and
+      # Windows answer on and macOS does not until its loopback has them.
+      - name: loopback addresses the election tests use
+        run: for k in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$k up; done
       - name: cargo test
         working-directory: worker
         run: cargo test
