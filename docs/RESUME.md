@@ -1,4 +1,4 @@
-# Where we stopped: 2026-11-07 evening
+# Where we stopped: 2026-11-08 night
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
@@ -18,7 +18,13 @@ On 2026-11-07 round 7 passed on the GPU, seven branches merged to master (uplink
 
 1. **The owner's decisions**: D41 (`research/HETEROGENEOUS_COMPUTE_2026-11.md`, section 9: one PyTorch on every backend it supports, a backend earns a role by measurement, no second engine); U28 (a `dscp pair` command or `/me` by identity), U20 (what the consent text promises about addresses), U35 (D15's cache cap default), I11 (a row reserved for newcomers).
 2. **0.12.12**: S14 and its repair fix, after 0.12.11 is public. `cargo audit` is green again (CI pins cargo-audit 0.22.2, which reads CVSS 4.0 advisories).
-3. **Overnight 2026-11-07, the backlog loop** (worktree `claude-wt/backlog`, local branch `claude/backlog-1` restarted from master since its 64 old commits were all in master; pushed as `claude/backlog-2`, since force-pushing the old remote branch is refused): T14b fixed at `ebd2f40a`, a job with no outer sync sizes its checkpoint interval by Daly at its first checkpoint (the end-to-end run found the assignment route dropping the new fields, now tested on the wire). `netns_pilot` on it is the gate before the merge. Next rows top down: S9 (the battery guard under WSL), S11 (planning waits for a link measurement), T18 (a shard resume trains one step again).
+3. **Overnight 2026-11-07 to 08, the backlog loop** (branch `claude/t18`, worktree `claude-wt/t18`, on top of `claude/backlog-1`; pushed as `claude/backlog-2`, since force-pushing the old remote branch is refused). Every engineering row is closed; what is open is the owner's (U27, U28, U35, I11, U20, S20, D20).
+   - T14b, redesigned after a review (`39a05309`): the coordinator sizes one checkpoint interval per launch by Daly from the last launch's measurements and sends it in every assignment, since stages on different intervals could hold no common step among the two shards the store keeps. A job with an outer sync keeps 20.
+   - S9 (`56244b5e`, lock fix `0cba4158`): the battery guard asks Windows under WSL. Parse-tested only; no WSL machine has run it.
+   - S11 (`bc73812a`): a first plan waits up to two minutes as admitted (`job-measures-links`) while a pair it crosses is probing.
+   - T18 (`6a37f371`): every resume step means the next step to run.
+   - Found by `netns_pilot` on the branch and fixed: D30 (`c69754e2`, a shard rotated away mid-listing made `/replica/files` answer 500), D31 (`a7c19c08`, a resume at a boundary between checkpoints restarted Adam at zero, twelve times in one run), and a planned shutdown logged as a failed job (`d48160a1`).
+   - Checked: pytest 2414, cargo 287, ruff and mypy clean, Windows and macOS cross-lint, `test_coordinator.sh` 65 of 65 (pages not built in the worktree), `netns_pilot` 11 of 11 at `875b8223`. Before the merge: `netns_pilot` again on the D31 head, `netns_pair --scenario pipeline`, then merge, push, and CI on the runners.
 4. **Merged on 2026-11-07**: `claude/uplink-placement` and `claude/i22` after `netns_pilot` 11 of 11 each, W30, S14, `claude/ci-audit`.
 5. **G6 is done** (2026-11-07 evening, `research/REAL_USERS_2026-11.md`): Yi-1.5-6B-Chat (12.12 GB bf16) served across node-c (layers 0 to 21) and node-a (21 to 32) over Tailscale to an unmodified `openai` client, 8.5 tokens/s streamed. Its four failed runs each found a defect: I21 (fixed, `3327b2a8`), the planner's honest refusal once node-c's card lost 2.3 GB to another process, and W30 (fixed on master, not yet in a release: `register()` searched for a cable for 174 s before the heartbeat started, and the pool condemned the machine). 0.12.11 should carry W30 and I21 before any pool with a relayed machine.
 6. **Phase 0 of the heterogeneous plan, if D41 is taken**: `--device mps` in the trainer by hand, a 7B middle stage on the Mac between node-c and node-a, `calibrate_tolerance.py` on the Mac; the measurements so far (1.13 TFLOPS bf16, 11.84 GB working set, stage code exact at float32) are in the research document, section 2.
