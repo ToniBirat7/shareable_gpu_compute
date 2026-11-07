@@ -29,6 +29,7 @@
 
 #[macro_use]
 mod log;
+mod login;
 mod netif;
 mod probe;
 
@@ -5307,6 +5308,11 @@ fn main() {
         "net" => show_network(),
         "provision" => provision(),
         "run" => run(),
+        // `--detach`: start it again with no window, and return (what a
+        // Windows login starts, `login.rs`).
+        "agent" if std::env::args().nth(2).as_deref() == Some("--detach") => {
+            std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| login::detach(&exe))
+        }
         "agent" => agent(),
         // Join a pool from the link or code its owner handed over (D36).
         "join" => pool::join(&std::env::args().skip(2).collect::<Vec<_>>()),

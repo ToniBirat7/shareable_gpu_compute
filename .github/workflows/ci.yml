@@ -226,6 +226,24 @@ jobs:
           said=$("$exe" doctor || true)
           echo "$said"
           echo "$said" | grep -q "torch            : 2.13.0"
+      # Start at login: a worker needs a pool it joined before the Run value
+      # is written, a coordinator is refused with what to do instead, and the
+      # detached agent the Run value starts runs with no console and logs.
+      - name: start at login on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker.exe"
+          ! said=$("$exe" service install 2>&1); echo "$said"
+          echo "$said" | grep -q "has not joined a pool"
+          ! said=$("$exe" service install --coordinator 2>&1); echo "$said"
+          echo "$said" | grep -q "not built for Windows yet"
+          "$exe" service uninstall
+          "$exe" agent --detach
+          for i in $(seq 30); do grep -q "has not joined" "$DSCP_HOME/logs/agent.log" 2>/dev/null && break; sleep 1; done
+          cat "$DSCP_HOME/logs/agent.log"
+          grep -q "has not joined" "$DSCP_HOME/logs/agent.log"
       # The Windows installer: its Ed25519 check against the release key and
       # the fixture keygen signed (one good signature, one altered message),
       # then a whole install from a release folder, as this user, no admin.
@@ -308,6 +326,24 @@ jobs:
           ask status
           ask storage
           ask discover --json
+      # Start at login on a Mac: three LaunchAgents that plutil accepts, the
+      # coordinator started by launchd, its runtime built on this Mac, and
+      # answering; a worker refused with the sentence a Mac is told.
+      - name: start at login on a Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker"
+          ! said=$("$exe" service install 2>&1); echo "$said"
+          echo "$said" | grep -q "NVIDIA"
+          said=$("$exe" service install --coordinator 2>&1); echo "$said"
+          plutil -lint ~/Library/LaunchAgents/com.dscp.*.plist
+          launchctl print "gui/$(id -u)/com.dscp.coordinator" | head -20
+          echo "$said" | grep -q "it answers" || { tail -50 "$DSCP_HOME"/logs/com.dscp.coordinator.log; exit 1; }
+          "$exe" status
+          "$exe" service uninstall --coordinator
+          ! ls ~/Library/LaunchAgents/com.dscp.*.plist 2>/dev/null
       # The installer on a Mac: Darwin and arm64 known, the digest by shasum,
       # and the words a Mac is told (it lends no GPU).
       - name: install.sh on a Mac

@@ -47,7 +47,7 @@ Every other target is stopped first by the release and then by provisioning:
 | Liveness of a process | as Linux | always "running" (`release.rs:245`) | always "running" |
 | The desktop app | no sidecar | no sidecar; no `CREATE_NO_WINDOW` (U41) | no sidecar; nothing says it cannot lend |
 
-Fixed on `claude/windows` and `claude/multiplatform` the same day: process liveness on Windows and macOS, shebang paths, the per-platform Python with a start check, `python_in`, the Windows home, cu130 for Blackwell on Windows, pip's temporary folder on Windows, and CI that builds a real runtime on a Windows runner and runs the worker on a Mac.
+Fixed on `claude/windows` and `claude/multiplatform` the same day: start at login on macOS and Windows, process liveness on Windows and macOS, shebang paths, the per-platform Python with a start check, `python_in`, the Windows home, cu130 for Blackwell on Windows, pip's temporary folder on Windows, and CI that builds a real runtime on a Windows runner and runs the worker on a Mac.
 
 ## 4. What the platforms impose (research)
 
@@ -70,7 +70,10 @@ Each is done when it runs on the platform itself: a CI runner for Windows and ma
 2. **Releases for every platform**: `release.sh` builds and signs `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `aarch64-apple-darwin` and `x86_64-apple-darwin` (in CI on each OS's runner, signed locally with the release key); `release::asset` maps OS and CPU to its file.
 3. **One-line install everywhere**: `install.sh` accepts Darwin and aarch64 and uses `shasum -a 256` where `sha256sum` is missing; a new `install.ps1` (`irm https://github.com/ToniBirat7/dscp/releases/latest/download/install.ps1 | iex`) does the same on Windows: per-user, no administrator, the signature checked, `dscp` on the user's PATH.
 4. **Detection that says what a machine is**: `nvidia-smi` looked for where each OS keeps it (System32, the NVSMI folder, `/usr/lib/wsl/lib`); a new `no-nvidia-here` problem, `cannot-run`, for a Mac, Windows on Arm and any machine without an NVIDIA card, whose sentence says what the machine can still do; `driver-missing` on Windows from the video controller; Jetson named.
-5. **Start at login without an administrator**: a LaunchAgent on macOS, a logon task (`schtasks /SC ONLOGON`, the user's own) on Windows, systemd as today; never at boot on node-a (owner rule).
+5. **Start at login without an administrator** (done, `worker/src/login.rs`): on macOS three LaunchAgents keep the coordinator and its nightly copy and hourly snapshot (`launchctl bootstrap gui/<uid>`), and a worker install is refused with `no-nvidia-here`; on Windows a value under the user's own `HKCU\...\CurrentVersion\Run` starts `dscp agent --detach`, which starts the agent again with no console window.
+   A Run value rather than a logon task: `schtasks /SC ONLOGON` can need an administrator, the Run key never does.
+   Systemd as today on Linux; never at boot on node-a (owner rule).
+   Not yet: a coordinator kept running on Windows.
 6. **The desktop app on Windows and macOS**: a sidecar per OS built in CI, `CREATE_NO_WINDOW` on every spawn, the share controls hidden behind `no-nvidia-here`.
 7. **Guards off Linux**: battery (`GetSystemPowerStatus`, `pmset`), full screen (`SHQueryUserNotificationState`), a Job Object so the trainer dies with the agent on Windows.
 8. **A real Windows laptop with an NVIDIA card**, the step no runner can take: a LoRA job and a chat across it and node-a.
