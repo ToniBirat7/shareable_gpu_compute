@@ -567,7 +567,12 @@ def _assign_layers(
         holds_embed = idx == 0
         holds_head = idx == last
         if need / 1e9 > peer.usable_gb:
-            need_s, have_s = _gb_strings(need / 1e9, peer.usable_gb)
+            # The person is told the whole of it: what the model needs on every
+            # stage and what every machine has. One stage's need beside one
+            # machine's room, said as "across 2 machines", read as if the pool
+            # had 10.9 GB in all when it had 16.
+            need_s, have_s = _gb_strings(
+                sum(needs(shares)) / 1e9, sum(p.usable_gb for p in members))
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
                 f"but only {peer.usable_gb:.2f} GB is usable",
