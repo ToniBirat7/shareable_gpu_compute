@@ -1216,6 +1216,13 @@ mod tests {
         // Four machines. The first two may coordinate; the best of them is
         // reached by half the room only, so each holds two ballots of four.
         const NOWHERE: &str = "127.0.0.9";
+        // Linux answers on all of 127/8; a Mac on 127.0.0.1 alone, unless
+        // aliased as ci.yml does. A MacBook without them failed here with an
+        // assertion that said nothing about why (2026-11-07).
+        if std::net::TcpListener::bind("127.0.0.2:0").is_err() {
+            eprintln!("skipped: 127.0.0.2 is not on this loopback; `sudo ifconfig lo0 alias 127.0.0.2 up` adds it");
+            return;
+        }
         let port = a_free_port();
         let homes: Vec<PathBuf> = (1u8..=4).map(|k| a_machine("split", k, 4).0).collect();
         let mut joined = a_machine("split", 1, 4).1;

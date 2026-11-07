@@ -204,12 +204,15 @@ pub fn locals() -> Vec<Local> {
                 i.is_physical(),
                 i.default,
             );
-            // Up *and* carrying. A wired port with no cable is up and not
-            // running, and advertising it sends every peer to a dead address
-            // first.
-            let usable = i.is_up() && (i.is_running() || i.is_oper_up());
             let mut addrs: Vec<IpAddr> = i.ipv4.iter().map(|n| IpAddr::V4(n.addr())).collect();
             addrs.extend(i.ipv6.iter().map(|n| IpAddr::V6(n.addr())));
+            // Up *and* carrying. A wired port with no cable is up and not
+            // running, and advertising it sends every peer to a dead address
+            // first. macOS marks an idle port running all the same (a MacBook
+            // Air's en1 to en4 and anpi0/1, 2026-11-07, read as wired), and
+            // such a port holds no address, not even a link-local one.
+            let usable =
+                i.is_up() && (i.is_running() || i.is_oper_up()) && (!cfg!(target_os = "macos") || !addrs.is_empty());
             Local {
                 name: i.friendly_name.clone().filter(|_| cfg!(windows)).unwrap_or(i.name.clone()),
                 index: i.index,
