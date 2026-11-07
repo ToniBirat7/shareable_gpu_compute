@@ -875,7 +875,24 @@ class Dispatcher:
         # A stall names every stage that has not finished, which on a healthy
         # G>1 job is most of them - so there is no single group to blame and the
         # whole-job path is the honest remedy.
-        if not self._recover(job, t, report, why):
+        #
+        # **Without the machines whose trainers went quiet.** They answer, so
+        # what is stuck is the trainer, and a re-plan onto them is the same
+        # arrangement again: on one machine the solver could only return it,
+        # recovery was refused, and the job was failed with a checkpoint ten
+        # steps back (chaos scenario 11, 2026-11-07). Each is held out until its
+        # agent asks for work again, which it does once it has stopped the
+        # trainer (D27, D28); with nobody else to hold the job it sleeps.
+        # Only when every quiet stage's machine answers: one that is gone
+        # leaves the stages behind it blocked on it, quiet and healthy, and
+        # those are what the re-plan should use.
+        stuck = set(quiet) if quiet and all(n in live for n in quiet) else set()
+        for node in sorted(stuck):
+            self.registry.hold_out(
+                node, f"{node} answers, but its trainer for job {job.job_id} has said "
+                f"nothing for {budget:.0f}s; it is left out until its agent asks again",
+            )
+        if not self._recover(job, t, report, why, avoid=stuck, silent=bool(stuck)):
             self._fail(job, report, why)
 
     # ───────────────────────── D23: the room, not the machines ─────────────────────────
@@ -1295,7 +1312,7 @@ class Dispatcher:
 
     def _recover(
         self, job: Job, t: float, report: DispatchReport, why: str,
-        avoid: set[str] | None = None, untrained: bool = False,
+        avoid: set[str] | None = None, untrained: bool = False, silent: bool = False,
     ) -> bool:
         """Re-plan onto whoever is left and resume. Returns whether it could.
 
@@ -1312,6 +1329,10 @@ class Dispatcher:
         not a verdict (D23). The pilot's week ended the other way on
         2026-11-05: it woke onto a card that needed a reset, had no new shards
         to freeze, and was failed.
+
+        `silent` is a stall whose machines still answer, left out in `avoid`
+        and held out by the caller: nothing else holding the job is again a
+        pool to wait for, at the checkpoint just frozen.
         """
         if job.serves:
             last = self.served_recovered_at.get(job.job_id)
@@ -1353,8 +1374,8 @@ class Dispatcher:
         job.state = JobState.ADMITTED     # eligible to be planned again
         job.handed_out_at = None
         job.last_report_at = None
-        replanned = self.queue.plan(job, now=t, avoid=avoid, soft=untrained)
-        if untrained and replanned.state is not JobState.PLANNED:
+        replanned = self.queue.plan(job, now=t, avoid=avoid, soft=untrained or silent)
+        if (untrained or silent) and replanned.state is not JobState.PLANNED:
             # The machines it broke on are left out, and nothing else holds it
             # yet. They are not left out of tomorrow's plan: a machine whose
             # card is fixed comes back, and one whose card is not steps aside
