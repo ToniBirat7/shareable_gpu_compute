@@ -3665,10 +3665,15 @@ class JobQueue:
         at boundary `b` are the stage's own from step `b - 1`, the interval's
         last, which is the step its checkpoint is written at. Per stage because
         each group's moments are its own: the frozen file holds one group's.
-        A checkpoint lands on every k-th boundary only (the trainer's
-        `_checkpoint_due`: a sync every 10, a checkpoint every 20), so between
-        them it is the stage's last, at most one checkpoint interval back;
-        older moments than that start Adam at zero, as before.
+        Where it has none from there, its newest from before: a checkpoint
+        lands on every k-th boundary only (the trainer's `_checkpoint_due`: a
+        sync every 10, a checkpoint every 20), and a stage that sat out
+        intervals resumes after them. Older moments are what the stage would
+        carry into a sync anyway (DiLoCo pairs its own with the global weights
+        at every boundary), and the second moment, which sets each step's
+        size, moves over a thousand steps; zeros make every first update full
+        size, the spike a restart measures as. Every resume in one
+        `netns_pilot` run but one started at zero (2026-11-08).
         None, and the frozen answer stands, wherever that is not the case.
         """
         if self.store is None or job.sync_every <= 0 or not node_id:
@@ -3680,9 +3685,8 @@ class JobQueue:
         at = int(meta["outer_step"]) * job.sync_every
         if weights[1] != at:
             return None
-        every = max(1, round(job.checkpoint_every / job.sync_every)) * job.sync_every
         rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
-        held = [r for r in rows if at - every <= int(r["step"]) < at and r["path"]]
+        held = [r for r in rows if int(r["step"]) < at and r["path"]]
         row = max(held, key=lambda r: int(r["step"]), default=None)
         if row is None or not Path(row["path"]).exists():
             return None

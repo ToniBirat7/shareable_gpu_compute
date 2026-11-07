@@ -1058,31 +1058,34 @@ def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path)
 
     own = queue.own_moments_path(job, "g1s0", 60)
     assert own is not None and own[1] == 60 and own[0].exists()
-    # Not another interval's moments, and not where the weights are not the sync's.
-    assert queue.own_moments_path(job, "g0s1", 60) is None
+    # Not moments from after the weights, and not where the weights are not the sync's.
     assert queue.own_moments_path(job, "g1s0", 40) is None
     assert queue.own_moments_path(job, "nobody", 60) is None
 
 
-def test_a_boundary_between_checkpoints_gets_the_stages_last_moments(tmp_path):
-    """With a sync every 10 and a checkpoint every 20, the trainer writes one
-    every other boundary, so a stage resumed at 130 held no moments from 129
-    and Adam restarted at zero: twelve times in one `netns_pilot` run
-    (2026-11-08). Its last checkpoint, 119, is what it would have carried
-    on from; one older than that interval is not."""
+def test_a_stage_resumed_after_sitting_out_gets_its_last_moments(tmp_path):
+    """With a sync every 10 and a checkpoint every 20 the trainer writes one
+    every other boundary, and a stage that sat out intervals resumes after
+    them: either way it held no moments from the step before the boundary,
+    and Adam restarted at zero, at eleven resumes of twelve in one
+    `netns_pilot` run (2026-11-08). Its newest moments are what it would
+    have carried on from, however old; a stage with none starts at zero."""
     queue, job, shard = two_group_job(tmp_path)
     job.sync_every, job.checkpoint_every = 10, 20
     queue.store.put_sync(job.job_id, outer_step=13, weights=b"w" * 64, momentum=b"m" * 16,
                          drift=0.0, groups=[0, 1], at=0.0)
-    for node, layers, step in (("g1s0", [0, 1], 119), ("g0s1", [2, 3], 99)):
-        f = tmp_path / f"{node}.optim.safetensors"
-        f.write_bytes(shard(layers))
-        queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
-                             kind="optimizer", path=str(f), size=f.stat().st_size)
+    for node, layers, steps in (("g1s0", [0, 1], (99, 119)), ("g0s1", [2, 3], (39,))):
+        for step in steps:
+            f = tmp_path / f"{node}-{step}.optim.safetensors"
+            f.write_bytes(shard(layers))
+            queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                                 kind="optimizer", path=str(f), size=f.stat().st_size)
 
     own = queue.own_moments_path(job, "g1s0", 130)
-    assert own is not None and own[1] == 130 and own[0].name == "g1s0.optim.safetensors"
-    assert queue.own_moments_path(job, "g0s1", 130) is None
+    assert own is not None and own[1] == 130 and own[0].name == "g1s0-119.optim.safetensors"
+    stale = queue.own_moments_path(job, "g0s1", 130)
+    assert stale is not None and stale[0].name == "g0s1-39.optim.safetensors"
+    assert queue.own_moments_path(job, "g1s1", 130) is None
 
 
 def test_one_group_still_needs_every_stage(tmp_path):
