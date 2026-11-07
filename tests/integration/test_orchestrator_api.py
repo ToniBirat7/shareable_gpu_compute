@@ -2435,6 +2435,12 @@ async def test_a_job_waits_for_its_boundaries_to_be_measured_then_is_placed(clie
         })
     # A worker's probe round starts by asking whom to probe.
     assert (await client.get("/api/v1/workers/lab0/probe-targets")).status_code == 200
+    # The dry run says what the submission is about to do.
+    preview = (await client.post("/api/v1/jobs/plan", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })).json()
+    assert preview["waits"] is True and preview["problem"]["code"] == "job-measures-links", preview
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
         "dtype": "bfloat16",

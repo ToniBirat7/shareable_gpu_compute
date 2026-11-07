@@ -1131,7 +1131,7 @@ class JobQueue:
 
     @guarded
     def _links_to_measure(
-        self, job: Job, plan: Plan, now: float | None = None,
+        self, job: Job, plan: Plan, now: float | None = None, *, fresh: bool = False,
     ) -> list[tuple[str, str]]:
         """The boundaries of a first plan nobody has measured, while it may wait (S11).
 
@@ -1147,7 +1147,7 @@ class JobQueue:
         """
         if job.plan is not None or not plan.has_unmeasured_links:
             return []
-        if time.time() - job.submitted_at >= LINK_WAIT_S:
+        if not fresh and time.time() - job.submitted_at >= LINK_WAIT_S:
             return []
         links = self.registry.links()
         return [
@@ -1158,18 +1158,24 @@ class JobQueue:
             and (self.registry.probing(a.node_id, now) or self.registry.probing(b.node_id, now))
         ]
 
+    @staticmethod
+    def _links_said(pairs: list[tuple[str, str]]) -> tuple[str, dict[str, str]]:
+        """Why a job waits for `pairs`, and the problem that says so (S11)."""
+        said = ", ".join(f"{a} and {b}" for a, b in pairs)
+        return (f"waiting for the links between {said} to be measured",
+                problems.say("job-measures-links", pairs=said))
+
     @guarded
     def _wait_for_links(self, job: Job, pairs: list[tuple[str, str]]) -> Job:
         """Leave `job` admitted while its machines measure `pairs` (S11)."""
-        said = ", ".join(f"{a} and {b}" for a, b in pairs)
-        reason = f"waiting for the links between {said} to be measured"
+        reason, problem = self._links_said(pairs)
         changed = job.reason != reason or job.state is not JobState.ADMITTED
         job.reason = reason
-        job.problem = {"reason": reason, **problems.say("job-measures-links", pairs=said)}
+        job.problem = {"reason": reason, **problem}
         job.state = JobState.ADMITTED
         if changed:
             self._persist(job)
-            log.info("job waits for its links to be measured", job_id=job.job_id, pairs=said)
+            log.info("job waits for its links to be measured", job_id=job.job_id, why=reason)
         return job
 
     @guarded
@@ -1244,6 +1250,11 @@ class JobQueue:
             short, said = self._disk_shortfall(job, plan)
             if short:
                 return no(short, said or None, owed)
+            # As a submission now would: it waits while its links are measured.
+            if pairs := self._links_to_measure(job, plan, now, fresh=True):
+                reason, problem = self._links_said(pairs)
+                return {"fits": True, "waits": True, "reason": reason, "problem": problem,
+                        "plan": plan, "warnings": warnings, "credits": owed}
         return {"fits": True, "waits": False, "reason": "", "problem": None, "plan": plan,
                 "warnings": warnings, "credits": owed}
 
