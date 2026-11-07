@@ -30,6 +30,7 @@
 #[macro_use]
 mod log;
 mod lifetime;
+mod locks;
 mod login;
 mod netif;
 mod probe;
@@ -2035,10 +2036,17 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     let tmp = home().join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
 
+    // Every package at the version and file that was locked (S14), for the
+    // four indexes `index_for` chooses; a `DSCP_TORCH_INDEX` override has no
+    // lock and is installed as before, from the pins alone.
+    let locked = locks::runtime(index);
     status::building(status::BUILD_PHASES[1]);
-    println!("  torch {TORCH_VERSION} from {index}");
-    let spec = format!("torch=={TORCH_VERSION}");
-    pip_install(&py, &[&spec, "--index-url", index], &tmp).map_err(|e| format!("installing torch failed: {e}"))?;
+    println!("  torch {TORCH_VERSION} from {index}{}", if locked.is_some() { ", hash-locked" } else { "" });
+    match &locked {
+        Some(l) => locks::install(&py, l.torch, "torch.lock.txt", index, &tmp),
+        None => pip_install(&py, &[&format!("torch=={TORCH_VERSION}"), "--index-url", index], &tmp),
+    }
+    .map_err(|e| format!("installing torch failed: {e}"))?;
 
     // transformers comes from PyPI, not the torch index, which carries only the
     // torch stack. bitsandbytes and accelerate come with it: QLoRA (D2) is the
@@ -2056,7 +2064,11 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     if want_gpu {
         pkgs.extend([bnb.as_str(), acc.as_str()]);
     }
-    pip_install(&py, &pkgs, &tmp).map_err(|e| format!("installing transformers failed: {e}"))?;
+    match &locked {
+        Some(l) => locks::install(&py, l.full, "runtime.lock.txt", index, &tmp),
+        None => pip_install(&py, &pkgs, &tmp),
+    }
+    .map_err(|e| format!("installing transformers failed: {e}"))?;
 
     // ── the self-check, run before this becomes the runtime ──────────────────
     //

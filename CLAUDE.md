@@ -31,6 +31,7 @@ Every command, with flags: `docs/reference/COMMANDS.md`.
 Full entries: `docs/reference/GOTCHAS.md`. Dated incidents: `docs/reference/INCIDENTS.md`.
 - Always test through `test.sh` (it mounts `daemon/` and `tests/`); after a Dockerfile change, `docker compose build test-torch` first. Otherwise a false green.
 - A new `SUPPORTED_MODEL_TYPES` entry needs a case in `tests/unit/test_architectures.py`.
+- A moved runtime or coordinator pin needs `uv run scripts/ops/lock_runtime.py` and the new `worker/locks/` committed; `cargo test` fails until then.
 - The worker binary carries only `.py`, `.json` and `.txt` from `daemon/` and the trainer (`worker/build.rs`).
 - A new route needs a row in `tests/integration/test_route_owners.py`; a new `cfg` in `worker/src` a declaration in `desktop/src-tauri/Cargo.toml`; a new worker dependency a copy in `worker/fuzz`.
 - The coordination order is one rule in two places: change `daemon/succession.json` first.
