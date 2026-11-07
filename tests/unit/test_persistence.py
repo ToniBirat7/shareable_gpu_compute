@@ -705,3 +705,18 @@ def test_the_coordinator_says_so_once_and_stops(tmp_path):
     assert "Traceback" not in r.stderr, r.stderr[-2000:]
     assert "is damaged" in r.stderr and str(path) in r.stderr
 
+
+
+def test_a_launch_s_checkpoint_interval_survives_a_restart(db):
+    """T14b. One interval for every stage of a launch: a stage that rejoins after
+    the orchestrator restarted must be handed the one its group is running, not
+    the default, or the group could hold no step in common."""
+    store = Store(db)
+    q, job, nodes = running_job(store)
+    job.checkpoint_every = 320
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 11}])
+    store.close()
+
+    restored = JobQueue(WorkerRegistry(), Store(db)).get(job.job_id)
+    assert restored is not None
+    assert restored.checkpoint_every == 320

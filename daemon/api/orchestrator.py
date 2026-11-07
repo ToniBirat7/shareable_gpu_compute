@@ -1193,10 +1193,9 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "span_start": a.span_start,
         "span_end": a.span_end,
         "span_epoch": a.span_epoch,
-        # T14b. What the trainer sizes its checkpoint interval by and cannot
-        # see itself. 0 is "not known", and the trainer keeps its 20 steps.
-        "mtbf_s": a.mtbf_s,
-        "uplink_mb_s": a.uplink_mb_s,
+        # T14b. Here too, or a worker reads its serde default and every
+        # launch checkpoints every 20 steps whatever the job was sized at.
+        "checkpoint_every": a.checkpoint_every,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,

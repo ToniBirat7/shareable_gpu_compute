@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import math
 import os
 import random
 import secrets
@@ -228,6 +229,11 @@ SYNC_DEADLINE_S = 300.0
 # not bind either - the payload is one LoRA adapter, about 1.86 MB, not a model.
 DEFAULT_SYNC_EVERY = 20
 
+# T14b. Steps between checkpoints before anything is measured, and the most a
+# launch's interval grows to, as doublings of it (Daly, `checkpoint_interval`).
+DEFAULT_CHECKPOINT_EVERY = 20
+MAX_CHECKPOINT_DOUBLINGS = 16
+
 # S11. How long a job's first plan waits for its boundaries to be measured:
 # two of the workers' probe rounds (`PROBE_EVERY` in `worker/src/main.rs`).
 LINK_WAIT_S = 120.0
@@ -357,6 +363,10 @@ class Job:
     # every group has to stop at the same step or the ones that did not are
     # averaged in at a different point in their schedule than the ones that did.
     sync_every: int = 0
+    # T14b. Steps between checkpoints, the same for every stage of a launch and
+    # sized when the launch is planned (`_size_checkpoints`): a group is
+    # recoverable only at a step all its stages hold, and the store keeps two.
+    checkpoint_every: int = DEFAULT_CHECKPOINT_EVERY
     # The learning-rate schedule, and how long its decay is (Sprint E).
     #
     # `wsd` by default, and the default is the point: cosine has to be told
@@ -712,6 +722,7 @@ class JobQueue:
                 init=row.get("init") or "pretrained",
                 optimizer=row.get("optimizer") or "adamw",
                 sync_every=row["sync_every"],
+                checkpoint_every=int(row.get("checkpoint_every") or DEFAULT_CHECKPOINT_EVERY),
                 lr_schedule=str(row.get("lr_schedule") or "wsd"),
                 decay_steps=int(row.get("decay_steps") or 0),
                 warmup_steps=int(row.get("warmup_steps") or 0),
@@ -1130,6 +1141,66 @@ class JobQueue:
             job.problem = {}
 
     @guarded
+    def _checkpoint_readings(self, job: Job) -> tuple[float, float]:
+        """What the launch now ending measured, for sizing the next (T14b).
+
+        Seconds per step, as the slowest group's median update, and checkpoint
+        bytes per layer, weights and moments, from the shards the stages last
+        sent. Zeros where nothing has been measured. Read before a re-plan
+        forgets the outgoing stages.
+        """
+        pace = self._group_update_ms(job)
+        step_s = max(pace.values()) / 1000.0 if pace else 0.0
+        if self.store is None or job.plan is None:
+            return step_s, 0.0
+        layers = {s.node_id: s.num_layers for g in job.plan.groups for s in g.stages}
+        sent: dict[str, int] = {}
+        for kind in ("adapter", "optimizer"):
+            for r in self.store.adapter_meta(job.job_id, kind):
+                sent[r["node_id"]] = sent.get(r["node_id"], 0) + int(r["bytes"] or 0)
+        held = [(b, layers[n]) for n, b in sent.items() if layers.get(n, 0) > 0 and b > 0]
+        per_layer = sum(b for b, _ in held) / sum(n for _, n in held) if held else 0.0
+        return step_s, per_layer
+
+    @guarded
+    def _size_checkpoints(self, job: Job, plan: Plan, readings: tuple[float, float]) -> None:
+        """One checkpoint interval for every stage of this launch (T14b).
+
+        Twenty steps for every job wrote a 1-2B stage's weights and moments,
+        gigabytes, faster than Wi-Fi could send them. Daly's optimum from what
+        the last launch measured: the step time, and a checkpoint's cost as
+        the slowest stage's share sent over its measured uplink, against how
+        long the group keeps its machines (`group_mtbf_s`). Decided here and
+        not by each trainer, because stages that chose differently could hold
+        no step in common among the two shards each keeps, and a group is
+        recoverable only at one. A job with an outer sync keeps the default:
+        a resume at a sync takes its moments from the checkpoint before it.
+        A first launch has nothing measured and keeps it too.
+        """
+        step_s, per_layer = readings
+        was = job.checkpoint_every
+        if job.sync_every > 0 or job.mode == "generate" or step_s <= 0 or per_layer <= 0:
+            job.checkpoint_every = DEFAULT_CHECKPOINT_EVERY
+        else:
+            cost_s, mtbf_s = 0.0, math.inf
+            for g in plan.groups:
+                tiers = []
+                for st in g.stages:
+                    report = self.registry.report(st.node_id)
+                    tiers.append(report.tier if report is not None else 2)
+                    mb_s = self.registry.uplink_of(st.node_id)
+                    if mb_s:
+                        cost_s = max(cost_s, per_layer * st.num_layers / (mb_s * 1e6))
+                mtbf_s = min(mtbf_s, group_mtbf_s(tiers))
+            job.checkpoint_every = checkpoint_interval(
+                DEFAULT_CHECKPOINT_EVERY, step_s, cost_s, mtbf_s if math.isfinite(mtbf_s) else 0.0,
+            )
+        if job.checkpoint_every != was:
+            log.info("checkpoint interval sized", job_id=job.job_id,
+                     every=job.checkpoint_every, was=was, step_s=round(step_s, 2),
+                     mb_per_layer=round(per_layer / 1e6, 1))
+
+    @guarded
     def _links_to_measure(
         self, job: Job, plan: Plan, now: float | None = None, *, fresh: bool = False,
     ) -> list[tuple[str, str]]:
@@ -1409,8 +1480,10 @@ class JobQueue:
                     _said(anchor_exc),
                 )
             job.state = JobState.PLANNED
+            readings = self._checkpoint_readings(job)
             self._settle_outgoing(job)
             job.plan = fallback
+            self._size_checkpoints(job, fallback, readings)
             job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
             self._no_longer_waiting(job)
             self._register_stages(job)
@@ -1428,6 +1501,7 @@ class JobQueue:
         if not soft and (unmeasured := self._links_to_measure(job, plan, now)):
             return self._wait_for_links(job, unmeasured)
 
+        readings = self._checkpoint_readings(job)
         self._settle_outgoing(job)
         job.plan = plan
         job.state = JobState.PLANNED
@@ -1447,6 +1521,7 @@ class JobQueue:
         if (job.sync_every <= 0 and job.mode != "generate"
                 and (plan.num_groups > 1 or job.mode == "lora")):
             job.sync_every = DEFAULT_SYNC_EVERY
+        self._size_checkpoints(job, plan, readings)
         warnings = list(plan.warnings)
         if plan.has_unmeasured_links:
             # Worth saying out loud. Spike 1 showed hardware does not predict
@@ -3039,13 +3114,11 @@ class JobQueue:
         # Each stage's current checkpoint and the one before it, newest first.
         # The previous one is what makes `before` answerable at all: the newest
         # is routinely after the spike a rollback is rewinding past.
-        have: dict[str, int] = {}
+        have: dict[str, set[int]] = {}
         for n, rows in self.store.adapter_history(job.job_id).items():
             # A shard at `s` resumes at `s + 1`; at or before `before` is that.
             # One at the spike's own step already took the spiked update.
-            usable = [int(r["step"]) for r in rows if before is None or int(r["step"]) < before]
-            if usable:
-                have[n] = usable[0]
+            have[n] = {int(r["step"]) for r in rows if before is None or int(r["step"]) < before}
         if not job.progress.stages:
             return -1
         # Per group, and the best any *complete* group reached. Requiring every
@@ -3053,11 +3126,18 @@ class JobQueue:
         # group still uploading held the whole job at -1, and `_recover` refuses
         # without a checkpoint. A group that has all its layers is a resumable
         # point whatever the others are doing.
+        #
+        # **At a step every stage of the group holds**, which is what a freeze
+        # can make a model of (`_freeze_streaming`). The lowest of each stage's
+        # newest said "recoverable" where it was not: one stage holding 79 and
+        # 59 and the other 39 alone (its 59 superseded before it was sent)
+        # answered 39, which no freeze can make a model of.
         best = -1
         for nodes in self.groups(job).values():
-            if nodes and all(n in have for n in nodes):
-                # `have` holds shards at or before `before` already.
-                best = max(best, min(have[n] for n in nodes) + 1)
+            if nodes and all(have.get(n) for n in nodes):
+                common = set.intersection(*(have[n] for n in nodes))
+                if common:
+                    best = max(best, max(common) + 1)
 
         # A completed outer sync is a checkpoint too, and a better one (#31,
         # #32). The global weights are the state every group agreed on at that
@@ -3904,10 +3984,12 @@ class JobQueue:
 
         Only those, exactly (D20): recomputed on any other weights an honest
         stage's activation differs, the check fails and its credit is refused.
-        An outer sync's step is the next to run, so the boundary at `step` is
-        what `step` ran on; a frozen checkpoint's is the last step done (T18),
-        so the one at `step - 1` is. One further back is a model the weights
-        have moved on from, and a claim with neither is not challenged.
+        An outer sync's step is the next to run, and so is a frozen
+        checkpoint's since T18, so either at `step` is what `step` ran on. One
+        further back is a model the weights have moved on from, and a claim
+        with neither is not challenged. A file frozen before T18 is labelled
+        with the step done, so its claim goes unchallenged rather than wrongly
+        challenged, which is the safe side.
 
         The frozen step is read without its file, which is the whole model for
         a full-weight job, once per unchecked commitment and under the lock.
@@ -3918,8 +4000,8 @@ class JobQueue:
             state = self.store.sync_meta(job.job_id)
             if state is not None and int(state["outer_step"]) * job.sync_every == step:
                 return step
-        if self.store.resume_step(job.job_id, "adapter") == step - 1:
-            return step - 1
+        if self.store.resume_step(job.job_id, "adapter") == step:
+            return step
         return -1
 
     @guarded
@@ -5524,11 +5606,8 @@ class Assignment:
     span_epoch: int = 0
     # D35. Optimizer updates per step for this stage's group.
     rate: float = 1.0
-    # T14b. What the trainer sizes its checkpoint interval by and cannot see
-    # itself: how long the group is expected to keep all its machines, and
-    # this machine's measured uplink to the coordinator (0 while unmeasured).
-    mtbf_s: float = 0.0
-    uplink_mb_s: float = 0.0
+    # T14b. The launch's checkpoint interval, the same for every stage.
+    checkpoint_every: int = DEFAULT_CHECKPOINT_EVERY
 
 
 # T14b. How long a machine stays in the pool, by tier, for sizing checkpoints
@@ -5536,6 +5615,22 @@ class Assignment:
 # there about 3 hours at a time, a lab machine about 12.
 LAPTOP_MTBF_S = 3 * 3600.0
 MTBF_S = {TIER_LAB: 12 * 3600.0, 2: LAPTOP_MTBF_S}
+
+
+def checkpoint_interval(base: int, step_s: float, cost_s: float, mtbf_s: float) -> int:
+    """Daly's checkpoint interval, in steps, as `base x 2^k` (T14b).
+
+    The first-order optimum is `sqrt(2 x cost x MTBF)`: a checkpoint that
+    costs more, or a group that keeps its machines longer, wants fewer. Never
+    below `base`, which is what an unmeasured launch keeps; on doublings of it
+    so the interval moves in steps worth a log line.
+    """
+    if base <= 0 or step_s <= 0 or cost_s <= 0 or mtbf_s <= 0:
+        return base
+    want = math.sqrt(2.0 * cost_s * mtbf_s) / step_s
+    if want <= base:
+        return base
+    return int(base * 2 ** min(MAX_CHECKPOINT_DOUBLINGS, round(math.log2(want / base))))
 
 
 def group_mtbf_s(tiers: list[int]) -> float:
@@ -6158,7 +6253,6 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
         reports = [registry.report(s.node_id) for s in stages]
         owners = _link_owners(stages, reports, registry.links(), registry.ports())
         measured = registry.paths()
-        mtbf_s = group_mtbf_s([r.tier if r is not None else 2 for r in reports])
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(
@@ -6216,8 +6310,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     # recurring immediately.
                     skip_steps=job.group_skip.get(group.group_id, 0),
                     rate=job.group_rates.get(group.group_id, 1.0),
-                    mtbf_s=mtbf_s,
-                    uplink_mb_s=registry.uplink_of(stage.node_id) or 0.0,
+                    checkpoint_every=job.checkpoint_every,
                 )
             )
     return out

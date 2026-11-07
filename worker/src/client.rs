@@ -423,14 +423,11 @@ pub struct Assignment {
     /// orchestrator that predates it, which is what every step used to be.
     #[serde(default = "default_rate")]
     pub rate: f64,
-    /// T14b. How long this stage's group is expected to keep every machine,
-    /// and this machine's measured uplink to the coordinator; 0 when the
-    /// orchestrator predates them or has not measured the link. The trainer
-    /// sizes its checkpoint interval by them (Daly).
+    /// T14b. Steps between checkpoints, one number for every stage of a
+    /// launch, sized by the orchestrator (Daly). 0 from an orchestrator that
+    /// predates it, which is the 20 every job used.
     #[serde(default)]
-    pub mtbf_s: f64,
-    #[serde(default)]
-    pub uplink_mb_s: f64,
+    pub checkpoint_every: u32,
     /// DiLoCo outer sync interval (#31). 0 is off, and one group has nothing to
     /// average against. From the job for the same reason `eval_every` is: every
     /// stage of every group has to stop on the same step, and the ones that did

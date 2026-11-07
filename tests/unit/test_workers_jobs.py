@@ -19,9 +19,11 @@ from daemon.node.workers import PROBING_S, WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
     LINK_WAIT_S,
+    MAX_CHECKPOINT_DOUBLINGS,
     JobQueue,
     JobState,
     assignments_for_plan,
+    checkpoint_interval,
     group_mtbf_s,
     problem_now,
 )
@@ -640,27 +642,74 @@ def test_a_group_keeps_its_machines_as_long_as_its_departure_rates_allow():
     assert group_mtbf_s([1, 1, 1]) == pytest.approx(4 * hour)
 
 
-def test_every_stage_is_told_what_sizes_its_checkpoints():
-    """T14b. The trainer sizes its checkpoint interval from its own step time
-    and checkpoint, and from two things only the coordinator knows: how long
-    the group keeps its machines, and this machine's measured uplink."""
+def test_a_checkpoint_interval_is_daly_s_on_doublings_of_twenty():
+    """T14b. Twenty steps for every job wrote a 1-2B stage's weights and moments,
+    gigabytes, faster than Wi-Fi could send them. Daly: sqrt(2 x cost x MTBF)."""
+    hour = 3600.0
+    # A 2 MB adapter sent in 0.02 s on a 1 s step: about 21 steps; stays 20.
+    assert checkpoint_interval(20, 1.0, 0.02, 3 * hour) == 20
+    assert checkpoint_interval(20, 1.0, 0.1, 3 * hour) == 40
+    # A 1B pre-train stage: 5 GB at 25 MB/s, a 5 s step, two laptops (1.5 h).
+    assert checkpoint_interval(20, 5.0, 205.0, 1.5 * hour) == 320
+    # Unmeasured: the interval it starts with.
+    assert checkpoint_interval(20, 0.0, 205.0, hour) == 20
+    assert checkpoint_interval(20, 5.0, 0.0, hour) == 20
+    assert checkpoint_interval(20, 5.0, 205.0, 0.0) == 20
+    assert checkpoint_interval(20, 1e-3, 1e6, 1e9) == 20 * 2 ** MAX_CHECKPOINT_DOUBLINGS
+
+
+def test_a_launch_s_readings_are_its_step_time_and_checkpoint_size(tmp_path):
+    """T14b. What the next launch is sized from: the slowest group's step, and
+    weights plus moments per layer from the shards the stages last sent."""
+    from daemon.store.sqlite import Store
+
     reg = WorkerRegistry()
-    for i in range(4):
-        reg.register(WorkerReport(node_id=f"lab{i}", tier=1, vram_free_gb=8.0,
-                                  host=f"10.0.0.{i}"), at=0.0)
-    t = 0.0
-    for i in range(4):
-        t = beat(reg, f"lab{i}", count=10)
-    all_links(reg)
-    reg.record_upload("lab0", 10_000_000, 4.0)
-    q = JobQueue(reg)
-    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.2), dtype="bfloat16"), now=t)
-    got = assignments_for_plan(job, reg)
-    assert got
-    for a in got:
-        size = sum(1 for b in got if b.group_id == a.group_id)
-        assert a.mtbf_s == pytest.approx(12 * 3600.0 / size)
-        assert a.uplink_mb_s == (pytest.approx(2.5) if a.node_id == "lab0" else 0.0)
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8), mode="pretrain"), now=t)
+    assert job.state is JobState.PLANNED and job.checkpoint_every == 20, "a first launch"
+    assert q._checkpoint_readings(job) == (0.0, 0.0)  # noqa: SLF001
+    stages = {s.node_id: s for g in job.plan.groups for s in g.stages}
+    for n in stages:
+        q.record_progress(job, n, [{"event": "step", "step": 3, "ms": 5000.0}])
+        for kind in ("adapter", "optimizer"):
+            q.store.put_adapter(job.job_id, n, b"x" * (100 * stages[n].num_layers),
+                                tensors=1, rank=0, alpha=0, targets="", step=3, kind=kind,
+                                at=t)
+    step_s, per_layer = q._checkpoint_readings(job)  # noqa: SLF001
+    assert step_s == pytest.approx(5.0)
+    assert per_layer == pytest.approx(200.0)
+
+
+def test_every_stage_of_a_launch_is_sized_alike_from_the_last(tmp_path, monkeypatch):
+    """T14b. One interval for the whole launch, in every assignment: stages that
+    chose their own could hold no step in common among the two shards the
+    store keeps of each, and a group is recoverable only at one."""
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8), mode="pretrain"), now=t)
+    assert job.sync_every == 0
+    # 250 MB a layer over 2.5 MB/s, a 5 s step, two lab machines (6 h).
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    for n in ("lab0", "lab1"):
+        reg.record_upload(n, 10_000_000, 4.0)
+    job = q.plan(job, now=t)
+    assert job.checkpoint_every > 20
+    every = {a.checkpoint_every for a in assignments_for_plan(job, reg)}
+    assert every == {job.checkpoint_every}
+    # A job that syncs keeps one per sync interval, whatever was measured.
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "p.db")))
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    for n in ("lab0", "lab1"):
+        reg.record_upload(n, 10_000_000, 4.0)
+    lora = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    lora = q.plan(lora, now=t)
+    assert lora.sync_every > 0 and lora.checkpoint_every == 20
 
 
 def _two_labs_one_pipeline() -> tuple[WorkerRegistry, JobQueue, float]:

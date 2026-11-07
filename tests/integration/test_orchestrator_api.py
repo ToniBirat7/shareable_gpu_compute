@@ -559,8 +559,8 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
 
 async def test_what_sizes_a_stage_s_checkpoints_reaches_the_worker(client):
     """T14b. On the Assignment and in the worker's struct, and missed here at
-    first: the trainer kept 20 steps on a two-machine pre-train because the
-    reply this route builds by hand did not carry them (netns_pair, 2026-11-07)."""
+    first: a worker reads its serde default for what this reply, built by
+    hand, does not carry (netns_pair, 2026-11-07)."""
     ids = [f"lab{i}" for i in range(4)]
     for n in ids:
         await enrol(client, n, 1)
@@ -572,8 +572,7 @@ async def test_what_sizes_a_stage_s_checkpoints_reaches_the_worker(client):
     assert body["plan"]["assignments"], body
     a = (await client.get("/api/v1/workers/lab0/assignment")).json()
     assert a["assigned"]
-    assert a["mtbf_s"] > 0
-    assert a["uplink_mb_s"] == 0.0, "nothing has timed lab0's link yet"
+    assert a["checkpoint_every"] == 20, "a first launch has measured nothing"
 
 
 async def test_a_job_s_optimiser_and_adapter_reach_the_assignment_and_survive_a_restart(
