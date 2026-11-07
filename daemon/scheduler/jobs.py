@@ -2026,6 +2026,25 @@ class JobQueue:
         self._persist(job, progress=True)
         return job
 
+    @guarded
+    def explain(self, job: Job, reason: str) -> Job:
+        """A rejected job's reason, restated with what led to it (I22).
+
+        Recovery re-plans a job whose stage failed, and when nothing is left
+        that can hold it, `plan` rejects it with the re-plan's reason: on
+        2026-11-07 a 7B refused by one stage for its attention (I18) was
+        recorded as "the pool offers only 11.65 GB across 1 peers", and the
+        error that caused it was in the log alone. The state does not change;
+        the record does.
+        """
+        if job.state is not JobState.REJECTED:
+            return job
+        job.reason = reason
+        if job.problem:
+            job.problem["reason"] = reason
+        self._persist(job, progress=True)
+        return job
+
     @staticmethod
     def _apply(job: Job, node_id: str, event: dict[str, object]) -> bool:
         """One event, counted out rather than fatal if it is malformed.

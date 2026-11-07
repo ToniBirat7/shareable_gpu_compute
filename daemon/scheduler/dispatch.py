@@ -1389,13 +1389,17 @@ class Dispatcher:
             return self._hibernate(job, t, report, replanned.reason)
         if replanned.state is not JobState.PLANNED:
             # Rejected: there is nothing left that can hold the job. It has
-            # already recorded why, and that reason is more useful than the
-            # stall that led here.
+            # recorded the re-plan's reason, which for a stall is the useful
+            # one; for a stage's error it hid the cause (I22: a 7B refused by
+            # one stage was recorded as "the pool offers only 11.65 GB across
+            # 1 peers"), so the record carries both.
             log.error(
                 "recovery found nothing left that can hold the job",
                 job_id=job.job_id, state=replanned.state.value,
                 reason=replanned.reason, why=why,
             )
+            if replanned.state is JobState.REJECTED and replanned.reason:
+                self.queue.explain(job, f"{replanned.reason}, after {why}")
             # Recorded, not only logged. `True` here means "handled", which
             # stops `_tend_running` from also failing the job - and it used to
             # mean the report went back empty, so `GET /dispatcher` said nothing

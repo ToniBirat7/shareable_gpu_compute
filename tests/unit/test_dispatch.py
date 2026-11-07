@@ -458,6 +458,23 @@ def test_the_dispatcher_reports_a_job_it_rejected_rather_than_going_quiet():
     assert "nothing left" in dict(report.failed)[job.job_id]
 
 
+def test_a_job_rejected_after_a_stage_error_records_the_error():
+    """G6, 2026-11-07: a 7B was refused by one stage for its attention (I18),
+    recovery re-planned it onto the one machine left, and the job's record
+    said "the pool offers only 11.65 GB across 1 peers". The cause was in the
+    log's `why` alone (I22)."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    d.tick(now=300.0)
+    beat(reg, ids, upto=400.0, start=300.0)
+    q.record_progress(job, nodes[0],
+                      [{"event": "error", "error": "GenerateError: sliding-window"}], at=400.0)
+    report = d.tick(now=400.0)
+
+    assert job.state is JobState.REJECTED, (job.state, job.reason)
+    assert "nothing left" in job.reason and "GenerateError: sliding-window" in job.reason
+    assert "GenerateError: sliding-window" in dict(report.failed)[job.job_id]
+
+
 def test_restarts_are_bounded():
     """A pool that keeps losing machines is telling you something, and a job
     that restarts forever burns GPUs making the same progress over and over."""
