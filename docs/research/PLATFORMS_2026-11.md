@@ -75,7 +75,8 @@ Each is done when it runs on the platform itself: a CI runner for Windows and ma
    Systemd as today on Linux; never at boot on node-a (owner rule).
    Not yet: a coordinator kept running on Windows.
 6. **The desktop app on Windows and macOS**: a sidecar per OS built in CI (not yet); `CREATE_NO_WINDOW` on every spawn and the share controls hidden behind `no-nvidia-here`, with a `no-gpu` row in the states table the window and the tray read (done 2026-11-07).
-7. **Guards off Linux**: battery (`GetSystemPowerStatus`, `pmset`), full screen (`SHQueryUserNotificationState`), a Job Object so the trainer dies with the agent on Windows.
+7. **Guards off Linux** (done for Windows 2026-11-07; a Mac never trains, so it needs none): battery from `GetSystemPowerStatus`, full screen from `SHQueryUserNotificationState`, and a job object that ends every process the agent started when the agent ends (`worker/src/lifetime.rs`).
+   A release the agent aligns to now starts beside it on Windows, where there is no exec, instead of asking the person to start the agent again.
 8. **A real Windows laptop with an NVIDIA card**, the step no runner can take: a LoRA job and a chat across it and node-a.
 
 ## 6. Sources

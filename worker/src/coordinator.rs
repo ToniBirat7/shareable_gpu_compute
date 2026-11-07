@@ -797,6 +797,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
+        // No exec on Windows: the orchestrator is a child, and ends with this.
+        crate::lifetime::hold_children();
         let status = cmd.status().map_err(|e| format!("could not start {}: {e}", py.display()))?;
         if status.success() {
             Ok(())

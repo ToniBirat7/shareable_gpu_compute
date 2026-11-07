@@ -70,7 +70,14 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Whether a process is running (`release::alive`): OpenProcess and its exit
 # code. Already in the tree through tokio, socket2 and netdev.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
 
 # `fuzzing` is what cargo-fuzz sets when `worker/fuzz` builds these sources.
 [lints.rust]

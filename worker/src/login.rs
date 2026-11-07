@@ -199,8 +199,11 @@ pub fn detach(exe: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        cmd.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0000_0200);
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: a console no one sees,
+        // which every python and nvidia-smi the agent starts shares. Not
+        // DETACHED_PROCESS, which Windows lets win over CREATE_NO_WINDOW: an
+        // agent with no console at all opens a new window for each of those.
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
     }
     let logs = crate::home().join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;

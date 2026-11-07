@@ -29,6 +29,7 @@
 
 #[macro_use]
 mod log;
+mod lifetime;
 mod login;
 mod netif;
 mod probe;
@@ -2393,8 +2394,20 @@ fn align_to(base: &str, version: &str) -> String {
     }
     #[cfg(not(unix))]
     {
-        let _ = exe;
-        format!("aligned to {version}; start the agent again to run it")
+        // No exec here: the release starts beside this one, outside its job,
+        // and this one ends. Aligning happens before work or while idle, so
+        // nothing it runs is stopped by that.
+        let mut cmd = Command::new(&exe);
+        cmd.args(std::env::args_os().skip(1))
+            .env("DSCP_ALIGNED_TO", version)
+            .env("DSCP_ALIGNED_FROM", env!("CARGO_PKG_VERSION"));
+        match lifetime::outlives_us(&mut cmd, 0) {
+            Ok(_) => {
+                println!("  started again as {version}");
+                std::process::exit(0)
+            }
+            Err(e) => format!("aligned to {version}, and could not start it ({e}); start the agent again"),
+        }
     }
 }
 
@@ -2405,6 +2418,8 @@ fn agent() -> Result<(), String> {
     let joined = pool::load(&home());
     // The same folders on every machine, before anything is put in one (D37).
     storage::ensure(&home())?;
+    // On Windows, whatever this agent starts ends with it (`lifetime.rs`).
+    lifetime::hold_children();
     if let Some(why) = client::card_missing() {
         return Err(why);
     }
