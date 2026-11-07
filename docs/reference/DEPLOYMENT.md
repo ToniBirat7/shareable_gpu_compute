@@ -490,6 +490,9 @@ cp "/run/media/tonibirat/New Volume/dscp/target-desktop/release/bundle/deb/DSCP_
 
 Upload every file in `dist/`.
 
+With `DSCP_RELEASE_RUN=<run id>` the Linux binary is taken from that `release-build.yml` run instead of built here, and the script refuses unless the run built `HEAD` exactly.
+So commit nothing between the dispatch and the second pass: on 2026-11-07 a docs commit in between was refused as "not a finished release-build of 715383ff", and had to be parked on a branch and the pass rerun.
+
 Builds static, refuses to continue if the result is dynamic, writes `dist/` with
 the binary, the installer, `SHA256SUMS` and `SHA256SUMS.sig`, and smoke-tests
 the binary with `doctor` before anyone downloads it.

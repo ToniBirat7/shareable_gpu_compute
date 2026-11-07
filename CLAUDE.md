@@ -16,7 +16,7 @@ Every command, with flags: `docs/reference/COMMANDS.md`.
 - Pages: after `cd dashboard && DSCP_EXPORT=1 npx next build`, `uv run --extra dev pytest tests/integration/test_pages.py` on the host (Chromium against a demo pool; skipped in the test image). A dashboard defect is red there first.
 - Worker: `cd worker && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` (always from `worker/`: its `.cargo/config.toml` sets the target dir).
 - Coordinator and join, end to end: `./tests/integration/test_coordinator.sh`.
-- Windows and macOS (D40): only on a runner, `gh workflow run ci.yml --ref <branch> -f platform=windows+macos`; the other platforms' release binaries come from `release-build.yml`, taken by `DSCP_RELEASE_RUN=<run id> ./scripts/ops/release.sh`.
+- Windows and macOS (D40): only on a runner, `gh workflow run ci.yml --ref <branch> -f platform=windows+macos`; the other platforms' release binaries come from `release-build.yml`, taken by `DSCP_RELEASE_RUN=<run id> ./scripts/ops/release.sh` (commit nothing between the dispatch and the final pass: the run must have built HEAD).
 - Two machines in namespaces: `uv run scripts/ops/netns_pair.py --scenario pipeline|sync|reach`; `netns_pilot.py` after any scheduler, barrier or credit change (`--takeover` after any change to D37).
 
 ## Strict rules

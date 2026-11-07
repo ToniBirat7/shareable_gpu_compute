@@ -58,6 +58,7 @@ Fixed on `claude/windows` and `claude/multiplatform` the same day: start at logi
 - **Windows downloads**: PowerShell's `irm | iex` writes no Mark of the Web, so SmartScreen does not stop the installer it runs; the `.exe` it installs is still checked against the release key, as on Linux.
 - **macOS**: `curl | sh` sets no quarantine, so the CLI installs without notarization; the app as a `.dmg` needs Developer ID signing and notarization, an Apple account the project does not have yet.
   Login items are a LaunchAgent (`~/Library/LaunchAgents`, `launchctl bootstrap gui/<uid>`).
+  A home on an external drive (the owner's Mac, 2026-11-07): launchd itself cannot open a `StandardOutPath` there, even once the program has Full Disk Access, so the plist carries `DSCP_LOG_TO` and the program opens its own log; and without Full Disk Access a program launchd starts cannot write the drive at all, which `service install` finds out with a probe job before it writes any agent (`mac-background-denied`).
 - **Hybrid laptops**: asking a sleeping NVIDIA card anything wakes it for seconds; a laptop's card is asked rarely, and on Linux its PCI power state is read first.
 - **Jetson**: no `nvidia-smi` before JetPack 6, NVML not on Orin, and wheels from NVIDIA's Jetson index rather than PyTorch's; it is told it cannot lend yet, by `/etc/nv_tegra_release`.
 - **Static binaries**: the Linux worker is static glibc and calls `nvidia-smi` rather than loading NVML, which a static binary cannot do; keep it that way.
