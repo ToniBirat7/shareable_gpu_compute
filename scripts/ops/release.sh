@@ -135,11 +135,17 @@ mkdir -p "$DIST"
 cp "$BIN" "$DIST/$ASSET"
 chmod +x "$DIST/$ASSET"
 cp scripts/install.sh "$DIST/install.sh"
+# The Windows installer carries the key as the 32 bytes the binary does
+# (D40), filled in here from the committed copy rather than kept as a fourth.
+key_hex=$(tr -d ' \n' < "$PUB_HEX")
+printf '%s' "$key_hex" | grep -Eq '^[0-9a-f]{64}$' || { echo "$PUB_HEX is not a 32-byte key" >&2; exit 1; }
+sed "s/__DSCP_RELEASE_KEY_HEX__/$key_hex/" scripts/install.ps1 > "$DIST/install.ps1"
+grep -q "'$key_hex'" "$DIST/install.ps1" || { echo "the key did not land in install.ps1" >&2; exit 1; }
 
 # The desktop package (D31) rides the same signature when it has been built.
 # It embeds this worker, so build it after this script, copy the .deb into
 # dist/ as dscp-desktop_<v>_amd64.deb, and run this script again.
-(cd "$DIST" && sha256sum "$ASSET" install.sh $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
+(cd "$DIST" && sha256sum "$ASSET" install.sh install.ps1 $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
 
 # ── sign ─────────────────────────────────────────────────────────────────────
 # Only SHA256SUMS is signed. It names every asset by digest, so one signature
