@@ -1,6 +1,6 @@
 # DSCP - Decentralized Shareable Compute Protocol
 
-Pools a university's idle GPUs (lab workstations + student laptops) for distributed training; Nvidia first, Apple Silicon in v2.
+Pools a university's idle GPUs (lab workstations + student laptops) for distributed training; NVIDIA cards only, on Linux and Windows, every CPU; a Mac installs and coordinates but never trains (D40).
 **Start at [`docs/README.md`](docs/README.md)**, the index of every document. `docs/DECISIONS.md` is the authority: anything that contradicts it is stale.
 
 ## Direction
