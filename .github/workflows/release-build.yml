@@ -103,7 +103,7 @@ jobs:
           bin="out/${{ matrix.asset }}"
           case "${{ matrix.target }}" in
             aarch64-unknown-linux-gnu)
-              file "$bin" | tee /dev/stderr | grep -q "statically linked"
+              file "$bin" | tee /dev/stderr | grep -qE "statically linked|static-pie linked"
               qemu-aarch64 "$bin" version ;;
             x86_64-pc-windows-msvc)
               "$bin" version

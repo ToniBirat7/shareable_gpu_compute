@@ -32,6 +32,8 @@ Training from scratch stays on the roadmap and is bounded: ~350M in ~12 hours, ~
 
 ## D3. Nvidia first, Apple Silicon in v2
 
+**Superseded by D40 (2026-11-07):** NVIDIA only on every platform; a Mac installs and coordinates but never trains.
+
 **Decided.** v1 targets CUDA. Macs are not first-class participants in v1.
 
 Why: it removes the single largest source of engine risk and keeps PyTorch viable, since PyTorch's Mac path is MPS and no LibTorch ships with it.
@@ -1305,6 +1307,21 @@ What it loses is what collecting would have lost too: the outer momentum, which 
 Built 2026-10-07 (`reference/API.md`, *A large job's weights at a stand-in*; `test_a_close_without_the_global_weights_here_is_the_groups_mean`).
 
 **Revisit if:** a takeover finds groups that disagree on the step they were last served often enough to matter (the lowest common step is then older than the last close); or a job with outer momentum is common, which would make the buffer worth a mirror of its own.
+
+---
+
+## D40. NVIDIA cards only, on every OS and CPU; every machine installs
+
+**Decided 2026-11-07**, by the owner: "make everywhere compatible, Mac, Windows, Linux, every OS ... Mac does not have Nvidia graphics cards, and should be limited to nvidia GPUs only for every architecture (auto detection and zero setup burden)".
+
+**What is decided:**
+- Training and serving run on NVIDIA cards only, on Linux and Windows, x86_64 and aarch64. No Apple, AMD or Intel GPU path is planned: D3's "Apple Silicon in v2" is withdrawn.
+- Every machine installs with one command and nothing to configure. One without an NVIDIA card (every Mac, Windows on Arm, a desktop with another vendor's card) is told in one sentence that it cannot lend a GPU and what it can do: coordinate a pool, run the app, chat with the pool's models, submit jobs.
+- The torch build a machine installs is chosen from its OS, its card and its driver, and every machine of a pool runs one torch version.
+
+Why: the cohort's training cards are NVIDIA (`REQUIREMENTS.md`), PyTorch's only training path that every platform shares is CUDA, and an MPS or ROCm path would be a second engine to keep correct (D14's tolerance holds only when the operator implementations match). A Mac is still the machine many people in a department own, so it must still be a first-class member of a pool in every role but one.
+
+The matrix, the audit of the code against it, and the order the gaps close in: `research/PLATFORMS_2026-11.md`.
 
 ---
 

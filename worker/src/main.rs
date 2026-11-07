@@ -29,6 +29,8 @@
 
 #[macro_use]
 mod log;
+mod lifetime;
+mod login;
 mod netif;
 mod probe;
 
@@ -70,7 +72,7 @@ use std::time::{Duration, Instant};
 /// laptops. It used to be one developer's external drive, which is a fine
 /// default for exactly one machine and wrong for every other one.
 fn default_home() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = user_home().unwrap_or_else(|| PathBuf::from("."));
     // The cards after the first (O15) each keep a home of their own, since a
     // home holds one machine's key, one pool.json and one status: two workers
     // sharing it would be one worker twice.
@@ -163,14 +165,35 @@ fn python_path_in(runtime: &Path) -> PathBuf {
     // Sorted so the answer does not depend on directory order.
     candidates.sort();
     for dir in &candidates {
-        let py = dir.join("bin/python3");
+        let py = python_in(dir);
         if py.exists() {
             return py;
         }
     }
     // Nothing provisioned yet. Name the path provisioning will create, so the
     // error a caller prints tells them where to look.
-    runtime.join("py312/bin/python3")
+    python_in(&runtime.join("py312"))
+}
+
+/// The person's own folder: `HOME`, and on Windows, which sets no `HOME`,
+/// `USERPROFILE`. Without the second a Windows machine kept everything in
+/// `.dscp` under whatever folder the command was run from.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// The interpreter of the Python installed at `dir`. On Unix `bin/python3`,
+/// standalone and venv alike. On Windows the standalone build keeps
+/// `python.exe` at its root and a venv keeps it under `Scripts`.
+pub(crate) fn python_in(dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let root = dir.join("python.exe");
+        if root.exists() {
+            return root;
+        }
+        return dir.join("Scripts").join("python.exe");
+    }
+    dir.join("bin").join("python3")
 }
 
 // ─────────────────── CUDA wheel selection ───────────────────
@@ -215,9 +238,39 @@ fn torch_index() -> (String, String) {
     if let Ok(custom) = std::env::var("DSCP_TORCH_INDEX") {
         return (custom, "DSCP_TORCH_INDEX override".into());
     }
-    let driver = driver_version();
+    index_for(std::env::consts::OS, compute_capability(), driver_version())
+}
+
+/// Whether a wheel index is a CUDA build: `.../whl/cu126`, `cu129`, `cu130`.
+/// It listed the first two by name, so a cu130 runtime would have been
+/// checked as a CPU one and never asked to run a matmul on the card.
+fn is_cuda_index(index: &str) -> bool {
+    let last = index.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    last.strip_prefix("cu").is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The first driver that runs the cu130 build on Windows (CUDA 13.0 GA).
+const CU130_WINDOWS_DRIVER: (u32, u32) = (580, 88);
+
+/// `torch_index` for a machine running `os` with this card and driver.
+fn index_for(os: &str, cc: Option<f64>, driver: Option<(u32, u32)>) -> (String, String) {
     let shown = driver.map(client::driver_words).unwrap_or_default();
-    match (compute_capability(), driver) {
+    match (cc, driver) {
+        // Blackwell on Windows: cu129 publishes no Windows wheel of the pinned
+        // torch (2.13.0 is there for Linux only), so pip found nothing to
+        // install on an RTX 50 laptop. cu130 has it on every platform, the
+        // same torch, and wants a 580 driver.
+        (Some(cc), Some(v)) if cc >= 10.0 && os == "windows" && v >= CU130_WINDOWS_DRIVER => (
+            "https://download.pytorch.org/whl/cu130".into(),
+            format!("sm_{} on Windows needs cu130 for this torch version (driver {shown})", (cc * 10.0).round() as u32),
+        ),
+        (Some(cc), Some(_)) if cc >= 10.0 && os == "windows" => (
+            "https://download.pytorch.org/whl/cpu".into(),
+            format!(
+                "sm_{} on Windows needs driver 580.88 or newer, and this one is {shown}; update it to contribute GPU",
+                (cc * 10.0).round() as u32
+            ),
+        ),
         // Blackwell and anything newer. cu128 is the first build carrying
         // sm_120, but cu129 is the first that also has the torch version this
         // pool is pinned to: cu128 stops at 2.11.0 while cu126 and cu129 both
@@ -1501,19 +1554,54 @@ fn watch_seal() {
 /// relocatable build, pinned by digest. A machine then needs no Python of its
 /// own, and every machine of a pool runs the same interpreter rather than
 /// whichever its distribution happened to ship.
-const CPYTHON: &str = "cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only.tar.gz";
-const CPYTHON_URL: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20261003/cpython-3.12.15%2B20261003-x86_64-unknown-linux-gnu-install_only.tar.gz";
-const CPYTHON_SHA256: &str = "f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d9db3900bee03c5";
+const CPYTHON_RELEASE: &str = "20261003";
+const CPYTHON_VERSION: &str = "3.12.15";
+/// Each platform this binary is built for, by Rust's name for its OS and CPU,
+/// with python-build-standalone's name for it and the digest its release's
+/// `SHA256SUMS` gives. A Mac and a Windows on Arm machine train nothing (no
+/// NVIDIA card), and still need a Python to coordinate a pool.
+const CPYTHONS: [(&str, &str, &str, &str); 6] = [
+    ("linux", "x86_64", "x86_64-unknown-linux-gnu", "f937814031eab4698ca6d07ec606ede1825768f3f3e99af76d9db3900bee03c5"),
+    (
+        "linux",
+        "aarch64",
+        "aarch64-unknown-linux-gnu",
+        "95c01982c9fcb9d95b0acfdb5eb8a6e0099dd11edf062314a474228d93f2b765",
+    ),
+    ("windows", "x86_64", "x86_64-pc-windows-msvc", "4b6f0beebbb695a0f3ea237b8c3eaa5bd424f47a7bc25b2fbe3a43390c770f08"),
+    (
+        "windows",
+        "aarch64",
+        "aarch64-pc-windows-msvc",
+        "2de96a340fecdabe215094345ed3aea1b473e858bd098360f2253299e18f24d2",
+    ),
+    ("macos", "x86_64", "x86_64-apple-darwin", "a8fd7a91852f19b6d959793ef41fad048631ccb2a334a9ecdf573255298f7978"),
+    ("macos", "aarch64", "aarch64-apple-darwin", "316a463172740e71d8dca1f2730784e325f3f720941137b5d674d5801a632213"),
+];
+
+/// The pinned CPython for `os` and `arch`: its file name, where it is
+/// published, and its digest. None on a platform it is not built for.
+fn cpython_for(os: &str, arch: &str) -> Option<(String, String, &'static str)> {
+    let (_, _, triple, sha) = CPYTHONS.iter().find(|(o, a, _, _)| *o == os && *a == arch)?;
+    let file = format!("cpython-{CPYTHON_VERSION}+{CPYTHON_RELEASE}-{triple}-install_only.tar.gz");
+    let url = format!(
+        "https://github.com/astral-sh/python-build-standalone/releases/download/{CPYTHON_RELEASE}/{}",
+        file.replace('+', "%2B")
+    );
+    Some((file, url, sha))
+}
 
 /// Unpack the pinned CPython at `staged`, an empty folder to be: fetched once
 /// into `pip-cache` (a cache: clearing it costs one download), checked against
 /// its digest, and made a private interpreter pip may install into.
 fn standalone_python(staged: &Path, pool: Option<&str>) -> Result<(), String> {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let pinned = cpython_for(os, arch).ok_or_else(|| format!("no standalone Python is pinned for {os} on {arch}"))?;
     let cache = home().join("pip-cache");
     std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
-    let tarball = cache.join(CPYTHON);
-    if release::digest_file(&tarball).ok().as_deref() != Some(CPYTHON_SHA256) {
-        fetch_python(&cache, &tarball, pool)?;
+    let tarball = cache.join(&pinned.0);
+    if release::digest_file(&tarball).ok().as_deref() != Some(pinned.2) {
+        fetch_python(&cache, &tarball, pool, &pinned)?;
     }
     std::fs::create_dir_all(staged).map_err(|e| format!("cannot create {}: {e}", staged.display()))?;
     // The archive holds one folder, `python/`, which becomes the stage itself.
@@ -1535,28 +1623,41 @@ fn standalone_python(staged: &Path, pool: Option<&str>) -> Result<(), String> {
             let _ = std::fs::remove_file(&found);
         }
     }
-    Ok(())
+    // Unpacked is not running: a build for another CPU unpacks as well as the
+    // right one. Asked here, the venv fallback still has its turn.
+    let py = python_in(staged);
+    match Command::new(&py).arg("--version").output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(format!("{} does not start: {}", py.display(), String::from_utf8_lossy(&out.stderr).trim())),
+        Err(e) => Err(format!("{} does not start: {e}", py.display())),
+    }
 }
 
 /// The pinned CPython into `tarball`: from the pool's coordinator first, which
 /// holds the one it built on, so thirty laptops in a room fetch it from the
 /// room; else from where it is published. Trusted for its digest only, so
 /// where it came from does not matter.
-fn fetch_python(cache: &Path, tarball: &Path, pool: Option<&str>) -> Result<(), String> {
-    let part = cache.join(format!(".{CPYTHON}.{}.part", std::process::id()));
-    let from_pool = pool.map(|p| format!("{p}/api/v1/runtime/{}", CPYTHON.replace('+', "%2B")));
+fn fetch_python(
+    cache: &Path,
+    tarball: &Path,
+    pool: Option<&str>,
+    (file, url, sha): &(String, String, &'static str),
+) -> Result<(), String> {
+    let (want, published) = (*sha, url.as_str());
+    let part = cache.join(format!(".{file}.{}.part", std::process::id()));
+    let from_pool = pool.map(|p| format!("{p}/api/v1/runtime/{}", file.replace('+', "%2B")));
     let mut why = Vec::new();
-    for (url, said) in from_pool.iter().map(|u| (u.as_str(), "the pool")).chain([(CPYTHON_URL, "GitHub")]) {
-        println!("  fetching Python 3.12 from {said} (67 MB, once per machine)");
+    for (url, said) in from_pool.iter().map(|u| (u.as_str(), "the pool")).chain([(published, "GitHub")]) {
+        println!("  fetching Python {CPYTHON_VERSION} from {said} (about 70 MB, once per machine)");
         let client =
             if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
         let fetched =
             client.and_then(|c| release::download_to(&c, url, &part)).and_then(|_| release::digest_file(&part));
         match fetched {
-            Ok(got) if got == CPYTHON_SHA256 => {
+            Ok(got) if got == want => {
                 return std::fs::rename(&part, tarball).map_err(|e| format!("cannot keep {}: {e}", tarball.display()));
             }
-            Ok(got) => why.push(format!("{said}'s copy hashes to {got}, not {CPYTHON_SHA256}")),
+            Ok(got) => why.push(format!("{said}'s copy hashes to {got}, not {want}")),
             Err(e) => why.push(format!("{said}: {e}")),
         }
         let _ = std::fs::remove_file(&part);
@@ -1569,7 +1670,7 @@ fn fetch_python(cache: &Path, tarball: &Path, pool: Option<&str>) -> Result<(), 
 /// platform it is not built for). Says which.
 fn python_at(staged: &Path, pool: Option<&str>) -> Result<String, String> {
     let standalone = match standalone_python(staged, pool) {
-        Ok(()) => return Ok("Python 3.12.15, standalone".into()),
+        Ok(()) => return Ok(format!("Python {CPYTHON_VERSION}, standalone")),
         Err(e) => {
             let _ = std::fs::remove_dir_all(staged);
             e
@@ -1719,7 +1820,12 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
             return Err("interrupted by shutdown".into());
         }
         let mut cmd = Command::new(py);
-        cmd.args(&base).env("PIP_CACHE_DIR", home().join("pip-cache")).env("TMPDIR", tmp);
+        // TMPDIR is what Python reads first on Unix; Windows reads TEMP and TMP.
+        cmd.args(&base)
+            .env("PIP_CACHE_DIR", home().join("pip-cache"))
+            .env("TMPDIR", tmp)
+            .env("TEMP", tmp)
+            .env("TMP", tmp);
         cmd.stderr(Stdio::piped());
         dies_with_us(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("pip failed to start: {e}"))?;
@@ -1856,7 +1962,7 @@ fn build_runtime(staged: &Path, index: &str, want_gpu: bool, pool: Option<&str>)
     let from = python_at(staged, pool)?;
     println!("  building a runtime on {from}");
 
-    let py = staged.join("bin/python3");
+    let py = python_in(staged);
 
     // pip unpacks each wheel before installing it, and the CUDA wheel set is
     // several gigabytes. The default /tmp is tmpfs on most Linux desktops, so
@@ -1978,7 +2084,7 @@ fn provision() -> Result<(), String> {
 /// `provision`, fetching what the pool at `pool` can hand on from there.
 fn provision_from(pool: Option<&str>) -> Result<(), String> {
     let (index, why) = torch_index();
-    let want_gpu = index.ends_with("cu126") || index.ends_with("cu129");
+    let want_gpu = is_cuda_index(&index);
 
     let py = python_path();
     if py.exists() && runtime_ready(&py, want_gpu) {
@@ -2019,7 +2125,7 @@ fn provision_from(pool: Option<&str>) -> Result<(), String> {
             // every shebang would name a directory that no longer exists.
             release::rewrite_shebangs(&staged.join("bin"), &staged, &target);
             release::replace_atomically(&staged, &target)?;
-            println!("  runtime ready at {}", target.join("bin/python3").display());
+            println!("  runtime ready at {}", python_in(&target).display());
             Ok(())
         }
     }
@@ -2344,8 +2450,20 @@ fn align_to(base: &str, version: &str) -> String {
     }
     #[cfg(not(unix))]
     {
-        let _ = exe;
-        format!("aligned to {version}; start the agent again to run it")
+        // No exec here: the release starts beside this one, outside its job,
+        // and this one ends. Aligning happens before work or while idle, so
+        // nothing it runs is stopped by that.
+        let mut cmd = Command::new(&exe);
+        cmd.args(std::env::args_os().skip(1))
+            .env("DSCP_ALIGNED_TO", version)
+            .env("DSCP_ALIGNED_FROM", env!("CARGO_PKG_VERSION"));
+        match lifetime::outlives_us(&mut cmd, 0) {
+            Ok(_) => {
+                println!("  started again as {version}");
+                std::process::exit(0)
+            }
+            Err(e) => format!("aligned to {version}, and could not start it ({e}); start the agent again"),
+        }
     }
 }
 
@@ -2356,8 +2474,15 @@ fn agent() -> Result<(), String> {
     let joined = pool::load(&home());
     // The same folders on every machine, before anything is put in one (D37).
     storage::ensure(&home())?;
+    // On Windows, whatever this agent starts ends with it (`lifetime.rs`).
+    lifetime::hold_children();
     if let Some(why) = client::card_missing() {
         return Err(why);
+    }
+    // A Mac has no NVIDIA card to lend (D40): it holds a pool or chats, and an
+    // agent there would register a machine no job can use.
+    if cfg!(target_os = "macos") {
+        return Err(problems::say("no-nvidia-here", &[]).lines());
     }
     // A machine that took its pool over runs the pool's coordinator from its
     // agent, so after a reboot it is this that starts it again.
@@ -2920,6 +3045,21 @@ fn set_paused(paused: bool) -> Result<(), String> {
 /// `dscp-worker status`: what the running agent last published.
 fn show_status(json: bool) -> Result<(), String> {
     let path = status::file(&home());
+    // A Mac never runs an agent (D40): what it is, and its pool if it holds one.
+    if cfg!(target_os = "macos") && !path.exists() {
+        let p = problems::say("no-nvidia-here", &[]);
+        if json {
+            println!("{}", serde_json::json!({ "problems": [p] }));
+            return Ok(());
+        }
+        println!("{}", p.lines());
+        if coordinator::answers_within(&home(), std::time::Duration::ZERO) {
+            println!("\nA coordinator answers here: `dscp coordinator link` signs a browser in as its owner.");
+        } else {
+            println!("\nNo coordinator runs here.");
+        }
+        return Ok(());
+    }
     let body = std::fs::read_to_string(&path)
         .map_err(|_| format!("no agent has run here ({} does not exist)", path.display()))?;
     if json {
@@ -5350,6 +5490,11 @@ fn main() {
         "net" => show_network(),
         "provision" => provision(),
         "run" => run(),
+        // `--detach`: start it again with no window, and return (what a
+        // Windows login starts, `login.rs`).
+        "agent" if std::env::args().nth(2).as_deref() == Some("--detach") => {
+            login::detach_from(&["agent"], &std::env::args().skip(3).collect::<Vec<_>>(), "agent.log")
+        }
         "agent" => agent(),
         // Join a pool from the link or code its owner handed over (D36).
         "join" => pool::join(&std::env::args().skip(2).collect::<Vec<_>>()),
@@ -6447,18 +6592,20 @@ mod tests {
         // in `provision` could catch it. This is the test that pins the filter.
         let root = std::env::temp_dir().join(format!("dscp-pp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(".staging-1234/bin")).unwrap();
-        std::fs::write(root.join(".staging-1234/bin/python3"), b"half").unwrap();
-        std::fs::create_dir_all(root.join("py312/bin")).unwrap();
-        std::fs::write(root.join("py312/bin/python3"), b"real").unwrap();
+        // Where each platform keeps its interpreter (`python_in`).
+        let at = |dir: &str| python_in(&root.join(dir));
+        for (dir, said) in [(".staging-1234", b"half"), ("py312", b"real")] {
+            std::fs::create_dir_all(at(dir).parent().unwrap()).unwrap();
+            std::fs::write(at(dir), said).unwrap();
+        }
 
-        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+        assert_eq!(python_path_in(&root), at("py312"));
 
         // And with only a staging directory present, provisioning has not
         // happened: the answer is where a runtime *will* go, not a path into
         // something unfinished.
         std::fs::remove_dir_all(root.join("py312")).unwrap();
-        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+        assert_eq!(python_path_in(&root), at("py312"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6488,6 +6635,69 @@ mod tests {
             "the supervisor looks for the repo somewhere the deployer does not write it"
         );
         assert_eq!(default_repo_root(home).join("worker/trainer.py"), home.join(subdir).join("worker/trainer.py"),);
+    }
+
+    #[test]
+    fn each_card_gets_a_build_its_platform_publishes() {
+        let idx = |os, cc, drv| index_for(os, cc, drv).0.rsplit('/').next().unwrap().to_string();
+        // An RTX 5070: cu129 on Linux; on Windows cu129 has no wheel of the
+        // pinned torch, so cu130, which wants a 580 driver.
+        assert_eq!(idx("linux", Some(12.0), Some((570, 86))), "cu129");
+        assert_eq!(idx("windows", Some(12.0), Some((581, 15))), "cu130");
+        assert_eq!(idx("windows", Some(12.0), Some((572, 16))), "cpu");
+        assert!(index_for("windows", Some(12.0), Some((572, 16))).1.contains("580.88"));
+        // An RTX 3060 on either.
+        assert_eq!(idx("linux", Some(8.6), Some((535, 0))), "cu126");
+        assert_eq!(idx("windows", Some(8.6), Some((560, 94))), "cu126");
+        assert_eq!(idx("macos", None, None), "cpu");
+        for (index, cuda) in [
+            ("https://download.pytorch.org/whl/cu126", true),
+            ("https://download.pytorch.org/whl/cu130/", true),
+            ("https://download.pytorch.org/whl/cpu", false),
+            ("https://pypi.org/simple", false),
+            ("https://example.org/cuda", false),
+        ] {
+            assert_eq!(is_cuda_index(index), cuda, "{index}");
+        }
+    }
+
+    #[test]
+    fn every_platform_built_for_has_its_own_pinned_python() {
+        // The x86_64 Linux build unpacked on an Arm or a Mac, passed its
+        // digest, and could not run.
+        for (os, arch) in [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("macos", "x86_64"),
+            ("macos", "aarch64"),
+        ] {
+            let (file, url, sha) = cpython_for(os, arch).unwrap_or_else(|| panic!("{os} {arch}"));
+            let triple = file.trim_start_matches("cpython-3.12.15+20261003-").trim_end_matches("-install_only.tar.gz");
+            let os_part = if os == "macos" { "apple-darwin" } else { os };
+            assert!(triple.starts_with(arch) && triple.contains(os_part), "{os} {arch}: {file}");
+            assert!(url.ends_with(&file.replace('+', "%2B")) && sha.len() == 64, "{url}");
+        }
+        assert!(cpython_for("freebsd", "x86_64").is_none() && cpython_for("linux", "riscv64").is_none());
+        let shas: std::collections::HashSet<_> = CPYTHONS.iter().map(|c| c.3).collect();
+        assert_eq!(shas.len(), CPYTHONS.len(), "one digest each");
+    }
+
+    #[test]
+    fn the_interpreter_is_where_each_platform_keeps_it() {
+        let root = std::env::temp_dir().join(format!("dscp-py-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        if cfg!(windows) {
+            // A venv keeps it under Scripts; the standalone build at its root.
+            assert_eq!(python_in(&root), root.join("Scripts").join("python.exe"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("python.exe"), b"").unwrap();
+            assert_eq!(python_in(&root), root.join("python.exe"));
+        } else {
+            assert_eq!(python_in(&root), root.join("bin").join("python3"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

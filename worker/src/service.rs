@@ -420,6 +420,9 @@ pub fn repair() -> usize {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if let Some(done) = super::login::run(args) {
+        return done;
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     match (args.first().map(String::as_str), has("--coordinator")) {
         (Some("install"), true) => install(!has("--no-start")),

@@ -591,6 +591,24 @@ impl Guard {
 /// this is a desktop and the guard does not apply. A desktop therefore needs no
 /// configuration to opt out of a laptop's guard.
 pub fn on_battery() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut st = SYSTEM_POWER_STATUS {
+            ACLineStatus: 255,
+            BatteryFlag: 255,
+            BatteryLifePercent: 255,
+            SystemStatusFlag: 0,
+            BatteryLifeTime: 0,
+            BatteryFullLifeTime: 0,
+        };
+        // SAFETY: one call filling a structure this function owns.
+        if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
+            return None;
+        }
+        return on_battery_windows(st.ACLineStatus, st.BatteryFlag);
+    }
+    #[allow(unreachable_code)]
     let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
     let mut supplies = Vec::new();
     for entry in dir.flatten() {
@@ -612,6 +630,21 @@ pub fn on_battery_from(supplies: &[(String, String)]) -> Option<bool> {
     // Any live mains supply is enough. A dock and a barrel charger are two
     // supplies and only one of them is usually plugged in.
     Some(!mains.iter().any(|(_, online)| online == "1"))
+}
+
+/// Windows' answer (`GetSystemPowerStatus`): `ac` is 0 off the mains, 1 on
+/// them, 255 unknown; `flag` 128 is "no system battery", a desktop, which
+/// the guard does not apply to, as a Linux machine with no `Mains` supply.
+#[cfg_attr(not(windows), allow(dead_code))] // read on Windows, tested everywhere
+pub fn on_battery_windows(ac: u8, flag: u8) -> Option<bool> {
+    if flag != 255 && flag & 128 != 0 {
+        return None;
+    }
+    match ac {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
 }
 
 // ───────────────────────── the card ─────────────────────────
@@ -757,6 +790,15 @@ pub fn gpu_from(text: &str) -> Option<Gpu> {
 /// yield to. `None` is "there is a session and it will not tell us", which is a
 /// missing signal, not a negative one, and never fires the guard.
 pub fn fullscreen() -> Option<bool> {
+    // Windows says it in one call, for the session the agent runs in (it
+    // starts at login, in that person's session).
+    #[cfg(windows)]
+    {
+        let mut state = 0;
+        // SAFETY: one call writing one integer this function owns.
+        let hr = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut state) };
+        return (hr >= 0).then(|| fullscreen_windows(state));
+    }
     // Hyprland first: if its instance signature is set, its IPC is the answer,
     // and falling through to xprop under XWayland would ask a root window that
     // no window manager owns.
@@ -783,6 +825,15 @@ pub fn fullscreen() -> Option<bool> {
     // No session at all. A headless Tier 1 lab machine, where nobody can be
     // playing anything.
     Some(false)
+}
+
+/// Windows' state (`QUERY_USER_NOTIFICATION_STATE`): a full-screen program
+/// (2), a full-screen Direct3D game (3) or a presentation (4) is somebody
+/// using the screen; the rest (locked, no one there, an ordinary desktop,
+/// quiet hours, a store app) are not.
+#[cfg_attr(not(windows), allow(dead_code))] // read on Windows, tested everywhere
+pub fn fullscreen_windows(state: i32) -> bool {
+    matches!(state, 2..=4)
 }
 
 fn run(bin: &str, args: &[&str]) -> Option<String> {
@@ -1080,6 +1131,18 @@ mod tests {
     fn nvidia_smi_saying_nothing_is_not_a_reading_of_zero() {
         assert_eq!(gpu_from(""), None);
         assert_eq!(gpu_from("no devices were found"), None);
+    }
+
+    #[test]
+    fn windows_power_and_screen_read_as_linux_ones_do() {
+        // A laptop off the mains, on them, and a desktop with no battery.
+        assert_eq!(on_battery_windows(0, 0), Some(true));
+        assert_eq!(on_battery_windows(1, 8), Some(false));
+        assert_eq!(on_battery_windows(1, 128), None);
+        assert_eq!(on_battery_windows(255, 255), None);
+        // A game or a slide show, against a desktop, a lock screen, a store app.
+        assert!(fullscreen_windows(2) && fullscreen_windows(3) && fullscreen_windows(4));
+        assert!(!fullscreen_windows(5) && !fullscreen_windows(1) && !fullscreen_windows(7));
     }
 
     #[test]

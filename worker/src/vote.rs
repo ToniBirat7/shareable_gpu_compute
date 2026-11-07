@@ -573,12 +573,11 @@ pub fn coordinate(home: &Path, joined: &Joined) -> Result<(), String> {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| format!("this program cannot find itself: {e}"))?;
-    let started = std::process::Command::new(exe)
-        .arg("coordinator")
-        .env("DSCP_HOME", home)
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("the coordinator could not be started: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("coordinator").env("DSCP_HOME", home).stdin(std::process::Stdio::null());
+    // The pool's coordinator outlives this agent, as on Linux (`lifetime.rs`).
+    let started =
+        crate::lifetime::outlives_us(&mut cmd, 0).map_err(|e| format!("the coordinator could not be started: {e}"))?;
     println!("  started the pool's coordinator on port {port} (pid {})", started.id());
     *child = Some(started);
     Ok(())

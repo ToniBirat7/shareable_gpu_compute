@@ -177,13 +177,18 @@
   },
   "gpu-unsupported": {
     "kind": "cannot-run",
-    "sentence": "This machine's GPU is {vendor}, and only NVIDIA cards train here yet, so it is not given work.",
+    "sentence": "This machine's GPU is {vendor}, and only NVIDIA cards train in a pool, so it lends no GPU. It can still hold a pool, run the app, chat with the pool's models and submit jobs.",
     "remedy": "Lend a machine with an NVIDIA card instead."
   },
   "gpu-unusable": {
     "kind": "one-action",
     "sentence": "This machine's GPU cannot run CUDA ({why}), so it has stepped aside and is given no work until the card is reset.",
     "remedy": "Reboot this machine; `nvidia-smi -q` should then show GPU Recovery Action: None."
+  },
+  "no-nvidia-here": {
+    "kind": "cannot-run",
+    "sentence": "This machine has no NVIDIA card, and only NVIDIA cards train in a pool, so it lends no GPU. It can still hold a pool, run the app, chat with the pool's models and submit jobs.",
+    "remedy": "dscp service install --coordinator, to hold a pool on this machine"
   },
   "driver-missing": {
     "kind": "one-action",

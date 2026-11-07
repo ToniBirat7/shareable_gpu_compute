@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 25] = [
+        let used: [(&str, &[(&str, &str)]); 26] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
@@ -78,6 +78,7 @@ mod tests {
             ("job-start-failed", &[("job", "j1"), ("why", "no runtime at ~/.dscp/runtime")]),
             ("pairing-refused", &[("why", "no identity")]),
             ("disk-low", &[("free", "1.2 GB")]),
+            ("no-nvidia-here", &[]),
             ("disk-removable", &[]),
             ("links-unsealed", &[]),
             ("runtime-building", &[]),

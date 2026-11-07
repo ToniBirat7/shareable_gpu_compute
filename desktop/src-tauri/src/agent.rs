@@ -333,6 +333,36 @@ pub fn confirmed_args(given: &str, pool_id: &str) -> Option<Vec<String>> {
     ((8..=11).contains(&code) && plain && id).then(|| vec![given.into(), "--pool".into(), pool_id.into()])
 }
 
+/// The worker, run as `bin`, with no console window on Windows (U41): this
+/// app has none, so each `dscp-worker.exe` it started opened one, and closing
+/// that window stopped the agent in it.
+fn worker(bin: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+/// Why this machine lends no GPU, when it cannot (D40): the catalogue's
+/// `no-nvidia-here`. A Mac is known before any agent runs; any other machine
+/// by what its agent last said, which stays true after the agent stops.
+pub fn cannot_lend() -> Option<Value> {
+    if cfg!(target_os = "macos") {
+        let all: Value = serde_json::from_str(include_str!("../../../daemon/problems.json")).ok()?;
+        let mut p = all.get("no-nvidia-here")?.clone();
+        p["code"] = Value::from("no-nvidia-here");
+        return Some(p);
+    }
+    let said: Value = serde_json::from_slice(&std::fs::read(home().join("status.json")).ok()?).ok()?;
+    said["problems"].as_array()?.iter().find(|p| p["code"] == "no-nvidia-here").cloned()
+}
+
 /// What `dscp discover` says this network leads to (S4): `found`, and then the
 /// pool's `name`, `words`, `pool_id` and the rung that found it, or `why` not.
 /// It sends nothing that carries authority, so asking costs a second or two.
@@ -340,10 +370,9 @@ pub fn discover() -> Result<Value, String> {
     let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
     let home = home();
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    let out = Command::new(&bin)
+    let out = worker(&bin)
         .args(["discover", "--json"])
         .env("DSCP_HOME", &home)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
     discovered(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
@@ -383,11 +412,10 @@ pub fn join(given: &str, at: &str, said_yes: &str) -> Result<Value, String> {
     let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
     let home = home();
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    let out = Command::new(&bin)
+    let out = worker(&bin)
         .arg("join")
         .args(&args)
         .env("DSCP_HOME", &home)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
     if !out.status.success() {
@@ -425,7 +453,7 @@ fn worker_binary() -> Option<PathBuf> {
 
 /// What a worker binary says it is: `0.12.10` from `dscp-worker 0.12.10`.
 fn release_of(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("version").stdin(Stdio::null()).output().ok()?;
+    let out = worker(bin).arg("version").output().ok()?;
     let said = String::from_utf8_lossy(&out.stdout);
     (out.status.success()).then(|| said.trim().strip_prefix("dscp-worker ").map(str::to_string)).flatten()
 }
@@ -472,6 +500,9 @@ impl Agent {
             // Two would take turns yielding to each other's load.
             return Ok(());
         }
+        if let Some(p) = cannot_lend().filter(|_| cfg!(target_os = "macos")) {
+            return Err(p["sentence"].as_str().unwrap_or_default().to_string());
+        }
         if !has_pool(s) {
             return Err(NO_POOL.into());
         }
@@ -481,12 +512,8 @@ impl Agent {
         // Truncated on each start: the agent's own output, for when something
         // goes wrong, not an archive.
         let log = File::create(home.join("agent.log")).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&bin);
-        cmd.arg("agent")
-            .env("DSCP_HOME", &home)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log);
+        let mut cmd = worker(&bin);
+        cmd.arg("agent").env("DSCP_HOME", &home).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         if pool().is_some() {
             // Joined by link (D36): the agent reads the pool, its own name and
             // its tier from `pool.json` and registers with its key. Anything

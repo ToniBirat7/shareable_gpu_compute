@@ -71,7 +71,7 @@ fn can_serve(py: &Path) -> bool {
 /// training runtime if it happens to have what is needed, or one built now,
 /// on the Python fetched from `pool` when there is one to ask.
 pub(crate) fn interpreter(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
-    let own = dir(home).join("venv/bin/python3");
+    let own = super::python_in(&dir(home).join("venv"));
     if can_serve(&own) {
         return Ok(own);
     }
@@ -96,7 +96,7 @@ fn build(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
     println!("  first start: building the coordinator's runtime (a few tens of MB, no PyTorch)");
     let from = super::python_at(&staged, pool)?;
     println!("    on {from}");
-    let py = staged.join("bin/python3");
+    let py = super::python_in(&staged);
     let tmp = home.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
     if let Err(e) = super::pip_install(&py, &PINS, &tmp) {
@@ -110,7 +110,7 @@ fn build(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
     let venv = root.join("venv");
     let _ = std::fs::remove_dir_all(&venv);
     std::fs::rename(&staged, &venv).map_err(|e| format!("{}: {e}", venv.display()))?;
-    Ok(venv.join("bin/python3"))
+    Ok(super::python_in(&venv))
 }
 
 /// What a worker has to present to join, and what an operator presents to
@@ -708,6 +708,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         Some("takeover") => return crate::takeover::run(&home, &args[1..]),
         Some("upgrade") => return upgrade(&home, args.get(1).map(String::as_str)),
+        // Kept running on Windows (`login.rs`): detached by its Run value, then kept.
+        Some("keep") if args.get(1).map(String::as_str) == Some("--detach") => {
+            return crate::login::detach_from(&["coordinator", "keep"], &args[2..], "coordinator.log")
+        }
+        Some("keep") => return crate::login::keep(),
         _ => {}
     }
     // The machine that made the pool, taking it back from a stand-in (D37):
@@ -780,6 +785,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(dir) => {
             println!("  release  : {} held for machines on another version", env!("CARGO_PKG_VERSION"));
             cmd.env("DSCP_RELEASE_DIR", dir);
+            // Another platform's build, fetched the first time one asks.
+            cmd.env("DSCP_RELEASE_UPSTREAM", crate::release::upstream());
         }
         None => println!(
             "  release  : not held (no signed list names this binary); a machine on another \
@@ -795,6 +802,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
+        // No exec on Windows: the orchestrator is a child, and ends with this.
+        crate::lifetime::hold_children();
         let status = cmd.status().map_err(|e| format!("could not start {}: {e}", py.display()))?;
         if status.success() {
             Ok(())

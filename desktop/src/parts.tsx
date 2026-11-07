@@ -130,7 +130,10 @@ export type Tone = "good" | "signal" | "warn" | "crit" | "neutral" | "hot";
 /** Which row of the one table of states (`./states.json`, F18) a status is.
  *  The tray picks its line from the same table by the same rule
  *  (`state_key` in `src-tauri/src/main.rs`), so the two cannot disagree. */
-export function stateKey(s: LocalStatus | null, hasPool = true): string {
+export function stateKey(s: LocalStatus | null, hasPool = true, lends = true): string {
+  // No NVIDIA card (D40): known before any agent runs on a Mac (`lends`),
+  // and from what a running agent found anywhere else.
+  if (!lends || (s?.fresh && !s.stopped && s.problems?.some((p) => p.code === "no-nvidia-here"))) return "no-gpu";
   if (s === null || s.stopped) return hasPool ? "not-running" : "no-pool";
   if (!s.fresh) return "not-responding";
   if (s.runtime_build) return "setting-up";
@@ -152,11 +155,11 @@ const STATES = table.states as Record<string, { word: string; tone: Tone; tray: 
 /** One sentence and one word for what the machine is doing. Never colour
  *  alone: every state carries a word. The word and its colour are the
  *  table's; the sentence, which names this machine's particulars, is here. */
-export function describe(s: LocalStatus | null | undefined, hasPool = true): {
+export function describe(s: LocalStatus | null | undefined, hasPool = true, lends = true): {
   word: string; tone: Tone; says: string; live: boolean;
 } {
   if (s === undefined) return { word: "Looking", tone: "neutral", says: "Reading the worker's status.", live: false };
-  const key = stateKey(s, hasPool);
+  const key = stateKey(s, hasPool, lends);
   const { word, tone } = STATES[key] ?? STATES.starting;
   const said = (says: string, live = false) => ({ word, tone, says, live });
   switch (key) {
@@ -166,6 +169,8 @@ export function describe(s: LocalStatus | null | undefined, hasPool = true): {
       return said("The worker is not running on this machine, so nothing is shared.");
     case "not-responding":
       return said("The worker has not written its status for over a minute. It may have crashed.");
+    case "no-gpu":
+      return said("Nothing runs on this machine for the pool.");
   }
   // Every other row is a live agent's.
   const a = s as LocalStatus;

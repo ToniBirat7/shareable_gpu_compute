@@ -52,21 +52,30 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 os=$(uname -s)
 arch=$(uname -m)
 
+# D40: Linux and macOS here, Windows through install.ps1; x86_64 and Arm.
+# A Mac lends no GPU (no NVIDIA card) and still holds a pool, runs the app
+# and chats, so it installs like any other machine.
 case "$os" in
-  Linux) ;;
-  Darwin)
-    die "macOS is not supported yet. The worker is Nvidia-first by decision
-       (D3); Apple Silicon is a v2 target. Nothing here would run on this
-       machine, so this refuses rather than installing something inert." ;;
-  *) die "unsupported OS: $os" ;;
+  Linux) system="unknown-linux" ;;
+  Darwin) system="apple-darwin" ;;
+  MINGW*|MSYS*|CYGWIN*)
+    die "on Windows, install from PowerShell instead:
+       irm https://github.com/$REPO/releases/latest/download/install.ps1 | iex" ;;
+  *) die "unsupported OS: $os (Linux, macOS and Windows are built)" ;;
 esac
 
 case "$arch" in
-  x86_64|amd64) target="x86_64-unknown-linux" ;;
-  *) die "unsupported architecture: $arch (only x86_64 is built today)" ;;
+  x86_64|amd64) arch="x86_64" ;;
+  aarch64|arm64) arch="aarch64" ;;
+  *) die "unsupported architecture: $arch (x86_64 and aarch64 are built)" ;;
 esac
+# A terminal under Rosetta says x86_64 on an Apple Silicon Mac; the native
+# build is the one to install.
+if [ "$os" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+  arch="aarch64"
+fi
 
-asset="dscp-worker-$target"
+asset="dscp-worker-$arch-$system"
 
 # ── where things are kept ────────────────────────────────────────────────────
 # Models, datasets and the runtime are tens of gigabytes, and the disk a home
@@ -297,13 +306,26 @@ bad_signature() {
 # and it arrived in 3.0. Checked by version rather than by reading the error
 # text, so that a genuine bad signature is unambiguous instead of being one
 # string match away from "old openssl, carry on".
-new_openssl() {
-  command -v openssl >/dev/null 2>&1 &&
-    [ "$(openssl version | awk '{print $2}' | cut -d. -f1)" -ge 3 ] 2>/dev/null
-}
+#
+# OpenSSL by name: macOS's openssl is LibreSSL, which says 3.x and cannot
+# verify Ed25519, so a good signature would read as a bad one. Homebrew's
+# OpenSSL 3 is used where a Mac has it.
+ossl=""
+for c in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+  said=$("$c" version 2>/dev/null || true)
+  case "$said" in
+    "OpenSSL "[3-9]*) ossl="$c"; break ;;
+  esac
+done
+new_openssl() { [ -n "$ossl" ]; }
 # RHEL 8 keeps its Python at platform-python, with no python3 on the PATH.
 py=$(command -v python3 2>/dev/null || true)
 [ -n "$py" ] || [ ! -x /usr/libexec/platform-python ] || py=/usr/libexec/platform-python
+# On a Mac without the developer tools, /usr/bin/python3 is a stub that opens
+# a dialog to install them, not a Python.
+if [ "$os" = Darwin ] && [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
+  py=""
+fi
 
 if [ -f "$tmp/SHA256SUMS" ] && [ -n "$PUBKEY" ]; then
   printf '%s\n' "$PUBKEY" > "$tmp/release-key.pub"
@@ -311,7 +333,7 @@ if [ -f "$tmp/SHA256SUMS" ] && [ -n "$PUBKEY" ]; then
     refuse "this release is not signed (no SHA256SUMS.sig). Releases published
        before signing existed, v0.1.0 among them, are in this state."
   elif new_openssl; then
-    if openssl pkeyutl -verify -pubin -inkey "$tmp/release-key.pub" -rawin \
+    if "$ossl" pkeyutl -verify -pubin -inkey "$tmp/release-key.pub" -rawin \
          -in "$tmp/SHA256SUMS" -sigfile "$tmp/SHA256SUMS.sig" >/dev/null 2>&1; then
       say "    signature ok"
     else
@@ -326,6 +348,10 @@ if [ -f "$tmp/SHA256SUMS" ] && [ -n "$PUBKEY" ]; then
       *) refuse "the signature could not be checked: no openssl 3, and $py failed" ;;
     esac
   else
+    if [ "$os" = Darwin ]; then
+      refuse "the signature cannot be checked: that needs Python (xcode-select --install
+       adds it) or OpenSSL 3 (brew install openssl@3), and this Mac has neither."
+    fi
     refuse "the signature cannot be checked: that needs openssl 3.0 or newer, or
        python3, and this machine has neither.
        $(openssl version 2>/dev/null || echo 'openssl: not installed')"
@@ -335,9 +361,13 @@ elif [ -z "$PUBKEY" ]; then
        (run ./scripts/ops/release.sh keygen)"
 fi
 
-if [ -f "$tmp/SHA256SUMS" ] && command -v sha256sum >/dev/null 2>&1; then
+# macOS has shasum and no sha256sum.
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
+}
+if [ -f "$tmp/SHA256SUMS" ] && { command -v sha256sum || command -v shasum; } >/dev/null 2>&1; then
   want=$(grep " $asset\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -1)
-  got=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+  got=$(digest "$tmp/$asset")
   [ -n "$want" ] || die "SHA256SUMS has no entry for $asset"
   [ "$want" = "$got" ] || die "checksum mismatch: expected $want, got $got"
   say "    checksum ok"
@@ -378,14 +408,31 @@ else
   say "    home     $DSCP_HOME"
 fi
 
+# A Mac's shell is zsh, which reads ~/.zprofile and not ~/.profile.
+profile="~/.profile"
+[ "$os" = Darwin ] && profile="~/.zprofile"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) say ""
      say "    $BIN_DIR is not on your PATH. Add it:"
-     say "      echo 'export PATH=\"\$PATH:$BIN_DIR\"' >> ~/.profile"
+     say "      echo 'export PATH=\"\$PATH:$BIN_DIR\"' >> $profile"
      say "    and in this shell, before the commands below:"
      say "      export PATH=\"\$PATH:$BIN_DIR\"" ;;
 esac
+
+if [ "$os" = Darwin ]; then
+  cat <<'MAC'
+
+This Mac has no NVIDIA card, so it lends no GPU to a pool. It can:
+
+  dscp service install --coordinator   hold a pool here, started at every login
+  dscp coordinator link                sign your browser in as the pool's owner
+  dscp coordinator invite              a link for each machine with an NVIDIA card
+
+and chat with, and submit jobs to, any pool from its web page.
+MAC
+  exit 0
+fi
 
 cat <<'NEXT'
 

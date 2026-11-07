@@ -54,12 +54,24 @@ const PUBKEY_HEX: &str = include_str!("../release-key.hex");
 /// the source stays private until D36's conditions hold (the owner, 2026-11-07).
 const REPO: &str = "ToniBirat7/dscp";
 /// The release asset built for the platform this binary runs on, named as
-/// `install.sh` and `release.sh` name it. `None` off Linux, where no release is
-/// built yet: a Windows or macOS build that fetched the one asset there is
-/// would pass every check below and replace itself with a binary it cannot
-/// start (S2).
+/// `install.sh`, `install.ps1` and `release.sh` name it. `None` where no
+/// release is built: a binary that fetched another platform's asset would pass
+/// every check below and replace itself with one it cannot start (S2).
 pub fn asset() -> Option<String> {
-    (std::env::consts::OS == "linux").then(|| format!("dscp-worker-{}-unknown-linux", std::env::consts::ARCH))
+    asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// D40: Linux, Windows and macOS, on x86_64 and aarch64.
+fn asset_for(os: &str, arch: &str) -> Option<String> {
+    if !matches!(arch, "x86_64" | "aarch64") {
+        return None;
+    }
+    match os {
+        "linux" => Some(format!("dscp-worker-{arch}-unknown-linux")),
+        "windows" => Some(format!("dscp-worker-{arch}-pc-windows.exe")),
+        "macos" => Some(format!("dscp-worker-{arch}-apple-darwin")),
+        _ => None,
+    }
 }
 
 fn this_platforms_asset() -> Result<String, String> {
@@ -671,6 +683,12 @@ pub fn mirror(home: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Where this binary's own release is published, for the coordinator to fetch
+/// another platform's build of it on that machine's behalf (D40).
+pub fn upstream() -> String {
+    format!("https://github.com/{REPO}/releases/download/v{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The public key this binary trusts, for `doctor` to print.
 pub fn key_fingerprint() -> String {
     match verifying_key() {
@@ -843,12 +861,27 @@ mod tests {
 
     #[test]
     fn a_binary_asks_only_for_the_release_built_for_its_own_platform() {
-        let name = asset();
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(name.as_deref(), Some("dscp-worker-x86_64-unknown-linux"));
-        } else if !cfg!(target_os = "linux") {
-            assert_eq!(name, None);
+            assert_eq!(asset().as_deref(), Some("dscp-worker-x86_64-unknown-linux"));
         }
+        // The names `install.sh`, `install.ps1` and `release.sh` use: one each.
+        let all: Vec<_> = ["linux", "windows", "macos"]
+            .iter()
+            .flat_map(|os| ["x86_64", "aarch64"].map(|arch| asset_for(os, arch).unwrap()))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "dscp-worker-x86_64-unknown-linux",
+                "dscp-worker-aarch64-unknown-linux",
+                "dscp-worker-x86_64-pc-windows.exe",
+                "dscp-worker-aarch64-pc-windows.exe",
+                "dscp-worker-x86_64-apple-darwin",
+                "dscp-worker-aarch64-apple-darwin",
+            ]
+        );
+        assert_eq!(asset_for("freebsd", "x86_64"), None);
+        assert_eq!(asset_for("linux", "riscv64"), None);
     }
 
     #[cfg(unix)]
