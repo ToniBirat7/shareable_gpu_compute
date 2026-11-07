@@ -24,6 +24,15 @@ Nothing here edits `DECISIONS.md`.
 - Qwen2.5-7B-Instruct (28 layers, bf16, 15.23 GB) is on node-a (`dscp/models` on New Volume) and node-c (`~/.dscp/models`), SHA256 identical, fetched 2026-11-07; it is the full-attention replacement for G6.
 - The same guard is engine neutral: it reads a config, not a model, so a Mac stage would refuse the same models for the same reason.
 
+### Measured on the owner's M4 (2026-11-07, on battery, 16 GB)
+
+The runtime pins install on it: uv put Python 3.12 and torch 2.13.0 with transformers 5.8.1 under `/Volumes/Mac/dscp/mps-venv` (664 MB), nothing on the internal disk, and `torch.backends.mps.is_available()` is true on macOS 26.7.1.
+`torch.mps.recommended_max_memory()` is 11.84 GB of the 16, which is the ceiling a stage can plan on, not `hw.memsize`.
+A 4096 x 4096 matmul runs at 0.91 TFLOPS in float32, 1.13 in bfloat16 and 1.11 in float16; the same measurement on node-a's RTX 3060 is about 20x that, so a Mac stage is compute bound at roughly a twentieth of a laptop NVIDIA stage.
+Decode attention (grouped query, 32 query heads over 8, head 128, 4k context) takes 1.13 ms a call on torch 2.13, against the 465 us the 2.15 blog reports for an M5 Pro before 2.16's Metal kernels.
+What bounds a served stage is memory bandwidth: an M4's 120 GB/s streams a 5 GB share of a 7B's layers in about 42 ms a token, so a Mac holding a third of Qwen2.5-7B caps the pipeline near 24 tokens/s where the two NVIDIA cards alone reach 42 to 44, which is the "within 2x" gate of phase 1 and no better.
+The plan's claim that a Mac can serve stands; its claim that it should hold a large share of the layers does not, and the speed term in the planner is what keeps a Mac's share small.
+
 ## 3. What the code does today
 
 | Concern | Where | What it does |
