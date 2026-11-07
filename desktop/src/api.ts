@@ -92,6 +92,10 @@ async function dev<T>(path: string): Promise<T> {
   return body as T;
 }
 
+/** Why this machine lends no GPU (`no-nvidia-here`, D40), or null when it can. */
+export const cannotLend = (): Promise<import("@dash/components/problems").Problem | null> =>
+  inApp ? invoke<import("@dash/components/problems").Problem | null>("cannot_lend") : dev("lend");
+
 export const localStatus = (): Promise<LocalStatus | null> =>
   inApp ? invoke<LocalStatus | null>("local_status") : dev<LocalStatus>("status").catch(() => null);
 

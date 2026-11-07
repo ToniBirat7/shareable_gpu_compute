@@ -56,6 +56,17 @@ function devBridge(): Plugin {
             if (until && until > Date.now() / 1000) s.paused_until = until;
             return send(200, s);
           }
+          // As `agent::cannot_lend`: what the agent last said (a Mac is known
+          // inside the app without asking).
+          if (url.pathname === "/lend") {
+            let said: { problems?: { code: string }[] } = {};
+            try {
+              said = JSON.parse(fs.readFileSync(path.join(home, "status.json"), "utf8"));
+            } catch {
+              // No agent has run here.
+            }
+            return send(200, said.problems?.find((p) => p.code === "no-nvidia-here") ?? null);
+          }
           if (url.pathname === "/pause") {
             const f = path.join(home, "paused");
             if (url.searchParams.get("on") !== "1") fs.rmSync(f, { force: true });

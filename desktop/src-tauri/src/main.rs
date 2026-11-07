@@ -166,6 +166,12 @@ fn leave_pool(agent: State<Agent>) -> Result<(), String> {
     agent::leave_pool()
 }
 
+/// Why this machine lends no GPU, or nothing when it can (D40).
+#[tauri::command]
+fn cannot_lend() -> Option<Value> {
+    agent::cannot_lend()
+}
+
 #[tauri::command]
 fn start_agent(agent: State<Agent>) -> Result<(), String> {
     agent.start(&agent::load_settings())
@@ -239,6 +245,16 @@ fn reasons() -> &'static Value {
 
 /// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
 fn state_key(v: Option<&Value>, has_pool: bool) -> &'static str {
+    // No NVIDIA card (D40): always so on a Mac, and from what a running agent
+    // found anywhere else.
+    let no_card = |v: &&Value| {
+        v["fresh"].as_bool() == Some(true)
+            && v["stopped"].as_bool() != Some(true)
+            && v["problems"].as_array().is_some_and(|ps| ps.iter().any(|p| p["code"] == "no-nvidia-here"))
+    };
+    if cfg!(target_os = "macos") || v.filter(no_card).is_some() {
+        return "no-gpu";
+    }
     let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else {
         return if has_pool { "not-running" } else { "no-pool" };
     };
@@ -440,6 +456,7 @@ fn main() {
             free_space,
             get_settings,
             save_settings,
+            cannot_lend,
             start_agent,
             restart_agent,
             agent_log,
@@ -560,6 +577,8 @@ mod tests {
         assert_eq!(tray_line(Some(&v), true), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
         assert_eq!(tray_line(Some(&v), true), "Paused by you");
+        let v = serde_json::json!({"fresh": true, "state": "idle", "problems": [{"code": "no-nvidia-here"}]});
+        assert_eq!(tray_line(Some(&v), true), "Lends no GPU - no NVIDIA card here");
     }
 
     #[test]

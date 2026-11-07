@@ -10,6 +10,7 @@
     "paused-until": { "word": "Paused", "tone": "warn", "tray": "Paused until {until}" },
     "yielded": { "word": "Stepped aside", "tone": "warn", "tray": "Stepped aside - {reasons}" },
     "offline": { "word": "Can't reach the pool", "tone": "crit", "tray": "Can't reach the pool" },
-    "starting": { "word": "Starting", "tone": "neutral", "tray": "Starting" }
+    "starting": { "word": "Starting", "tone": "neutral", "tray": "Starting" },
+    "no-gpu": { "word": "Lends no GPU", "tone": "neutral", "tray": "Lends no GPU - no NVIDIA card here" }
   }
 }

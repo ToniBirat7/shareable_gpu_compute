@@ -435,6 +435,24 @@ FIND = """(async (code, press) => {
 })(%s, %s)"""
 
 
+def test_a_machine_with_no_nvidia_card_is_told_and_offered_no_sharing(desk: Desk) -> None:
+    """D40: an agent that found no NVIDIA card says so, and the window offers
+    neither a pause nor a promise about what stops sharing it cannot do."""
+    catalogue = json.loads((ROOT / "daemon" / "problems.json").read_text())
+    no = {"code": "no-nvidia-here", **catalogue["no-nvidia-here"]}
+    desk.agent(gpu_name="", vram_total_gb=0.0, vram_free_gb=0.0, problems=[no])
+    try:
+        html = desk.page("This machine", "only NVIDIA cards train")
+        assert "only NVIDIA cards train in a pool" in html
+        assert "Pause sharing" not in html and "Stops within seconds" not in html
+        # It does not also say it is ready for work, here or in the side bar.
+        word = json.loads((DESK / "src" / "states.json").read_text())["states"]["no-gpu"]["word"]
+        assert f'role="status" class="truncate text-[12px] text-[var(--ink-2)]">{word}<' in html
+        assert "Connected and waiting" not in html and "No NVIDIA card on this machine." in html
+    finally:
+        desk.agent()
+
+
 def test_a_code_alone_finds_the_pool_and_joins_on_a_yes(desk: Desk) -> None:
     """A code was taken only with a typed address, so the pool never appeared
     in the app with no link (S4). A code alone looks for the pool on the
