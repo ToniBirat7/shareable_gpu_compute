@@ -35,6 +35,10 @@ fn plist(label: &str, exe: &Path, args: &[&str], home: &Path) -> String {
         .chain(args.iter().map(|a| a.to_string()))
         .map(|a| format!("    <string>{}</string>\n", xml(&a)))
         .collect();
+    // The log is the program's to open (`DSCP_LOG_TO`), not launchd's: launchd
+    // opens a `StandardOutPath` as itself, and macOS keeps it off an external
+    // drive whatever the program may do there (exit 78 with Full Disk Access
+    // granted to the program, a MacBook Air, 2026-11-07).
     let logs = home.join("logs");
     // The coordinator is kept up; the copy and the snapshot run at their hour,
     // and a Mac that was asleep then runs them when it wakes.
@@ -55,11 +59,9 @@ fn plist(label: &str, exe: &Path, args: &[&str], home: &Path) -> String {
          \x20 <key>Label</key>\n  <string>{label}</string>\n\
          \x20 <key>ProgramArguments</key>\n  <array>\n{argv}  </array>\n\
          \x20 <key>EnvironmentVariables</key>\n  <dict><key>DSCP_HOME</key><string>{home}</string>\
-         <key>DSCP_MOVED_ON_EXIT</key><string>0</string></dict>\n\
+         <key>DSCP_MOVED_ON_EXIT</key><string>0</string><key>DSCP_LOG_TO</key><string>{out}</string></dict>\n\
          {when}\
          \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
-         \x20 <key>StandardOutPath</key>\n  <string>{out}</string>\n\
-         \x20 <key>StandardErrorPath</key>\n  <string>{out}</string>\n\
          </dict>\n</plist>\n",
         home = xml(&home.to_string_lossy()),
         out = xml(&logs.join(format!("{label}.log")).to_string_lossy()),
@@ -94,32 +96,35 @@ fn last_exit(printed: &str) -> Option<i32> {
         .find_map(|l| l.trim().strip_prefix("last exit code =")?.trim().split(':').next()?.trim().parse().ok())
 }
 
-/// Whether a job launchd starts may run this binary with its log in `home`.
+/// Whether a job launchd starts may run this binary and write its log in `home`.
 ///
 /// macOS keeps background jobs out of an external drive unless the program
-/// has Full Disk Access, and launchd then cannot even open the job's log: a
-/// MacBook Air with its home on a USB disk (2026-11-07) restarted the
-/// coordinator every ten seconds with exit 78, 35 times, and nothing said
-/// why. Asked once of a throwaway job set up as the agents are, before any
-/// agent is written. `None` when launchd could not be asked.
+/// has Full Disk Access: a MacBook Air with its home on a USB disk
+/// (2026-11-07) restarted the coordinator every ten seconds, 35 times, and
+/// nothing said why. Asked once of a throwaway job set up as the agents are
+/// (`--version`, its log in `home/logs`), before any agent is written. `None`
+/// when launchd could not be asked.
 fn background_may_write(exe: &Path, home: &Path, gui: &str) -> Option<bool> {
     const PROBE: &str = "com.dscp.probe";
-    let log = home.join("logs").join(".launchd-probe.log");
-    let (log_s, exe_s) = (log.to_string_lossy().to_string(), exe.to_string_lossy().to_string());
-    let _ = launchctl(&["remove", PROBE]);
-    launchctl(&["submit", "-l", PROBE, "-o", &log_s, "-e", &log_s, "--", &exe_s, "--version"]).ok()?;
+    let logs = home.join("logs");
+    let job = logs.join(".launchd-probe.plist");
+    std::fs::write(&job, plist(PROBE, exe, &["--version"], home)).ok()?;
+    let target = format!("{gui}/{PROBE}");
+    let _ = launchctl(&["bootout", &target]);
     let mut code = None;
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let out = Command::new("launchctl").args(["print", &format!("{gui}/{PROBE}")]).output().ok()?;
-        code = last_exit(&String::from_utf8_lossy(&out.stdout));
-        if code.is_some() {
-            break;
+    if launchctl(&["bootstrap", gui, &job.to_string_lossy()]).is_ok() {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let out = Command::new("launchctl").args(["print", &target]).output().ok()?;
+            code = last_exit(&String::from_utf8_lossy(&out.stdout));
+            if code.is_some() {
+                break;
+            }
         }
     }
-    // A submitted job is started again when it ends; it goes now.
-    let _ = launchctl(&["remove", PROBE]);
-    let _ = std::fs::remove_file(&log);
+    let _ = launchctl(&["bootout", &target]);
+    let _ = std::fs::remove_file(&job);
+    let _ = std::fs::remove_file(logs.join(format!("{PROBE}.log")));
     code.map(|c| c == 0)
 }
 
@@ -479,6 +484,8 @@ mod tests {
         assert!(kept.contains("<key>RunAtLoad</key>") && kept.contains("<key>KeepAlive</key>"));
         let log = home.join("logs").join("com.dscp.coordinator.log");
         assert!(kept.contains(MARK) && kept.contains(&*log.to_string_lossy()));
+        // The program opens its log, not launchd, which macOS keeps off an external drive.
+        assert!(kept.contains("<key>DSCP_LOG_TO</key>") && !kept.contains("StandardOutPath"));
         let nightly = plist("com.dscp.coordinator-backup", exe, &["coordinator", "backup"], home);
         assert!(nightly.contains("<key>Hour</key><integer>3</integer>") && !nightly.contains("KeepAlive"));
         let hourly = plist("com.dscp.coordinator-snapshot", exe, &["coordinator", "snapshot"], home);

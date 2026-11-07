@@ -5546,7 +5546,34 @@ pub mod fuzzing {
     pub use crate::vote::fuzz as ballot;
 }
 
+/// `DSCP_LOG_TO`: this process's output into that file, opened by itself.
+///
+/// A LaunchAgent names its log this way rather than as `StandardOutPath`:
+/// launchd opens that as itself, and macOS keeps it off an external drive
+/// whatever the program may do there (exit 78 on a MacBook Air with Full Disk
+/// Access granted to the program, 2026-11-07). A log that cannot be opened is
+/// an exit, 73, so the job that asked for it is seen to fail.
+fn log_to_file_if_asked() {
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("DSCP_LOG_TO").filter(|p| !p.is_empty()) {
+        use std::os::unix::io::AsRawFd;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            // SAFETY: dup2 onto this process's own stdout and stderr; the
+            // file stays open through them once `f` is dropped.
+            Ok(f) => unsafe {
+                libc::dup2(f.as_raw_fd(), 1);
+                libc::dup2(f.as_raw_fd(), 2);
+            },
+            Err(e) => {
+                eprintln!("cannot open the log {}: {e}", Path::new(&path).display());
+                std::process::exit(73);
+            }
+        }
+    }
+}
+
 fn main() {
+    log_to_file_if_asked();
     client::confine_to_card();
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
