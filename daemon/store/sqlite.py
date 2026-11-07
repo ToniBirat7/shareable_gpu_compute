@@ -177,6 +177,8 @@ CREATE TABLE IF NOT EXISTS stages (
     bytes_sent      INTEGER NOT NULL DEFAULT 0,
     bytes_received  INTEGER NOT NULL DEFAULT 0,
     error           TEXT NOT NULL DEFAULT '',
+    -- "machine" when the error was the machine's, not the job's.
+    fault           TEXT NOT NULL DEFAULT '',
     microbatches    INTEGER NOT NULL DEFAULT 1,
     tokens_per_step INTEGER NOT NULL DEFAULT 0,
     adapter_tensors INTEGER NOT NULL DEFAULT 0,
@@ -844,6 +846,7 @@ class Store:
         ("jobs", "evaluator_assigned_at", "REAL DEFAULT 0.0"),
         ("jobs", "eval_deadline", "REAL DEFAULT 0.0"),
         ("jobs", "eval_candidates", "TEXT NOT NULL DEFAULT '[]'"),
+        ("stages", "fault", "TEXT NOT NULL DEFAULT ''"),
     )
 
     def _migrate(self) -> list[str]:
@@ -1172,8 +1175,8 @@ class Store:
                                         microbatches, tokens_per_step,
                                         adapter_tensors, adapter_bytes, adapter_error,
                                         links, updates_extra, sync_wait_s, first_step,
-                                        account)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        account, fault)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(job_id, node_id) DO UPDATE SET
                         state=excluded.state, step=excluded.step, steps=excluded.steps,
                         ms=excluded.ms, vram_mb=excluded.vram_mb,
@@ -1189,7 +1192,8 @@ class Store:
                         updates_extra=excluded.updates_extra,
                         sync_wait_s=excluded.sync_wait_s,
                         first_step=excluded.first_step,
-                        account=excluded.account
+                        account=excluded.account,
+                        fault=excluded.fault
                     """,
                     (
                         job.job_id, s.node_id, s.group_id, s.stage_index, s.state,
@@ -1200,6 +1204,7 @@ class Store:
                         json.dumps(s.links), s.updates_extra, s.sync_wait_s,
                         getattr(s, "first_step", -1),
                         json.dumps(s.account),
+                        getattr(s, "fault", ""),
                     ),
                 )
             kept = self._outputs.setdefault(job.job_id, set())

@@ -98,6 +98,12 @@ YIELD_GRACE_S = 120.0
 # purpose: the cost of being wrong is killing a job that was about to start.
 START_WITHIN_S = 600.0
 
+# How long before the dispatcher first sees a stage an ask still counts as its
+# machine collecting it. An idle agent asks every 5 s and a pass runs every 10,
+# so a machine that took its stage asked at most a few seconds either side of
+# the pass that first saw it; one that asked an hour before did not (D27).
+ASKED_SLACK_S = 60.0
+
 # How often to look. Nothing here is urgent; the expensive mistake is acting on
 # a node that was merely slow.
 INTERVAL_S = 10.0
@@ -358,6 +364,9 @@ class Dispatcher:
         self._evacuating: dict[str, float] = {}
         # The last answer about the orchestrator's own network, and when.
         self._canary: tuple[float, bool] | None = None
+        # (job_id, node_id) -> when this dispatcher first saw that stage given
+        # and not yet heard from (`_hold_out_the_uncollected`).
+        self._assigned_since: dict[tuple[str, str], float] = {}
         # What the detector last said about each machine, so a change of opinion
         # is logged once instead of on every pass. D13's middle state exists to
         # be acted on, and until now nothing recorded that it had ever fired.
@@ -427,6 +436,7 @@ class Dispatcher:
         t = time.monotonic() if now is None else now
         report = DispatchReport()
         self._note_health(t)
+        self._hold_out_the_uncollected(t)
         live = {p.node_id for p in self.registry.dispatchable_peers(t)}
         self._seen_live |= live
         if self._first_tick is None:
@@ -596,7 +606,15 @@ class Dispatcher:
                 (s.error for s in job.progress.stages.values() if s.state == "error"), ""
             )
             why = f"{', '.join(broken)} reported an error before starting: {first}"
-            if not self._recover(job, t, report, why, avoid=set(broken)):
+            if not self._recover(
+                job, t, report, why, avoid=set(broken),
+                # A served model never steps, so it is never "trained"; it has
+                # its own path, which has nothing to wait with.
+                untrained=(
+                    not job.serves and not job.progress.trained
+                    and job.progress.machines_at_fault
+                ),
+            ):
                 self._fail(job, report, why)
             return
 
@@ -639,6 +657,45 @@ class Dispatcher:
             self._hibernate(job, t, report, job.reason)
         else:
             report.failed.append((job.job_id, job.reason))
+
+    def _hold_out_the_uncollected(self, t: float) -> None:
+        """Leave out of every plan a machine given a stage it never asked for.
+
+        A plan nobody fetched has no clock (`handed_out_at` is set by the
+        fetch), and a machine that never asks is one whose agent is blocked:
+        on the pilot, 2026-11-04, node-c's trainer hung in the driver, its
+        heartbeats went on, and the coordinator gave it a new group at eleven
+        boundaries in a row and then a plan it waited on for 8 h 17 min
+        (BACKLOG D27). Held out, it is not live: the plan is made again
+        without it, or the job sleeps, and its group is dropped. It is back the
+        moment it asks, which an agent does as soon as whatever held it ends.
+
+        Only a stage never heard from, on a machine that has not asked since
+        the stage appeared: one that took its stage and is loading is the start
+        clock's, however long a model takes to arrive.
+        """
+        waiting: set[tuple[str, str]] = set()
+        for job in self.queue.all():
+            if job.state not in (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING):
+                continue
+            for node, sp in job.progress.stages.items():
+                if sp.state != "assigned":
+                    continue
+                key = (job.job_id, node)
+                waiting.add(key)
+                since = self._assigned_since.setdefault(key, t)
+                asked = self.registry.asked_at(node)
+                if asked is not None and asked >= since - ASKED_SLACK_S:
+                    continue
+                if t - since > self.start_within_s and not self.registry.held_out(node):
+                    self.registry.hold_out(
+                        node,
+                        f"{node} answers but has not asked for its stage of job "
+                        f"{job.job_id} in {self.start_within_s:.0f}s; its agent may "
+                        "be held by a trainer that will not stop",
+                    )
+        for key in [k for k in self._assigned_since if k not in waiting]:
+            del self._assigned_since[key]
 
     def _tend_running(
         self, job: Job, live: set[str], t: float, report: DispatchReport,
@@ -818,7 +875,24 @@ class Dispatcher:
         # A stall names every stage that has not finished, which on a healthy
         # G>1 job is most of them - so there is no single group to blame and the
         # whole-job path is the honest remedy.
-        if not self._recover(job, t, report, why):
+        #
+        # **Without the machines whose trainers went quiet.** They answer, so
+        # what is stuck is the trainer, and a re-plan onto them is the same
+        # arrangement again: on one machine the solver could only return it,
+        # recovery was refused, and the job was failed with a checkpoint ten
+        # steps back (chaos scenario 11, 2026-11-07). Each is held out until its
+        # agent asks for work again, which it does once it has stopped the
+        # trainer (D27, D28); with nobody else to hold the job it sleeps.
+        # Only when every quiet stage's machine answers: one that is gone
+        # leaves the stages behind it blocked on it, quiet and healthy, and
+        # those are what the re-plan should use.
+        stuck = set(quiet) if quiet and all(n in live for n in quiet) else set()
+        for node in sorted(stuck):
+            self.registry.hold_out(
+                node, f"{node} answers, but its trainer for job {job.job_id} has said "
+                f"nothing for {budget:.0f}s; it is left out until its agent asks again",
+            )
+        if not self._recover(job, t, report, why, avoid=stuck, silent=bool(stuck)):
             self._fail(job, report, why)
 
     # ───────────────────────── D23: the room, not the machines ─────────────────────────
@@ -1238,7 +1312,7 @@ class Dispatcher:
 
     def _recover(
         self, job: Job, t: float, report: DispatchReport, why: str,
-        avoid: set[str] | None = None,
+        avoid: set[str] | None = None, untrained: bool = False, silent: bool = False,
     ) -> bool:
         """Re-plan onto whoever is left and resume. Returns whether it could.
 
@@ -1247,6 +1321,18 @@ class Dispatcher:
         been training for an hour, which is worse than failing: the failure is at
         least visible. A served model is the exception: it holds nothing a new
         placement cannot load again, so it starts from its base weights (I3).
+
+        `untrained` is a plan no stage has stepped on, broken by its machines
+        rather than by the job (`machines_at_fault`), which is the other
+        exception: the resume point it was handed is still exact, so it needs no
+        freeze, and a pool with nothing else to hold it is a pool to wait for,
+        not a verdict (D23). The pilot's week ended the other way on
+        2026-11-05: it woke onto a card that needed a reset, had no new shards
+        to freeze, and was failed.
+
+        `silent` is a stall whose machines still answer, left out in `avoid`
+        and held out by the caller: nothing else holding the job is again a
+        pool to wait for, at the checkpoint just frozen.
         """
         if job.serves:
             last = self.served_recovered_at.get(job.job_id)
@@ -1265,7 +1351,9 @@ class Dispatcher:
         # resume point out of. Found live: a replacement fetched its checkpoint,
         # got a 409, and started the job again from zero.
         step = -1 if job.serves else self.queue.freeze_checkpoint(job, at=t)
-        if step < 0 and not job.serves:
+        if step < 0 and untrained:
+            step = job.resume_step
+        elif step < 0 and not job.serves:
             log.warning(
                 "recovery refused: no checkpoint every stage reached",
                 job_id=job.job_id, why=why,
@@ -1286,7 +1374,15 @@ class Dispatcher:
         job.state = JobState.ADMITTED     # eligible to be planned again
         job.handed_out_at = None
         job.last_report_at = None
-        replanned = self.queue.plan(job, now=t, avoid=avoid)
+        replanned = self.queue.plan(job, now=t, avoid=avoid, soft=untrained or silent)
+        if (untrained or silent) and replanned.state is not JobState.PLANNED:
+            # The machines it broke on are left out, and nothing else holds it
+            # yet. They are not left out of tomorrow's plan: a machine whose
+            # card is fixed comes back, and one whose card is not steps aside
+            # itself (the worker's `gpu-fault`).
+            return self._hibernate(
+                job, t, report, f"{why}; nothing else in the pool can hold it yet",
+            )
         if replanned.state is JobState.ADMITTED:
             # Not a refusal: it fits once machines another job holds are free
             # (BACKLOG D25). The resume point is frozen, so it sleeps on it.

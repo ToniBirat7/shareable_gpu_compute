@@ -1762,6 +1762,13 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
         body.events = [e for e in body.events if e.get("event") not in SERVING_EVENTS]
         dropped = _serving.deliver(body.node_id, spoken)
         _jobs.heard(job)
+    # A keepalive is told too. A trainer hung in the driver says nothing, so its
+    # supervisor sends only these, and answered 200 it never heard that the pool
+    # went on without it, and never stopped the trainer (BACKLOG D28). A finished
+    # job is left to say what it is, which stops a trainer just the same.
+    if not body.events and job.state not in TERMINAL and body.node_id not in job.progress.stages:
+        raise HTTPException(
+            status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}")
     try:
         applied = _jobs.record_progress(job, body.node_id, body.events)
     except KeyError as exc:

@@ -608,3 +608,28 @@ def test_a_lease_whose_group_still_reports_is_kept_past_the_timeout(running_two_
         s.heard_at = later - 5.0
     assert q.reclaim_leases(job, at=later) == []
     assert len(q.ledger_for(job).outstanding) == 2
+
+
+def test_a_machine_that_never_collects_its_admitted_group_is_not_admitted_again(running_two_groups):
+    """The pilot, 2026-11-04: node-c's trainer hung in the driver, its agent
+    never asked for work again, and its heartbeats went on. The coordinator
+    admitted it as a new group at eleven boundaries in a row, from 05:09 to
+    07:49, and every one cost the laptop a barrier deadline waiting for a group
+    that never trained (BACKLOG D27)."""
+    from daemon.scheduler.dispatch import Dispatcher
+
+    q, job, reg, spares, _ = running_two_groups
+    ok, why = q.try_admit_group(job)
+    assert ok, why
+    newcomers = {s.node_id for g in job.plan.groups if g.group_id == 2 for s in g.stages}
+    assert newcomers == set(spares)
+
+    d = Dispatcher(reg, q)
+    t0 = CLOCK + 120.0
+    d._hold_out_the_uncollected(t0)
+    later = t0 + d.start_within_s + 30.0
+    beat(reg, list(reg._workers), upto=later, start=t0)      # answering, never asking
+    d._hold_out_the_uncollected(later)
+
+    assert all(reg.held_out(n) for n in spares)
+    assert not {p.node_id for p in reg.dispatchable_peers(later)} & set(spares)

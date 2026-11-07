@@ -117,6 +117,32 @@ def test_the_first_candidate_wins_when_it_works():
     out["conn"].close()
 
 
+def test_a_cable_refused_only_because_the_peer_was_starting_still_carries_the_job(monkeypatch):
+    """Round 7: the cable was refused, the listener came up, and Wi-Fi answered
+    a moment later in the same round; the whole job ran over Wi-Fi."""
+    srv = paths.listen(0)
+    port = srv.getsockname()[1]
+    out: dict = {}
+    t = _serve(srv, TOKEN, out)
+    real, first = paths._connect, []
+
+    def starting(c):
+        if c.label == "wired:eth0" and not first:
+            first.append(c)
+            raise ConnectionRefusedError("not listening yet")
+        return real(c)
+
+    monkeypatch.setattr(paths, "_connect", starting)
+    cands = paths.parse_candidates(f"wired:eth0=127.0.0.1:{port},other=127.0.0.2:{port}")
+    s, via, _ = paths.dial(cands, TOKEN, "dialler", timeout_s=10)
+    t.join(5)
+    assert first and via.label == "wired:eth0"
+    # The listener took the job on the cable's address, not the other one.
+    assert "error" not in out and out["conn"].getsockname()[0].endswith("127.0.0.1")
+    s.close()
+    out["conn"].close()
+
+
 def test_a_listener_that_is_not_the_peer_is_skipped():
     """A link-local address on a switch full of lab machines can be answered by
     the wrong one. Its reply fails the handshake, and the next candidate is the

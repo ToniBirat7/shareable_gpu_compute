@@ -163,10 +163,14 @@ class WorkerView:
     # whether that is a room of unplugged laptops or a rack overheating, and
     # those are the same `yielded`.
     yield_reason: str = ""
+    # Why the dispatcher holds this machine out of every plan although it
+    # answers: it was given a stage and never asked for it (D27). Empty when
+    # it is not held out.
+    held_out: str = ""
 
     @property
     def dispatchable(self) -> bool:
-        return self.health is NodeHealth.HEALTHY
+        return self.health is NodeHealth.HEALTHY and not self.held_out
 
 
 class WorkerRegistry:
@@ -204,6 +208,14 @@ class WorkerRegistry:
         # a quiet machine the benefit of the doubt during an outer step do not
         # apply to one that announced it was leaving.
         self._left: set[str] = set()
+        # node_id -> when it last asked for work (`GET .../assignment`). An idle
+        # agent asks every few seconds and a busy one does not, so a machine
+        # given a stage that never asks for it is blocked on something its
+        # heartbeats do not show: on the pilot, a trainer hung in the driver
+        # (BACKLOG D27).
+        self._asked: dict[str, float] = {}
+        # node_id -> why it is held out of every plan, until it asks again.
+        self._held_out: dict[str, str] = {}
         # The one lock for this orchestrator's mutable state. `JobQueue` and
         # `Dispatcher` take it from here rather than making their own, so a
         # decision that spans all three is atomic. See `daemon/utils/locking.py`.
@@ -450,6 +462,7 @@ class WorkerRegistry:
                 phi=self.detector.phi(node_id, now=t),
                 seconds_since_heartbeat=self.detector.seconds_since_heartbeat(node_id, t) or 0.0,
                 yield_reason=self.detector.yield_reason(node_id),
+                held_out=self._held_out.get(node_id, ""),
             )
             for node_id, report in self._workers.items()
         ]
@@ -471,6 +484,30 @@ class WorkerRegistry:
             for v in self.snapshot(now)
             if v.dispatchable
         ]
+
+    @guarded
+    def note_asked(self, node_id: str, at: float | None = None) -> None:
+        """This machine asked for work, so whatever held it is over (D27)."""
+        self._asked[node_id] = time.monotonic() if at is None else at
+        if self._held_out.pop(node_id, None) is not None:
+            log.info("machine asks for work again; back in the plans", node_id=node_id)
+
+    @guarded
+    def asked_at(self, node_id: str) -> float | None:
+        """When this machine last asked for work, on the registry's clock."""
+        return self._asked.get(node_id)
+
+    @guarded
+    def hold_out(self, node_id: str, why: str) -> None:
+        """Leave an answering machine out of every plan until it asks again."""
+        if node_id not in self._held_out:
+            log.warning("holding a machine out of every plan", node_id=node_id, why=why)
+        self._held_out[node_id] = why
+
+    @guarded
+    def held_out(self, node_id: str) -> str:
+        """Why this machine is held out of every plan; empty when it is not."""
+        return self._held_out.get(node_id, "")
 
     @guarded
     def report(self, node_id: str) -> WorkerReport | None:

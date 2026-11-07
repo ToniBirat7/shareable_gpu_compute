@@ -5,6 +5,19 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A card that needed a reset held the week's job for a day (2026-11-04)
+
+**At 04:55:14Z node-c's card took an Xid 154 ("GPU Recovery Action: Reset"), and the week's job lost the rest of the day and the next morning to it.**
+The trainer hung inside CUDA right after outer sync 230 and could not be killed: at the evening stop the agent's SIGKILL left it alive, and systemd's own stop timed out with "Failed to kill control group".
+The agent, blocked on that trainer's output, never asked for work again, while its heartbeats went on, so the coordinator read node-c as a working machine.
+It admitted node-c as a new group at eleven boundaries in a row (05:09 to 07:49Z), none of them ever fetched, each costing the laptop one barrier deadline (up to 471 s): 420 steps in 2 h 43 min.
+At 07:52 node-a yielded for its owner's use, the stall clock restarted the job onto node-c alone (`restarts` 1), and that plan was never fetched either: a plan nobody fetched has no clock, and the job sat `planned` for 8 h 17 min with node-a idle.
+The next morning node-c's fresh trainer refused CUDA without saying so, the assignment was handed out 95 times in ten minutes, and the start clock failed the job at 01:28:34Z; the owner rebooted node-c and the job was revived at 5080 by hand.
+`nvidia-smi -r` is not supported in the VM; only the reboot cleared the card.
+The netns harness never met it: nothing there can make a process outlive SIGKILL, and a hidden card refuses at once rather than hanging.
+Guarded by, on `claude/backlog-4`: the refusal sent as the machine's fault and a woken plan nobody trained on sleeping instead of failing (W28, D26, chaos scenario 10); the agent reading the driver's recovery action and stepping aside as `gpu-unusable`; a trainer that outlives SIGKILL marking the card unusable (W30); a machine that never asks for its stage held out of every plan (D27, `test_a_plan_a_machine_never_collects_does_not_wait_on_it_forever`); and a silent trainer told the pool went on without it (D28); chaos scenario 11 stops a trainer mid-run with SIGSTOP and expects the job to sleep and train again.
+The week's result: `../spikes/PILOT_DRY_RUN_RESULTS.md`.
+
 ## The week's job rejected at the evening stop: an empty room read as a dead machine (2026-11-03)
 
 **At 22:00 NPT the week's job `15955223842d` went from running to rejected at step 4479, with "nothing left that can hold this job: no peers offered", and the morning's starts had nothing to wake.**

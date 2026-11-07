@@ -488,11 +488,11 @@ def test_the_resume_point_is_set_before_the_job_becomes_assignable():
     seen: list[int] = []
     real = q.plan
 
-    def watched(j, now=None, avoid=None):
+    def watched(j, now=None, avoid=None, soft=False):
         # Whatever a poll would have seen at the moment the job became
         # assignable again.
         seen.append(j.resume_step)
-        return real(j, now=now, avoid=avoid)
+        return real(j, now=now, avoid=avoid, soft=soft)
 
     q.plan = watched  # type: ignore[method-assign]
     d.tick(now=900.0)
@@ -1013,6 +1013,179 @@ def _rejected_by_an_empty_pool(checkpoint_at: int | None = 40):
     return d, q, job, reg, ids, night
 
 
+NO_CUDA = (
+    "no usable CUDA device: torch.cuda.is_available() is False. torch reports "
+    "1 device(s), so if that is not zero the card is present but unusable"
+)
+
+
+def _woke_onto_a_broken_card(spare: int):
+    """The pilot, 2026-11-05: a job that slept at a frozen resume point woke
+    in the morning, and one of the machines it woke onto had a card that needed
+    a reset. Its trainer died in a second, said so, and the agent asked again."""
+    d, q, job, reg, ids, nodes = evening(spare=spare)
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    assert job.state is JobState.HIBERNATING and job.resume_step == 40
+
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    for n in ids:                         # a night off: every card is free again
+        reg.heartbeat(n, vram_free_gb=8.0, at=morning)
+    d.tick(now=morning)
+    assert job.state is JobState.PLANNED
+    woke = sorted(job.progress.stages)
+    bad = woke[0]
+    for n in woke:
+        assert q.assignment_for(n, reg, at=morning) is not None
+    q.record_progress(job, bad, [{"event": "error", "error": NO_CUDA, "fault": "machine"}], at=morning + 1)
+    # Five seconds later it polls again, as the agent does after a failed job.
+    q.assignment_for(bad, reg, at=morning + 5)
+    return d, q, job, reg, ids, bad, morning + 6
+
+
+def test_a_broken_card_the_job_woke_onto_puts_it_back_to_sleep_not_to_failed():
+    """Nothing else could hold it, so it waits for a machine that can, at the
+    step it already froze. It was failed instead: the stage's error was never
+    seen, and ten minutes of hand-outs later the start clock ended the week."""
+    d, q, job, reg, ids, bad, t = _woke_onto_a_broken_card(spare=0)
+    report = d.tick(now=t)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed, report.failed
+    assert job.resume_step == 40, "the night's checkpoint is still the one to resume"
+    assert "CUDA" in job.reason and bad in job.reason
+    assert not job.settled
+
+
+def test_a_fresh_job_on_a_broken_card_waits_rather_than_failing():
+    """No checkpoint, and none needed: nobody trained on the plan, so nothing
+    is lost by placing it again. It used to fail on the first report, though a
+    machine that can run it might arrive a minute later."""
+    d, q, job, reg, ids = planned()
+    for n in sorted(job.progress.stages):
+        q.assignment_for(n, reg, at=300.0)
+    bad = sorted(job.progress.stages)[0]
+    q.record_progress(job, bad, [{"event": "error", "error": NO_CUDA, "fault": "machine"}], at=301.0)
+    assert job.state is JobState.PLANNED, job.reason
+
+    report = d.tick(now=302.0)
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert "CUDA" in job.reason
+
+
+def test_a_plan_a_machine_never_collects_does_not_wait_on_it_forever():
+    """The pilot, 2026-11-04: node-c's trainer hung in the driver, so its agent
+    never asked for work again while its heartbeats went on. The job was
+    planned onto it and sat `planned` for 8 h 17 min, since nothing times a plan
+    nobody fetched, with the laptop idle beside it (BACKLOG D27)."""
+    reg, ids = pool(n=1)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(layers=4)), now=300.0)
+    assert job.state is JobState.PLANNED and set(job.progress.stages) == {"lab0"}
+    d = Dispatcher(reg, q)
+    d.tick(now=300.0)
+
+    later = 300.0 + d.start_within_s + 30.0
+    beat(reg, ids, upto=later, start=300.0)       # heartbeats, and never an ask
+    report = d.tick(now=later)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert "lab0" not in {p.node_id for p in reg.dispatchable_peers(later)}
+    assert "asked" in reg.held_out("lab0")
+
+    # The machine asks again, as an agent does once whatever held it is over,
+    # and is a candidate again from that moment.
+    q.assignment_for("lab0", reg, at=later + 5)
+    assert reg.held_out("lab0") == ""
+    assert "lab0" in {p.node_id for p in reg.dispatchable_peers(later + 5)}
+
+
+def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
+    """Round 7's first GPU run of chaos scenario 11 (2026-11-07): one machine,
+    its trainer stopped mid-run while its agent heartbeat on. The stall clock
+    re-planned, the solver could only return the same machine, and the job was
+    **failed** at step 29 with a checkpoint at 19. Every machine answering is
+    what says the trainers are stuck, not the machines gone, so they are held
+    out and the job sleeps on its frozen checkpoint until one asks again."""
+    d, q, job, reg, ids, nodes = evening(spare=0)
+    later = 300.0 + d.stall_after_s + 1
+    beat(reg, ids, upto=later, start=300.0)       # heartbeats, and no reports
+    report = d.tick(now=later)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert job.resume_step == 40
+    assert all(reg.held_out(n) for n in nodes)
+    assert not {p.node_id for p in reg.dispatchable_peers(later)} & set(nodes)
+
+    # Its agent's keepalive still arrives, and is not a sign of life: it woke
+    # the job on round 7's second run, so the agent was never told to stop the
+    # trainer, and the job would have stalled and slept again for good.
+    q.record_progress(job, nodes[0], [], at=later + 1)
+    assert job.state is JobState.HIBERNATING, "a keepalive woke a sleeping job"
+
+    # Its agent stops the silent trainer (it is told the job sleeps) and asks
+    # again; the job wakes onto it at the step it froze.
+    for n in nodes:
+        q.assignment_for(n, reg, at=later + 5)
+    beat(reg, ids, upto=later + 10, start=later)
+    d.tick(now=later + 10)
+    assert job.state is JobState.PLANNED, job.reason
+    assert job.resume_step == 40
+
+
+def test_a_silent_trainer_s_job_goes_on_without_its_machine_when_a_spare_can():
+    d, q, job, reg, ids, nodes = evening(spare=0)
+    # Four more machines, arrived after the plan, so the job has somewhere to go.
+    spares = [f"late{i}" for i in range(4)]
+    for i, n in enumerate(spares):
+        reg.register(WorkerReport(node_id=n, tier=1, vram_free_gb=8.0, tflops=12.7,
+                                  host=f"192.168.10.{60 + i}"), at=300.0)
+    for a in ids + spares:
+        for b in ids + spares:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    later = 300.0 + d.stall_after_s + 1
+    beat(reg, ids + spares, upto=later, start=300.0)
+    report = d.tick(now=later)
+
+    assert job.state is JobState.PLANNED, job.reason
+    assert not report.failed
+    assert not set(job.progress.stages) & set(nodes), "planned back onto the silent machines"
+    assert all(reg.held_out(n) for n in nodes)
+
+
+def test_a_machine_that_collected_its_stage_and_is_still_loading_is_not_held_out():
+    """A laptop fetching a model over a slow link asks once and then says
+    nothing for as long as the download takes; that is the start clock's to
+    judge, not a machine that stopped asking."""
+    reg, ids = pool(n=1)
+    q = JobQueue(reg)
+    q.plan(q.submit("m", model(layers=4)), now=300.0)
+    assert q.assignment_for("lab0", reg, at=300.0) is not None
+    d = Dispatcher(reg, q)
+    d.tick(now=301.0)
+
+    later = 300.0 + d.start_within_s + 30.0
+    beat(reg, ids, upto=later, start=300.0)
+    d.tick(now=later)
+
+    assert reg.held_out("lab0") == ""
+
+
+def test_a_broken_card_the_job_woke_onto_is_planned_around_when_a_spare_can():
+    d, q, job, reg, ids, bad, t = _woke_onto_a_broken_card(spare=1)
+    report = d.tick(now=t)
+
+    assert job.state is JobState.PLANNED, job.reason
+    assert not report.failed, report.failed
+    assert bad not in job.progress.stages
+    assert job.resume_step == 40
+
+
 def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off():
     """The operator's way back from D24: the job sleeps at its frozen resume
     point, wakes on the ordinary morning path, and nothing the rejection paid
@@ -1051,7 +1224,7 @@ def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off
 def test_only_a_rejected_job_with_a_frozen_point_is_revived():
     d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
     assert q.revive(job, "once") is None
-    assert "only a rejected job" in (q.revive(job, "twice") or "")
+    assert "only a rejected or failed job" in (q.revive(job, "twice") or "")
 
     # Without a checkpoint a recovery refuses rather than rejects; this one
     # was rejected some other way, with nothing to wake from.
@@ -1059,6 +1232,33 @@ def test_only_a_rejected_job_with_a_frozen_point_is_revived():
     q2._reject(bare, "nothing left that can hold this job: no peers offered")  # noqa: SLF001
     assert "no frozen checkpoint" in (q2.revive(bare, "x") or "")
     assert bare.state is JobState.REJECTED
+
+
+def test_a_job_failed_by_its_start_clock_after_waking_is_revived_at_its_frozen_point():
+    """The pilot's week, 2026-11-05 07:13: it woke at its frozen resume point
+    onto a card that needed a reset, nothing reported, and the start clock
+    failed it. The card is fixed by a reboot; the operator brings the run back
+    to where it slept, as for a rejection (D24)."""
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    for n in ids:
+        reg.heartbeat(n, vram_free_gb=8.0, at=morning)
+    d.tick(now=morning)
+    for n in sorted(job.progress.stages):
+        q.assignment_for(n, reg, at=morning)
+    late = morning + d.start_within_s + 1
+    beat(reg, ids, upto=late, start=morning)
+    d.tick(now=late)
+    assert job.state is JobState.FAILED, job.reason
+    assert "no stage reported" in job.reason
+
+    assert q.revivable(job) is True
+    assert q.revive(job, "its card was reset") is None
+    assert job.state is JobState.HIBERNATING and not job.settled
+    assert job.resume_step == 40 and "hibernating at step 40" in job.reason
 
 
 def test_a_job_says_whether_it_can_be_revived_before_anyone_tries():
@@ -1168,7 +1368,7 @@ def test_a_majority_leaving_at_once_is_an_evacuation_and_nothing_is_spent():
     """Machines fail independently, so three failing inside a minute is the
     product of three small numbers. People leave together, because a class ends,
     and the two want opposite remedies."""
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     staying, leaving = nodes[0], nodes[1:]
     at = 400.0
     beat(reg, [staying, *ids[len(nodes):]], upto=at, start=300.0)
@@ -1187,7 +1387,7 @@ def test_one_machine_leaving_is_not_an_evacuation():
     """Half is not a majority, and one laptop closing is the ordinary case D13
     was built for. Draining here would delay every real recovery by ten
     minutes."""
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [n for n in ids if n != nodes[0]], upto=at, start=300.0)
     for n in nodes[1:]:
@@ -1200,7 +1400,7 @@ def test_one_machine_leaving_is_not_an_evacuation():
 
 
 def test_a_draining_job_that_fills_up_again_goes_back_to_training():
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
     q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
@@ -1217,7 +1417,7 @@ def test_a_draining_job_that_fills_up_again_goes_back_to_training():
 
 
 def test_a_draining_job_whose_last_machine_leaves_sleeps():
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
     q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
@@ -1236,7 +1436,7 @@ def test_a_drain_that_goes_on_too_long_becomes_an_ordinary_recovery():
     and by nothing else."""
     from daemon.scheduler.dispatch import EVACUATION_PATIENCE_S
 
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     alive = [nodes[0], *ids[len(nodes):]]
     beat(reg, alive, upto=at, start=300.0)

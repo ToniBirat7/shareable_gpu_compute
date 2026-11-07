@@ -138,6 +138,11 @@
     "sentence": "This machine's GPU is {vendor}, and only NVIDIA cards train here yet, so it is not given work.",
     "remedy": "Lend a machine with an NVIDIA card instead."
   },
+  "gpu-unusable": {
+    "kind": "one-action",
+    "sentence": "This machine's GPU cannot run CUDA ({why}), so it has stepped aside and is given no work until the card is reset.",
+    "remedy": "Reboot this machine; `nvidia-smi -q` should then show GPU Recovery Action: None."
+  },
   "driver-missing": {
     "kind": "one-action",
     "sentence": "This machine has an NVIDIA GPU and no NVIDIA driver, so its GPU cannot train and it is not given work.",

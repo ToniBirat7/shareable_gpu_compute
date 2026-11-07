@@ -3,5 +3,6 @@
   "battery": "on battery",
   "thermal": "running hot",
   "fullscreen": "something is full screen",
-  "gpu-busy": "another program is using the GPU"
+  "gpu-busy": "another program is using the GPU",
+  "gpu-fault": "its GPU needs a reset"
 }

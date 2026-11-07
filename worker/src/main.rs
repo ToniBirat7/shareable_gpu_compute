@@ -1645,6 +1645,43 @@ fn pip_install(py: &Path, args: &[&str], tmp: &Path) -> Result<(), String> {
     pip_install_with(py, args, tmp, shutting_down)
 }
 
+/// Whether this interpreter has pip.
+fn has_pip(py: &Path) -> bool {
+    Command::new(py)
+        .args(["-m", "pip", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Give a runtime with no pip the one its interpreter carries (W29).
+///
+/// node-c's runtime had none on 2026-11-05, and every start spent four
+/// attempts and 30 s of backoff on "No module named pip" as though the network
+/// were down. `ensurepip` installs from a wheel inside the standard library, so
+/// it needs no network and cannot be helped by waiting.
+fn ensure_pip(py: &Path, tmp: &Path) -> Result<(), String> {
+    if has_pip(py) {
+        return Ok(());
+    }
+    println!("  this runtime has no pip; adding the one its Python carries");
+    let out = Command::new(py)
+        .args(["-m", "ensurepip", "--upgrade"])
+        .env("TMPDIR", tmp)
+        .env("PIP_CACHE_DIR", tmp)
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run ensurepip: {e}"))?;
+    if out.status.success() && has_pip(py) {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it said nothing");
+    Err(format!("this runtime has no pip, and `python -m ensurepip` could not add it: {}", last.trim()))
+}
+
 fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_shutting_down: F) -> Result<(), String> {
     let mut base: Vec<&str> = vec![
         "-m",
@@ -1663,6 +1700,7 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
     base.extend_from_slice(args);
 
     let mut last = String::new();
+    let mut repaired = false;
     for attempt in 1..=PIP_ATTEMPTS {
         if is_shutting_down() {
             return Err("interrupted by shutdown".into());
@@ -1691,6 +1729,13 @@ fn pip_install_with<F: Fn() -> bool>(py: &Path, args: &[&str], tmp: &Path, is_sh
         let tail = said.and_then(|t| t.join().ok()).unwrap_or_default();
         if status.success() {
             return Ok(());
+        }
+        // Asked only once pip says it is missing, so a runtime that has it
+        // spends nothing on the question. Repaired, it goes again at once.
+        if !repaired && tail.iter().any(|l| l.contains("No module named pip")) {
+            repaired = true;
+            ensure_pip(py, tmp)?;
+            continue;
         }
         let (cause, again) = pip_cause(&tail);
         last = format!("pip exited {}: {cause}", status.code().unwrap_or(-1));
@@ -1751,6 +1796,10 @@ fn pip_cause(tail: &[String]) -> (String, bool) {
     let has = |needles: &[&str]| needles.iter().any(|n| all.contains(n));
     if has(&["No space left on device", "Errno 28"]) {
         return ("the disk filled up".into(), false);
+    }
+    // Not the network, so not worth waiting on (W29).
+    if has(&["No module named pip"]) {
+        return ("this runtime has no pip".into(), false);
     }
     // Before "no build": offline, pip retries, then says it found no version.
     if has(&[
@@ -2113,6 +2162,9 @@ fn run() -> Result<(), String> {
 /// is safe to make an HTTP request from.
 static SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static WATCH_SHUTDOWN: OnceLock<()> = OnceLock::new();
+/// The agent's guards, for the one stop that has to reach them from anywhere:
+/// a trainer that outlives SIGKILL (W30).
+static GUARDS: OnceLock<Arc<guard::Guard>> = OnceLock::new();
 
 fn shutdown_flag() -> &'static Arc<AtomicBool> {
     SHUTDOWN.get_or_init(|| Arc::new(AtomicBool::new(false)))
@@ -2534,6 +2586,7 @@ fn agent() -> Result<(), String> {
     watch_storage();
     watch_seal();
     let guards = Arc::new(guard::Guard::from_env(tier).with_pause_file(status::pause_file(&home())));
+    let _ = GUARDS.set(Arc::clone(&guards));
     watch_reach(base.clone(), node_id.clone(), tier, listening, Arc::clone(&guards));
     // A machine that joined a pool takes part in choosing who coordinates it
     // when its coordinator falls silent (D37).
@@ -2611,7 +2664,9 @@ fn agent() -> Result<(), String> {
         // Stepped aside. Not polling at all is the point: the orchestrator has
         // been told, and asking for work we would immediately abandon would
         // churn a plan for nothing.
-        if guards.yielded() {
+        // A card found unusable counts at once, not on the guard thread's next
+        // sample: by then this loop has asked again and been handed the job.
+        if guards.yielded() || guards.gpu_faulted() {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         }
@@ -3902,6 +3957,15 @@ fn launch_trainer(
                     watchdog_armed = true;
                     arm_watchdog(child.id(), a.job_id.clone(), Arc::clone(&gone));
                 }
+                // The trainer found this machine's card unusable. Stepping
+                // aside is what stops the same assignment coming straight back
+                // (95 times on node-c, 2026-11-05); the error itself still goes
+                // on below, so the job is planned around this machine.
+                if v["event"] == "error" && v["fault"] == "machine" {
+                    if let Some(g) = guards {
+                        g.mark_gpu_fault(v["error"].as_str().unwrap_or("the trainer found no usable GPU"));
+                    }
+                }
                 if tx.send(v).is_err() {
                     break;
                 }
@@ -4740,6 +4804,12 @@ const TRAINER_GRACE: Duration = Duration::from_secs(30);
 /// release the CUDA context, which is the whole reason for asking first.
 const TRAINER_TERM_GRACE: Duration = Duration::from_secs(15);
 
+/// How long a trainer has to be gone after SIGKILL before the machine is taken
+/// to be unusable (W30). A killed process is gone within a second unless the
+/// kernel cannot let it go: one hung in the driver after an Xid 154 was still
+/// there 75 s later on the pilot, and only a reboot ended it.
+const TRAINER_KILL_GRACE: Duration = Duration::from_secs(30);
+
 /// How long the supervisor waits at an outer step before giving up on it.
 ///
 /// Longer than the orchestrator's own deadline for the slowest group, so a step
@@ -4890,6 +4960,16 @@ fn spawn_reporter(
                     ended.store(true, Ordering::Relaxed);
                     stop_trainer(pid, &job_id, &gone, "the pool went on without this machine");
                 }
+                // Asleep or rejected, the job has no stage running anywhere:
+                // what this trainer computes is for a plan that is gone. Only
+                // a trainer nobody else could stop is still here, one hung in
+                // the driver that says nothing (BACKLOG D28).
+                if put_away(&reply.state) && !stopping {
+                    stopping = true;
+                    status::told("released");
+                    ended.store(true, Ordering::Relaxed);
+                    stop_trainer(pid, &job_id, &gone, &format!("the job is {} at the orchestrator", reply.state));
+                }
                 if (reply.state == "cancelled" || reply.state == "failed") && !stopping {
                     stopping = true;
                     status::told(&reply.state);
@@ -5004,6 +5084,12 @@ fn gather_until(rx: &mpsc::Receiver<serde_json::Value>, batch: &mut Vec<serde_js
 /// Whether the pool has said, twice running, that this machine holds no stage
 /// of the job (W27). `seen` counts those answers; any other answer resets it,
 /// and a report that did not arrive says nothing either way.
+/// Whether the job a trainer reports on is put away: asleep or rejected, with
+/// no stage running anywhere, so nothing the trainer computes counts.
+fn put_away(state: &str) -> bool {
+    matches!(state, "hibernating" | "rejected")
+}
+
 fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
     if reply.state == client::NOT_A_STAGE {
         *seen += 1;
@@ -5102,19 +5188,30 @@ fn stop_yielded(pid: u32, job_id: &str, gone: &Arc<AtomicBool>) {
 /// Where there is no TERM to send (Windows) the trainer is asked by a file it
 /// watches for (`daemon/utils/stop.py`), which it takes as that signal.
 fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
+    stop_trainer_within(pid, job_id, gone, why, TRAINER_TERM_GRACE, TRAINER_KILL_GRACE, |why| {
+        if let Some(g) = GUARDS.get() {
+            g.mark_gpu_fault(why);
+        }
+    });
+}
+
+/// `stop_trainer`, with its two waits and what to do about a trainer that
+/// outlives SIGKILL passed in, so a test can see the whole of it in a second.
+fn stop_trainer_within(
+    pid: u32,
+    job_id: &str,
+    gone: &Arc<AtomicBool>,
+    why: &str,
+    term_grace: Duration,
+    kill_grace: Duration,
+    unkillable: impl FnOnce(&str),
+) {
     warn!("  {job_id}: {why}; asking {pid} to stop");
     #[cfg(unix)]
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
     #[cfg(not(unix))]
     let _ = std::fs::write(stop_file(job_id), b"");
-    let hard = Instant::now() + TRAINER_TERM_GRACE;
-    while Instant::now() < hard {
-        if gone.load(Ordering::Relaxed) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    if gone.load(Ordering::Relaxed) {
+    if gone_within(gone, term_grace) {
         return;
     }
     error!("  {job_id}: {pid} ignored SIGTERM; killing it, the card may need a reset");
@@ -5122,6 +5219,46 @@ fn stop_trainer(pid: u32, job_id: &str, gone: &Arc<AtomicBool>, why: &str) {
     let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
     #[cfg(not(unix))]
     let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status();
+    // W30. A process the kernel will not let go of holds its output open, so
+    // the agent waiting on it is blocked for good while its heartbeats go on,
+    // and the pool goes on offering it work. Only the card's own state can do
+    // that to a trainer; the machine steps aside and says it needs a reboot.
+    if gone_within(gone, kill_grace) || !still_running(pid) {
+        return;
+    }
+    let why = format!("trainer {pid} outlived SIGKILL for {}s", kill_grace.as_secs());
+    error!("  {job_id}: {why}; this machine needs a reboot");
+    unkillable(&why);
+}
+
+/// Whether `gone` says the trainer ended within `wait`.
+fn gone_within(gone: &AtomicBool, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        if gone.load(Ordering::Relaxed) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100.min(wait.as_millis() as u64).max(1)));
+    }
+    gone.load(Ordering::Relaxed)
+}
+
+/// Whether `pid` is still a live process: present and not a zombie. Only Linux
+/// is asked; elsewhere a trainer that will not go is not judged.
+fn still_running(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // `pid (comm) S ...`: the state follows the last `)`, as comm may hold one.
+        stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|s| s != "Z" && s != "X")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// The file whose appearing asks a job's trainer on this machine to stop.
@@ -5352,6 +5489,18 @@ mod unfinished_tests {
         went_on_without(&said(client::NOT_A_STAGE), &mut seen);
         assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
         assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+    }
+
+    /// BACKLOG D28: a job put to sleep or rejected has no stage running, so a
+    /// trainer still reporting on it is one nothing else stopped; a job
+    /// planned, running or draining is the trainer's to go on with.
+    #[test]
+    fn a_trainer_of_a_job_put_away_is_stopped() {
+        assert!(put_away("hibernating"));
+        assert!(put_away("rejected"));
+        for live in ["planned", "running", "draining", "", client::NOT_A_STAGE] {
+            assert!(!put_away(live), "{live}");
+        }
     }
 
     fn challenge(step: u32) -> client::Challenge {
@@ -5924,6 +6073,31 @@ mod tests {
     }
 
     #[test]
+    fn a_runtime_without_pip_is_given_it_rather_than_retried() {
+        // node-c, 2026-11-05: its runtime had no pip, and every start spent
+        // four attempts and 30 s of backoff on "No module named pip" as though
+        // the network were down.
+        let root = std::env::temp_dir().join(format!("dscp-no-pip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let venv = root.join("v");
+        let made = Command::new("python3").args(["-m", "venv", "--without-pip"]).arg(&venv).status();
+        if !made.map(|s| s.success()).unwrap_or(false) {
+            eprintln!("no python3 venv here; skipped");
+            return;
+        }
+        let py = venv.join("bin").join("python3");
+        assert!(!has_pip(&py), "the venv was made without pip");
+
+        ensure_pip(&py, &root).expect("ensurepip adds it");
+        assert!(has_pip(&py));
+        // And a missing pip is not a network fault to wait out.
+        assert!(!pip_cause(&["/x/python3: No module named pip".to_string()]).1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn pip_install_aborts_promptly_when_shutting_down() {
         let root = std::env::temp_dir().join(format!("dscp-pip-shutdown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -5965,6 +6139,54 @@ mod tests {
         assert!(shown.contains(", lost, last heard never\n"), "{shown}");
         assert!(shown.contains("  runtime          : building, step 2 of 4: installing PyTorch\n"), "{shown}");
         assert!(!shown.contains("job "), "{shown}");
+    }
+
+    /// W30. On the pilot a trainer hung in the driver outlived SIGKILL, and
+    /// its agent sat blocked behind it, answering and offered work, for twelve
+    /// hours. No process can be made to outlive SIGKILL on purpose; pid 1 can
+    /// be made to outlive this user's, which is the same thing to the agent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trainer_that_outlives_sigkill_takes_the_machine_out_of_the_pool() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // as root the signals would reach pid 1
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let said = std::cell::RefCell::new(String::new());
+        let quick = Duration::from_millis(200);
+        stop_trainer_within(1, "job-w30", &gone, "test", quick, quick, |why| *said.borrow_mut() = why.to_string());
+        assert!(said.borrow().contains("outlived SIGKILL"), "{}", said.borrow());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trainer_that_ignores_sigterm_but_dies_on_sigkill_is_not_the_card() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let gone = Arc::new(AtomicBool::new(false)); // nothing reads its output here
+        let mut said = false;
+        stop_trainer_within(
+            child.id(),
+            "job-w30",
+            &gone,
+            "test",
+            Duration::from_millis(300),
+            Duration::from_millis(500),
+            |_| said = true,
+        );
+        assert!(!said, "a killed trainer is not a machine that needs a reboot");
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn a_process_is_running_until_it_is_reaped_or_a_zombie() {
+        assert!(still_running(std::process::id()) || cfg!(not(target_os = "linux")));
+        let mut child = Command::new("true").spawn().unwrap();
+        thread::sleep(Duration::from_millis(200)); // exited, not yet reaped: a zombie
+        assert!(!still_running(child.id()));
+        child.wait().unwrap();
+        assert!(!still_running(child.id()));
     }
 
     #[cfg(unix)]

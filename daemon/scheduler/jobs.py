@@ -183,6 +183,9 @@ class JobState(StrEnum):
 # told to run the same stage forever.
 TERMINAL = (JobState.REJECTED, JobState.DONE, JobState.FAILED, JobState.CANCELLED)
 
+# What an operator may bring back to sleep at its frozen resume point.
+REVIVABLE = frozenset({JobState.REJECTED, JobState.FAILED})
+
 # A job in one of these is somebody's work in progress: it has been placed, it
 # may be reported on, and it must not be treated as finished merely because
 # nothing is happening on it right now. `HIBERNATING` is the whole reason this
@@ -1461,12 +1464,18 @@ class JobQueue:
         if job.state in TERMINAL:
             return applied
         was = job.state
-        if job.progress.failed and (job.serves or self.checkpoint_step(job) >= 0):
+        if job.progress.failed and (
+            job.serves or self.checkpoint_step(job) >= 0
+            or (job.progress.machines_at_fault and not job.progress.trained)
+        ):
             # Leave it RUNNING. The dispatcher sees the errored stage on its
             # next pass, re-plans onto whoever is left, and resumes. With no
             # checkpoint there is nothing to resume from and failing now is the
             # honest answer, which is the branch below. A served model needs
             # none: a new placement loads the base weights it was serving (I3).
+            # Nor does a plan nobody has trained on whose stage broke on its
+            # machine, which loses nothing: a card that needed a reset failed
+            # a fresh plan at once, though a spare could have run it (2026-11-05).
             log.warning(
                 "stage reported an error; leaving it to the dispatcher to recover",
                 job_id=job.job_id, node_id=node_id,
@@ -1486,13 +1495,19 @@ class JobQueue:
             )
         elif self._rest_done(job):
             self._complete(job)
-        elif job.progress.started and job.state is not JobState.DRAINING:
-            # Draining is the one state a report does not overrule. It is a
+        elif job.progress.started and job.state not in (JobState.DRAINING, JobState.HIBERNATING):
+            # Draining is a state a report does not overrule. It is a
             # statement about the room - more than half of this job's machines
             # left at once - and a survivor still stepping is not evidence
             # against it. Without this the state would last until the next
             # progress POST, which is milliseconds, and the dispatcher would
             # re-decide it on every tick for as long as the exodus lasted.
+            #
+            # Nor is hibernating: a job wakes when the dispatcher plans it, and
+            # a stage of the plan it slept on is no longer training it. A stuck
+            # trainer's agent sends keepalives, and one woke the job (round 7,
+            # 2026-11-07), so the reply never said it slept, the agent never
+            # stopped the trainer (D28), and the job stalled and slept again.
             job.state = JobState.RUNNING
             if was is not JobState.RUNNING:
                 log.info("job running", job_id=job.job_id, first_report_from=node_id)
@@ -1858,6 +1873,7 @@ class JobQueue:
         registry's is: a test that cannot say when something happened has to
         wait for it to really happen.
         """
+        registry.note_asked(node_id, at)
         # A node designated as evaluator for any finished job is not handed a stage
         for job in self._jobs.values():
             if job.state is JobState.DONE:
@@ -2025,17 +2041,23 @@ class JobQueue:
 
     @guarded
     def revivable(self, job: Job) -> bool:
-        """Whether `revive` would act: rejected, with its resume point frozen on
-        disk. What the dashboard offers a Revive button from (F1)."""
-        if job.state is not JobState.REJECTED or job.resume_step < 0:
+        """Whether `revive` would act: rejected or failed, with its resume point
+        frozen on disk. What the dashboard offers a Revive button from (F1)."""
+        if job.state not in REVIVABLE or job.resume_step < 0:
             return False
         frozen = self.store.resume_step(job.job_id) if self.store is not None else None
         return frozen == job.resume_step
 
     @guarded
     def revive(self, job: Job, why: str) -> str | None:
-        """Put a rejected job back to sleep at its frozen resume point. Returns
-        why it cannot, or None.
+        """Put a rejected or failed job back to sleep at its frozen resume
+        point. Returns why it cannot, or None.
+
+        Failed as well since 2026-11-05: the pilot's week woke onto a card that
+        needed a reset and its start clock failed it, though the run itself
+        was whole at its frozen point. Whether a failure was the room's or the
+        job's is the operator's judgment; this only makes it possible to act
+        on it.
 
         For a rejection that was the pool's absence and not the job's fault,
         found after the fact: the pilot week's job was rejected at an evening
@@ -2048,8 +2070,10 @@ class JobQueue:
         the plan, and the wake's `_settle_outgoing` meters the old stages under
         no plan, which pays nobody, before it forgets them.
         """
-        if job.state is not JobState.REJECTED:
-            return f"job {job.job_id} is {job.state.value}; only a rejected job is revived"
+        if job.state not in REVIVABLE:
+            return (
+                f"job {job.job_id} is {job.state.value}; only a rejected or failed job is revived"
+            )
         if not self.revivable(job):
             return f"job {job.job_id} has no frozen checkpoint to wake from"
         job.state = JobState.HIBERNATING

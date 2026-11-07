@@ -59,6 +59,7 @@ export const ASIDE_SAYS: Record<string, string> = {
   thermal: "The GPU is running hot. Work resumes once it has cooled down.",
   fullscreen: "Something is running full screen. Your game or video comes first.",
   "gpu-busy": "Another program is using the GPU. Work resumes when it is done.",
+  "gpu-fault": "The GPU cannot run CUDA and needs a reset. Reboot this machine, and work resumes after.",
 };
 
 /** Why a machine is standing aside: "on battery, running hot". A code this
@@ -197,7 +198,7 @@ export function submitted(job: Pick<Job, "submitted_at" | "submitter">, now = ne
  *  so a page does not call the same thing two names. */
 export function eventWord(e: { kind: string; was: string }): string {
   if (e.was === "hibernating" && (e.kind === "planned" || e.kind === "running")) return "Woke";
-  if (e.was === "rejected" && e.kind === "hibernating") return "Revived, resting";
+  if ((e.was === "rejected" || e.was === "failed") && e.kind === "hibernating") return "Revived, resting";
   if (e.kind === "running" && e.was === "planned") return "Started";
   const words: Record<string, string> = {
     queued: "Submitted", admitted: "Admitted", planned: "Placed on machines", running: "Running",

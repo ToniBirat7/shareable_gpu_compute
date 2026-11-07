@@ -184,12 +184,28 @@ def dial(
     deadline = time.monotonic() + timeout_s
     failures: dict[str, str] = {}
     while True:
+        refused: list[Candidate] = []
         for c in candidates:
             try:
                 s = _connect(c)
             except OSError as exc:
                 failures[str(c)] = str(exc) or type(exc).__name__
+                refused.append(c)
                 continue
+            # A path preferred over this one was refused moments ago, in this
+            # round. A listener that answers here now listens there too (one
+            # socket takes every address), so the stages started between the
+            # two tries: the preferred path is asked once more before this one
+            # is taken, or the whole job runs over Wi-Fi beside a cable.
+            for better in refused:
+                try:
+                    preferred = _connect(better)
+                except OSError:
+                    continue
+                with contextlib.suppress(OSError):
+                    s.close()
+                s, c = preferred, better
+                break
             try:
                 # A connect deadline is not a data deadline: the first step on
                 # a cold machine can outlast any sane connect timeout. `harden`
