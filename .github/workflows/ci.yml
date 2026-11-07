@@ -184,10 +184,14 @@ jobs:
       - name: cargo test
         working-directory: worker
         run: cargo test
+      # Whatever a unit test said: whether the binary starts is its own answer.
       - name: build
+        id: build
+        if: ${{ !cancelled() }}
         working-directory: worker
         run: cargo build --release
       - name: the first minute on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           DSCP_HOME: ${{ runner.temp }}/dscp-home
         run: |

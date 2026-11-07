@@ -939,7 +939,8 @@ mod tests {
         while kept() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(!kept());
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!kept(), "kept after a refused transfer: {left:?}");
         send(&to, "t0k3n", hello("t0k3n"), &file, deadline, &Quiet).unwrap();
         inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());

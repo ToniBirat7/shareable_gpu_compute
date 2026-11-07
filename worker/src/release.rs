@@ -240,14 +240,45 @@ pub fn sweep_stale(dir: &Path) -> usize {
     cleared
 }
 
-/// Whether process `pid` is still running. Where that cannot be asked yet, it
-/// is: a leftover kept costs disk, a build in progress deleted costs the build.
+/// Whether process `pid` is still running. When it cannot be told, it is: a
+/// leftover kept costs disk, a build in progress deleted costs the build.
+///
+/// Off Linux this answered "running" for every pid, so a runtime build cut
+/// short on Windows or macOS left its staging folder, gigabytes, for good.
+#[cfg(unix)]
 pub(crate) fn alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        Path::new(&format!("/proc/{pid}")).exists()
-    } else {
-        true
+    // A pid past i32 is no process; as a negative number it would name a group.
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
     }
+    // Signal 0 is the check alone. EPERM: it runs, as somebody else.
+    // SAFETY: kill with signal 0 sends nothing and touches no memory.
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(windows)]
+pub(crate) fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once; `code` is a
+    // local the call writes one u32 to.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Denied: it runs, as somebody else. Anything else: no such process.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let asked = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        !asked || code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn alive(_pid: u32) -> bool {
+    true
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
@@ -661,10 +692,16 @@ pub fn key_fingerprint() -> String {
 /// debugging a runtime reaches for is `bin/pip`, and finding it broken sends
 /// them a long way in the wrong direction.
 pub fn rewrite_shebangs(bin: &Path, from: &Path, to: &Path) {
-    let (Ok(from), Ok(to)) = (from.canonicalize(), Ok::<PathBuf, ()>(to.to_path_buf())) else {
-        return;
-    };
-    let (from, to) = (from.to_string_lossy().to_string(), to.to_string_lossy().to_string());
+    // The path as given and as the filesystem resolves it: a script names the
+    // one its interpreter saw. On Windows the resolved one is `\\?\C:\...`
+    // with long names, and the given one `C:\...\RUNNER~1\...`.
+    let mut names = vec![from.to_string_lossy().to_string()];
+    if let Ok(real) = from.canonicalize() {
+        let real = real.to_string_lossy().to_string();
+        names.push(real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real));
+    }
+    names.dedup();
+    let to = to.to_string_lossy().to_string();
     let Ok(entries) = std::fs::read_dir(bin) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -674,16 +711,29 @@ pub fn rewrite_shebangs(bin: &Path, from: &Path, to: &Path) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue; // A real binary, not a script. Nothing to rewrite.
         };
-        if !text.contains(&from) {
-            continue;
-        }
-        let _ = std::fs::write(&path, text.replace(&from, &to));
+        let Some(from) = names.iter().find(|n| text.contains(n.as_str())) else { continue };
+        let _ = std::fs::write(&path, text.replace(from.as_str(), &to));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_is_running_until_it_has_ended() {
+        assert!(alive(std::process::id()));
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = child.id();
+        child.wait().unwrap();
+        // Waited for, so gone: its staging folder is anybody's to sweep.
+        assert!(!alive(pid));
+        assert!(!alive(4_194_305) && !alive(u32::MAX) && !alive(0));
+    }
 
     const SUMS: &str = "0123456789abcdef  dscp-worker-x86_64-unknown-linux\n";
 

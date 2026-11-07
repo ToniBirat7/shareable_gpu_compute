@@ -62,9 +62,15 @@ getrandom = "0.2"
 blake2 = { version = "0.10", default-features = false }
 qrcode = { version = "0.14", default-features = false }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# PR_SET_PDEATHSIG, so a pip an agent started stops with it (`dies_with_us`).
+[target.'cfg(unix)'.dependencies]
+# PR_SET_PDEATHSIG, so a pip an agent started stops with it (`dies_with_us`),
+# and `kill(pid, 0)`, whether a process is running (`release::alive`).
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Whether a process is running (`release::alive`): OpenProcess and its exit
+# code. Already in the tree through tokio, socket2 and netdev.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 # `fuzzing` is what cargo-fuzz sets when `worker/fuzz` builds these sources.
 [lints.rust]
