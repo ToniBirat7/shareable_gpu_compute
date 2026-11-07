@@ -89,6 +89,9 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Each test its own loop, as today; said, so pytest-asyncio stops warning that
+# its default is about to change.
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 # By message, not by class. `starlette.testclient.StarletteDeprecationWarning`
