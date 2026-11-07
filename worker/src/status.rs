@@ -665,15 +665,18 @@ mod tests {
     fn a_stopped_agents_temporary_file_is_swept_and_a_running_ones_kept() {
         let dir = std::env::temp_dir().join(format!("dscp-status-sweep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Above Linux's largest pid, so never running; 1 always is.
-        for name in ["status.json.4194305.tmp", "status.json.1.tmp", "status.json.x.tmp", "other.4194305.tmp"] {
+        // Above Linux's largest pid and odd (Windows pids are multiples of 4),
+        // so never running; init always is, and on Windows the System process.
+        let running = if cfg!(windows) { 4 } else { 1 };
+        let kept = format!("status.json.{running}.tmp");
+        for name in ["status.json.4194305.tmp", kept.as_str(), "status.json.x.tmp", "other.4194305.tmp"] {
             std::fs::write(dir.join(name), b"{}").unwrap();
         }
         sweep(&dir);
         let mut left: Vec<_> =
             std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         left.sort();
-        assert_eq!(left, ["other.4194305.tmp", "status.json.1.tmp", "status.json.x.tmp"]);
+        assert_eq!(left, ["other.4194305.tmp".to_string(), kept, "status.json.x.tmp".into()]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

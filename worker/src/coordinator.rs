@@ -898,6 +898,8 @@ mod tests {
         // Two languages, one set of versions: the orchestrator is tested
         // against `uv.lock`, so that is what a coordinator must install.
         let lock = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../uv.lock")).expect("uv.lock");
+        // A Windows checkout ends its lines in CRLF.
+        let lock = lock.replace("\r\n", "\n");
         for pin in PINS {
             let (name, version) = pin.split_once("==").unwrap();
             let entry = format!("name = \"{name}\"\nversion = \"{version}\"");

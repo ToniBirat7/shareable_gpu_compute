@@ -483,8 +483,13 @@ fn receive(
     // wire, must neither truncate nor remove the one a transfer is writing.
     let staging = dir.join(format!("{}-{}.{}.partial", h.kind, h.from, hex::encode(&reply[1..9])));
     if let Err(e) = take(&mut s, &h, &plan.token, &made, &staging) {
-        let _ = std::fs::remove_file(&staging);
-        return Err(format!("the {} from {}: {e}", h.kind, h.from));
+        // Said, not dropped: a half file nobody removes is disk gone until
+        // the job's folder goes.
+        let kept = match std::fs::remove_file(&staging) {
+            Err(rm) if rm.kind() != std::io::ErrorKind::NotFound => format!("; {} was kept: {rm}", staging.display()),
+            _ => String::new(),
+        };
+        return Err(format!("the {} from {}: {e}{kept}", h.kind, h.from));
     }
     std::fs::rename(&staging, &path).map_err(io)?;
     s.write_all(b"k").map_err(io)?;
@@ -927,19 +932,18 @@ mod tests {
         // A greeting that proves itself, from somebody who does not hold the
         // token: the answer it gets is not one it can check, and nothing is kept.
         assert!(send(&to, "wrong", hello("t0k3n"), &file, deadline, &Quiet).is_err());
-        // The receiver hears the sender go on its own thread, a moment later.
-        let kept = || {
-            d.join("part-b.safetensors").exists()
-                || std::fs::read_dir(&d)
-                    .unwrap()
-                    .flatten()
-                    .any(|e| e.file_name().to_string_lossy().ends_with(".partial"))
-        };
-        let until = Instant::now() + Duration::from_secs(3);
-        while kept() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(20));
+        // The receiver hears each sender go on its own thread, a moment later,
+        // and on Windows a moment can be long enough for a test that looks
+        // for files to look before the first was made: wait for its three
+        // answers, then look.
+        for i in 0..3 {
+            let said = inbox.rx.recv_timeout(Duration::from_secs(15)).expect("the receiver answers");
+            assert!(said.is_err(), "refused connection {i} was kept: {said:?}");
         }
-        assert!(!kept());
+        let kept = d.join("part-b.safetensors").exists()
+            || std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".partial"));
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!kept, "kept after three refused transfers: {left:?}");
         send(&to, "t0k3n", hello("t0k3n"), &file, deadline, &Quiet).unwrap();
         inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());
