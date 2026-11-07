@@ -1311,9 +1311,19 @@ def run_scenario_11_hung_trainer(run_dir: Path) -> dict[str, bool]:
                 cluster.log(f"job {j['state']}: {j.get('reason')}")
             if j["state"] in ("failed", "rejected", "cancelled", "done"):
                 break
-            if "hibernating" in states and j["state"] == "running" and step_now() > hung_at:
-                resumed = True
-                break
+            if "hibernating" in states and j["state"] == "running":
+                # Running is not training: on round 7's second run a keepalive
+                # from the stuck agent made it read running (D29). Training
+                # again is a new assignment to the machine and steps that move.
+                handed = len(re.findall(
+                    rf"assignment handed out\s+node_id=node-c job_id={jid}",
+                    (run_dir / "orchestrator.log").read_text(errors="replace"),
+                ))
+                first = step_now()
+                time.sleep(20)
+                if handed >= 2 and step_now() > first:
+                    resumed = True
+                    break
             time.sleep(3)
         orch = (run_dir / "orchestrator.log").read_text(errors="replace")
         agent = (run_dir / "worker-c.log").read_text(errors="replace")

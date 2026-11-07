@@ -1121,6 +1121,12 @@ def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
     assert all(reg.held_out(n) for n in nodes)
     assert not {p.node_id for p in reg.dispatchable_peers(later)} & set(nodes)
 
+    # Its agent's keepalive still arrives, and is not a sign of life: it woke
+    # the job on round 7's second run, so the agent was never told to stop the
+    # trainer, and the job would have stalled and slept again for good.
+    q.record_progress(job, nodes[0], [], at=later + 1)
+    assert job.state is JobState.HIBERNATING, "a keepalive woke a sleeping job"
+
     # Its agent stops the silent trainer (it is told the job sleeps) and asks
     # again; the job wakes onto it at the step it froze.
     for n in nodes:
