@@ -68,15 +68,18 @@ def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
     )
 
 
-def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = CLOCK - 300.0) -> None:
-    t = start
+def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float | None = None) -> None:
+    # Defaults read CLOCK when called, not when this module was imported: the
+    # fixture re-anchors CLOCK per test, and a full run is minutes past import.
+    t = CLOCK - 300.0 if start is None else start
     while t < upto:
         t += 30.0
         for n in ids:
             reg.heartbeat(n, at=t)
 
 
-def pool(n: int, upto: float = CLOCK) -> tuple[WorkerRegistry, list[str]]:
+def pool(n: int, upto: float | None = None) -> tuple[WorkerRegistry, list[str]]:
+    upto = CLOCK if upto is None else upto
     reg = WorkerRegistry()
     ids = [f"lab{i}" for i in range(n)]
     for i, node in enumerate(ids):
