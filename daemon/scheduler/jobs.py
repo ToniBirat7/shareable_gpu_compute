@@ -3665,6 +3665,10 @@ class JobQueue:
         at boundary `b` are the stage's own from step `b - 1`, the interval's
         last, which is the step its checkpoint is written at. Per stage because
         each group's moments are its own: the frozen file holds one group's.
+        A checkpoint lands on every k-th boundary only (the trainer's
+        `_checkpoint_due`: a sync every 10, a checkpoint every 20), so between
+        them it is the stage's last, at most one checkpoint interval back;
+        older moments than that start Adam at zero, as before.
         None, and the frozen answer stands, wherever that is not the case.
         """
         if self.store is None or job.sync_every <= 0 or not node_id:
@@ -3676,8 +3680,10 @@ class JobQueue:
         at = int(meta["outer_step"]) * job.sync_every
         if weights[1] != at:
             return None
+        every = max(1, round(job.checkpoint_every / job.sync_every)) * job.sync_every
         rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
-        row = next((r for r in rows if int(r["step"]) == at - 1 and r["path"]), None)
+        held = [r for r in rows if at - every <= int(r["step"]) < at and r["path"]]
+        row = max(held, key=lambda r: int(r["step"]), default=None)
         if row is None or not Path(row["path"]).exists():
             return None
         return Path(row["path"]), at

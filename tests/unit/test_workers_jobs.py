@@ -1064,6 +1064,27 @@ def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path)
     assert queue.own_moments_path(job, "nobody", 60) is None
 
 
+def test_a_boundary_between_checkpoints_gets_the_stages_last_moments(tmp_path):
+    """With a sync every 10 and a checkpoint every 20, the trainer writes one
+    every other boundary, so a stage resumed at 130 held no moments from 129
+    and Adam restarted at zero: twelve times in one `netns_pilot` run
+    (2026-11-08). Its last checkpoint, 119, is what it would have carried
+    on from; one older than that interval is not."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every, job.checkpoint_every = 10, 20
+    queue.store.put_sync(job.job_id, outer_step=13, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    for node, layers, step in (("g1s0", [0, 1], 119), ("g0s1", [2, 3], 99)):
+        f = tmp_path / f"{node}.optim.safetensors"
+        f.write_bytes(shard(layers))
+        queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                             kind="optimizer", path=str(f), size=f.stat().st_size)
+
+    own = queue.own_moments_path(job, "g1s0", 130)
+    assert own is not None and own[1] == 130 and own[0].name == "g1s0.optim.safetensors"
+    assert queue.own_moments_path(job, "g0s1", 130) is None
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError
