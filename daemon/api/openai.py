@@ -1,4 +1,5 @@
-"""The OpenAI-shaped door onto a served model: `/v1/models`, `/v1/chat/completions`.
+"""The OpenAI-shaped door onto a served model: `/v1/models`, `/v1/chat/completions`
+and `/v1/completions`.
 
 A model split across the pool's machines, answered from the address everybody
 already has. The shape is OpenAI's because every client anybody owns speaks it,
@@ -107,6 +108,30 @@ class ChatBody(BaseModel):
     logprobs: bool | None = None
 
 
+class CompletionBody(BaseModel):
+    """OpenAI's legacy completion: a prompt continued as it is, no template.
+    What an editor's code completion and older clients send."""
+
+    model_config = ConfigDict(extra="allow")
+    model: str
+    # One prompt. A list of several is `n` by another name; token ids are not
+    # read (a client that has them has the tokenizer, and text is the same).
+    prompt: str | Annotated[list[str], Field(min_length=1, max_length=1)]
+    # OpenAI's own default for this route, which clients rely on being short.
+    max_tokens: int | None = Field(16, ge=1, le=8192)
+    temperature: float | None = Field(None, ge=0.0, le=2.0)
+    top_p: float | None = Field(None, gt=0.0, le=1.0)
+    stream: bool = False
+    stream_options: StreamOptions | None = None
+    stop: Stop | Annotated[list[Stop], Field(max_length=4)] | None = None
+    seed: int | None = Field(None, ge=-(2**63), le=2**63 - 1)
+    n: int = 1
+    best_of: int | None = None
+    echo: bool = False
+    logprobs: int | None = None
+    suffix: str | None = None
+
+
 def _error(status: int, message: str, kind: str, code: str | None = None,
            param: str | None = None) -> JSONResponse:
     return JSONResponse(status_code=status, content={
@@ -174,12 +199,20 @@ NOT_HONOURED: dict[str, tuple[Any, ...]] = {
 }
 
 
-def _not_honoured(body: ChatBody) -> str | None:
+def _not_honoured(body: ChatBody | CompletionBody) -> str | None:
     """The first thing `body` asks for that the answer would silently ignore."""
     extra = body.model_extra or {}
     for name, neutral in NOT_HONOURED.items():
         if extra.get(name) not in neutral:
             return name
+    if isinstance(body, CompletionBody):
+        if body.n != 1 or body.best_of not in (None, 1):
+            return "n or best_of above 1"
+        if body.logprobs:
+            return "logprobs"
+        if body.suffix:
+            return "suffix (fill-in-the-middle)"
+        return None
     for m in body.messages:
         if isinstance(m.content, list) and any(p.get("type") != "text" for p in m.content):
             return "content other than text"
@@ -300,18 +333,73 @@ async def _events(ask: Ask) -> AsyncIterator[dict[str, Any]]:
             return
 
 
-@router.post("/v1/chat/completions")
-async def chat_completions(body: ChatBody, request: Request) -> Any:
-    from daemon.api.orchestrator import get_keys, get_queue, get_serving
+async def _person(request: Request) -> Person | JSONResponse:
+    """Who asks, refused if they have used today's tokens.
 
-    # Off the event loop, every lookup that takes the shared lock or reads the
-    # store (D6): one waiting there stops uvicorn answering anybody.
+    Off the event loop, as every lookup that takes the shared lock or reads
+    the store (D6): one waiting there stops uvicorn answering anybody.
+    """
+    from daemon.api.orchestrator import get_keys
+
     if isinstance(who := await run_in_threadpool(_who, request), JSONResponse):
         return who
     left = await run_in_threadpool(get_keys().left_today, who)
     if left == 0:
         return _error(429, f"{who.name} has used today's {who.daily_tokens} tokens",
                       "insufficient_quota", "insufficient_quota")
+    return who
+
+
+async def _place(model: str) -> tuple[Job, dict[str, Any] | None] | JSONResponse:
+    """The served job that answers `model`, the least waited on, and the
+    adapter `<base>:<adapter>` attaches for this request only (Q5)."""
+    from daemon.api.orchestrator import attachable, get_queue, get_serving
+
+    serving = get_serving()
+    everything = served(await run_in_threadpool(get_queue().all))
+    jobs = [j for j in everything if j.model_name == model]
+    adapter: dict[str, Any] | None = None
+    if not jobs and ":" in model:
+        base, _, adapter_id = model.rpartition(":")
+        jobs = [j for j in everything if j.model_name == base]
+        found = await run_in_threadpool(attachable, base, adapter_id) if jobs else []
+        if jobs and not found:
+            return _error(
+                404, f"`{adapter_id}` is not a finished adapter over `{base}`. "
+                     "GET /v1/models lists the ones that can be attached.",
+                "invalid_request_error", "model_not_found")
+        if found:
+            adapter = {"id": found[0][0].job_id, "alpha": found[0][1]}
+    if not jobs:
+        return _error(
+            404, f"The model `{model}` is not being served. GET /v1/models lists "
+                 "what is; a job with mode=generate and serve=true serves one.",
+            "invalid_request_error", "model_not_found")
+    return min(jobs, key=lambda j: serving.waiting(j.job_id)), adapter
+
+
+async def _hold(who: Person, wanted: int) -> Any:
+    """`wanted` tokens set aside from `who`'s day until answered, or the 429.
+
+    No more than is left of a day's quota: the last request of the day is cut
+    short rather than allowed to run past it, and requests sent at once share
+    what is left rather than each spending it. None on a pool with no quotas.
+    """
+    from daemon.api.orchestrator import get_keys
+
+    hold = await run_in_threadpool(get_keys().reserve, who, wanted)
+    if hold is not None and hold.tokens == 0:
+        return _error(429, f"{who.name}'s requests in progress hold what is left of today's "
+                           f"{who.daily_tokens} tokens", "insufficient_quota", "insufficient_quota")
+    return hold
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(body: ChatBody, request: Request) -> Any:
+    from daemon.api.orchestrator import get_keys, get_serving
+
+    if isinstance(who := await _person(request), JSONResponse):
+        return who
     if body.n != 1:
         return _error(400, "n above 1 is not supported", "invalid_request_error")
     choice = (body.model_extra or {}).get("tool_choice")
@@ -337,41 +425,15 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       "invalid_request_error", "context_length_exceeded")
 
     serving = get_serving()
-    everything = served(await run_in_threadpool(get_queue().all))
-    jobs = [j for j in everything if j.model_name == body.model]
-    adapter: dict[str, Any] | None = None
-    if not jobs and ":" in body.model:
-        # `<base>:<adapter>`: the base as it is served, with an adapter the
-        # pool trained over it added for this conversation only (Q5).
-        from daemon.api.orchestrator import attachable
-
-        base, _, adapter_id = body.model.rpartition(":")
-        jobs = [j for j in everything if j.model_name == base]
-        found = await run_in_threadpool(attachable, base, adapter_id) if jobs else []
-        if jobs and not found:
-            return _error(
-                404, f"`{adapter_id}` is not a finished adapter over `{base}`. "
-                     "GET /v1/models lists the ones that can be attached.",
-                "invalid_request_error", "model_not_found")
-        if found:
-            adapter = {"id": found[0][0].job_id, "alpha": found[0][1]}
-    if not jobs:
-        return _error(
-            404, f"The model `{body.model}` is not being served. GET /v1/models lists "
-                 "what is; a job with mode=generate and serve=true serves one.",
-            "invalid_request_error", "model_not_found")
-    job = min(jobs, key=lambda j: serving.waiting(j.job_id))
+    if isinstance(placed := await _place(body.model), JSONResponse):
+        return placed
+    job, adapter = placed
 
     stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
     wanted = body.max_completion_tokens or body.max_tokens or DEFAULT_MAX_TOKENS
-    # No more than is left of a day's quota, and set aside until answered: the
-    # last request of the day is cut short rather than allowed to run past it,
-    # and requests sent at once share what is left rather than each spending it.
     keys = get_keys()
-    hold = await run_in_threadpool(keys.reserve, who, wanted)
-    if hold is not None and hold.tokens == 0:
-        return _error(429, f"{who.name}'s requests in progress hold what is left of today's "
-                           f"{who.daily_tokens} tokens", "insufficient_quota", "insufficient_quota")
+    if isinstance(hold := await _hold(who, wanted), JSONResponse):
+        return hold
     payload = {
         "messages": messages,
         "max_tokens": hold.tokens if hold is not None else wanted,
@@ -495,6 +557,139 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         finally:
             # Reached when the client hangs up as well: the stage is told on
             # its next report and stops spending a pipeline on nobody.
+            serving.drop(ask)
+            keys.release(hold)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={
+        "cache-control": "no-cache", "x-accel-buffering": "no",
+    })
+
+
+def _text_chunk(ask: Ask, model: str, created: int, text: str,
+                finish: str | None = None) -> str:
+    return "data: " + json.dumps({
+        "id": ask.id, "object": "text_completion", "created": created, "model": model,
+        "choices": [{"index": 0, "text": text, "logprobs": None, "finish_reason": finish}],
+    }) + "\n\n"
+
+
+@router.post("/v1/completions")
+async def completions(body: CompletionBody, request: Request) -> Any:
+    """A prompt continued as it is: no chat template, special tokens added as
+    the tokenizer adds them to any text. Otherwise the chat route's line, quota
+    and placement, so a model is shared the same whichever door is used."""
+    from daemon.api.orchestrator import get_keys, get_serving
+
+    if isinstance(who := await _person(request), JSONResponse):
+        return who
+    if (asked := _not_honoured(body)) is not None:
+        return _error(400, f"{asked} is not supported", "invalid_request_error")
+    prompt = body.prompt if isinstance(body.prompt, str) else body.prompt[0]
+    if len(prompt) > MAX_PROMPT_CHARS:
+        return _error(400, f"the prompt is over {MAX_PROMPT_CHARS} characters",
+                      "invalid_request_error", "context_length_exceeded")
+    if not prompt:
+        return _error(400, "the prompt is empty", "invalid_request_error", param="prompt")
+    serving = get_serving()
+    if isinstance(placed := await _place(body.model), JSONResponse):
+        return placed
+    job, adapter = placed
+    wanted = body.max_tokens or 16
+    keys = get_keys()
+    if isinstance(hold := await _hold(who, wanted), JSONResponse):
+        return hold
+    stop = [body.stop] if isinstance(body.stop, str) else list(body.stop or [])
+    payload = {
+        "prompt": prompt,
+        "max_tokens": hold.tokens if hold is not None else wanted,
+        "temperature": DEFAULT_TEMPERATURE if body.temperature is None else body.temperature,
+        "top_p": DEFAULT_TOP_P if body.top_p is None else body.top_p,
+        "stop": [s for s in stop if s],
+        "seed": body.seed,
+        "context": job.seq_len,
+        **({"adapter": adapter} if adapter else {}),
+    }
+    try:
+        ask = serving.ask(job.job_id, payload, who.key_id)
+    except Busy as exc:
+        keys.release(hold)
+        return _error(429, str(exc), "rate_limit_error", "queue_full")
+    ask.hold = hold
+    created = int(time.time())
+    log.info("completion request", request=ask.id, job_id=job.job_id, model=body.model,
+             stream=body.stream,
+             key="anyone" if who.key_id.startswith("at:") else who.key_id,
+             adapter=adapter["id"] if adapter else "")
+    echo = prompt if body.echo else ""
+
+    def refused(e: dict[str, Any]) -> JSONResponse:
+        status = int(e.get("status", 500))
+        return _error(status, str(e["error"]),
+                      "server_error" if status >= 500 else "invalid_request_error", e.get("code"))
+
+    watch = asyncio.create_task(_hung_up(request, ask))
+    if not body.stream:
+        text = [echo]
+        try:
+            async for e in _events(ask):
+                if e.get("event") == "token":
+                    text.append(str(e.get("text", "")))
+                    continue
+                if e.get("error"):
+                    return refused(e)
+                return {
+                    "id": ask.id, "object": "text_completion", "created": created,
+                    "model": body.model,
+                    "choices": [{"index": 0, "text": "".join(text), "logprobs": None,
+                                 "finish_reason": str(e.get("finish", "stop"))}],
+                    "usage": _usage(e),
+                }
+        finally:
+            watch.cancel()
+            serving.drop(ask)
+            keys.release(hold)
+        return _error(500, "the answer ended without a reason", "server_error")
+
+    # As the chat route: a refusal before any text is a status, not a stream.
+    events = _events(ask)
+    try:
+        first = await anext(events)
+    except BaseException:
+        serving.drop(ask)
+        keys.release(hold)
+        raise
+    finally:
+        watch.cancel()
+    if first.get("event") == "answered" and first.get("error"):
+        serving.drop(ask)
+        keys.release(hold)
+        return refused(first)
+    want_usage = bool(body.stream_options and body.stream_options.include_usage)
+
+    async def stream() -> AsyncIterator[str]:
+        try:
+            if echo:
+                yield _text_chunk(ask, body.model, created, echo)
+            e = first
+            while True:
+                if e.get("event") == "token":
+                    yield _text_chunk(ask, body.model, created, str(e.get("text", "")))
+                elif e.get("error"):
+                    yield "data: " + json.dumps({"error": {
+                        "message": str(e["error"]), "type": "server_error",
+                        "param": None, "code": None}}) + "\n\n"
+                    break
+                else:
+                    yield _text_chunk(ask, body.model, created, "", str(e.get("finish", "stop")))
+                    if want_usage:
+                        yield "data: " + json.dumps({
+                            "id": ask.id, "object": "text_completion", "created": created,
+                            "model": body.model, "choices": [], "usage": _usage(e),
+                        }) + "\n\n"
+                    break
+                e = await anext(events)
+            yield "data: [DONE]\n\n"
+        finally:
             serving.drop(ask)
             keys.release(hold)
 

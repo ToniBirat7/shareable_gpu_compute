@@ -376,6 +376,62 @@ async def test_a_tool_that_is_not_one_is_refused_by_name():
             assert r.json()["error"]["param"] == "tools"
 
 
+async def test_a_completion_continues_the_prompt_as_it_is():
+    """`/v1/completions`: no template, OpenAI's text_completion shape, and the
+    same line and quota as a chat."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, req = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": "def add(a, b):",
+                                            "max_tokens": 30, "temperature": 0, "stop": ["\n\n"]}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        got = answer.json()
+        assert got["object"] == "text_completion" and got["model"] == MODEL
+        assert got["choices"] == [{"index": 0, "text": "Hello.", "logprobs": None,
+                                   "finish_reason": "stop"}]
+        assert got["usage"]["completion_tokens"] == 3
+        assert req["prompt"] == "def add(a, b):" and "messages" not in req
+        assert (req["max_tokens"], req["temperature"], req["stop"]) == (30, 0, ["\n\n"])
+        # OpenAI's own default for this route is short, and clients count on it.
+        _, req = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": ["x"], "echo": True}),
+            _stage(c, job_id, first, TOKENS))
+        assert req["max_tokens"] == 16
+
+
+async def test_a_streamed_completion_is_text_completion_chunks():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, _ = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": "Say ", "stream": True,
+                                            "echo": True,
+                                            "stream_options": {"include_usage": True}}),
+            _stage(c, job_id, first, TOKENS))
+        lines = [ln[6:] for ln in answer.text.split("\n\n") if ln.startswith("data: ")]
+        assert lines[-1] == "[DONE]"
+        chunks = [json.loads(ln) for ln in lines[:-1]]
+        assert all(ch["object"] == "text_completion" for ch in chunks)
+        assert "".join(ch["choices"][0]["text"] for ch in chunks if ch["choices"]) == "Say Hello."
+        assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
+        assert chunks[-1]["usage"]["total_tokens"] == 12
+
+
+async def test_what_a_completion_cannot_honour_is_refused():
+    async with _app() as c:
+        await _serve(c)
+        for extra, said in (({"n": 2}, "n or best_of"), ({"best_of": 3}, "n or best_of"),
+                            ({"logprobs": 5}, "logprobs"), ({"suffix": "}"}, "suffix"),
+                            ({"logit_bias": {"1": 5}}, "logit_bias"), ({"prompt": ""}, "empty")):
+            r = await asyncio.wait_for(c.post("/v1/completions", json={
+                "model": MODEL, "prompt": "x", **extra}), timeout=5)
+            assert r.status_code == 400 and said in r.json()["error"]["message"], (extra, r.text)
+        r = await c.post("/v1/completions", json={"model": MODEL, "prompt": [1, 2, 3]})
+        assert r.status_code == 400 and r.json()["error"]["param"].startswith("prompt")
+        r = await c.post("/v1/completions", json={"model": "nobody", "prompt": "x"})
+        assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
+
+
 async def test_content_given_as_parts_is_read_as_its_text():
     async with _app() as c:
         job_id, first = await _serve(c)
