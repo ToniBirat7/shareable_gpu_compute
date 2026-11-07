@@ -131,6 +131,10 @@ pub struct Status {
     pub schema: u32,
     pub version: &'static str,
     pub pid: u32,
+    /// The pid this agent was started as: its own, or on Windows, where a
+    /// release aligned to starts as a new process, the first one's, which
+    /// whoever started it still asks to stop (`started_as` in `main.rs`).
+    pub started_as: u32,
     pub started_at: u64,
     pub updated_at: u64,
     pub node_id: String,
@@ -188,6 +192,7 @@ impl Status {
             schema: SCHEMA,
             version: env!("CARGO_PKG_VERSION"),
             pid: std::process::id(),
+            started_as: crate::started_as(),
             started_at: t,
             updated_at: t,
             node_id: node_id.to_string(),

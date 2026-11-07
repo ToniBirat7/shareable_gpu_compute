@@ -805,6 +805,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // No exec on Windows: the orchestrator is a child, and ends with this.
         crate::lifetime::hold_children();
         let status = cmd.status().map_err(|e| format!("could not start {}: {e}", py.display()))?;
+        if status.code() == Some(3) {
+            // It stood aside for another machine (`MOVED_ON`): said with the
+            // same code, so its keeper does not start it again (`login::keep`).
+            println!("  the pool is coordinated by another machine now; this one stood aside");
+            std::process::exit(3);
+        }
         if status.success() {
             Ok(())
         } else {

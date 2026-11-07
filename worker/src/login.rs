@@ -54,7 +54,8 @@ fn plist(label: &str, exe: &Path, args: &[&str], home: &Path) -> String {
          <plist version=\"1.0\">\n<dict>\n\
          \x20 <key>Label</key>\n  <string>{label}</string>\n\
          \x20 <key>ProgramArguments</key>\n  <array>\n{argv}  </array>\n\
-         \x20 <key>EnvironmentVariables</key>\n  <dict><key>DSCP_HOME</key><string>{home}</string></dict>\n\
+         \x20 <key>EnvironmentVariables</key>\n  <dict><key>DSCP_HOME</key><string>{home}</string>\
+         <key>DSCP_MOVED_ON_EXIT</key><string>0</string></dict>\n\
          {when}\
          \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
          \x20 <key>StandardOutPath</key>\n  <string>{out}</string>\n\
@@ -107,7 +108,16 @@ fn mac_install(start: bool) -> Result<(), String> {
         let path = dir.join(format!("{label}.plist"));
         // Loaded already from an earlier install: out first, then in again.
         let _ = launchctl(&["bootout", &gui, &path.to_string_lossy()]);
-        launchctl(&["bootstrap", &gui, &path.to_string_lossy()])?;
+        // bootout returns before the job is gone, and a bootstrap that comes
+        // too soon fails ("5: Input/output error"): a reinstall waits for it.
+        let mut tries = 0;
+        while let Err(e) = launchctl(&["bootstrap", &gui, &path.to_string_lossy()]) {
+            tries += 1;
+            if tries == 10 {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
     println!("  started, and started again at every login");
     println!("  waiting for it to answer (a first start builds its runtime: a minute or two)");
@@ -182,9 +192,22 @@ fn windows_install(start: bool) -> Result<(), String> {
     set_run_value(RUN_NAME, &run_value(&exe, &["agent"], &home))?;
     println!("  it starts at every login: {RUN_KEY}\\{RUN_NAME}");
     println!("  it runs {} agent with DSCP_HOME={}", exe.display(), home.display());
-    if start {
-        detach(&exe, &["agent"], &home, "agent.log")?;
-        println!("  started");
+    // One agent to a home: an install run again (after a reinstall, say)
+    // leaves the one already running, as systemd would.
+    let running = std::fs::read(home.join("status.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(|v| v["stopped"].as_bool() != Some(true))
+        .and_then(|v| v["pid"].as_u64())
+        .map(|p| p as u32)
+        .filter(|p| is_ours(*p));
+    match (start, running) {
+        (true, Some(pid)) => println!("  an agent already runs here (pid {pid}); it was left running"),
+        (true, None) => {
+            detach(&exe, &["agent"], &home, "agent.log")?;
+            println!("  started");
+        }
+        (false, _) => {}
     }
     println!("  what it is doing: dscp status");
     Ok(())
@@ -245,11 +268,43 @@ fn windows_uninstall_coordinator() -> Result<(), String> {
 fn stop_keeper(home: &Path) {
     let file = home.join(KEEPER_PID);
     let pid = std::fs::read_to_string(&file).ok().and_then(|p| p.trim().parse::<u32>().ok());
-    if let Some(pid) = pid.filter(|p| crate::release::alive(*p)) {
+    // A pid outlives its process: the keeper may have ended without removing
+    // the file (a logout), and Windows hands its number to the next program.
+    if let Some(pid) = pid.filter(|p| is_ours(*p)) {
         let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
         println!("  stopped the coordinator that was running (pid {pid})");
     }
     let _ = std::fs::remove_file(file);
+}
+
+/// Whether `pid` runs and is this program, so a stale pid file never names
+/// somebody else's process to end.
+fn is_ours(pid: u32) -> bool {
+    if !crate::release::alive(pid) {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    let Some(name) =
+        std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+    else {
+        return false;
+    };
+    let filter = format!("PID eq {pid}");
+    Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{name}\"")))
+}
+
+/// The keeper's pid file, removed when the keeper returns however it does.
+struct Recorded(PathBuf);
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// `coordinator keep`: what a service manager does for the coordinator, on a
@@ -266,6 +321,7 @@ pub fn keep() -> Result<(), String> {
     crate::lifetime::hold_children();
     std::fs::write(home.join(KEEPER_PID), std::process::id().to_string())
         .map_err(|e| format!("cannot record this keeper: {e}"))?;
+    let _recorded = Recorded(home.join(KEEPER_PID));
     let hour = Duration::from_secs(3600);
     let (mut snapshot_at, mut backup_at) = (Instant::now() + hour, Instant::now() + hour);
     let chore = |what: &str| match Command::new(&exe).args(["coordinator", what]).status() {
@@ -376,6 +432,8 @@ mod tests {
         let kept = plist("com.dscp.coordinator", exe, &["coordinator"], home);
         assert!(kept.contains("<string>/Users/a b/.local/bin/dscp-worker</string>\n    <string>coordinator</string>"));
         assert!(kept.contains("<key>DSCP_HOME</key><string>/Users/a b/.dscp</string>"));
+        // launchd can only spare a clean exit, so standing aside is one.
+        assert!(kept.contains("<key>DSCP_MOVED_ON_EXIT</key><string>0</string>"));
         assert!(kept.contains("<key>RunAtLoad</key>") && kept.contains("<key>KeepAlive</key>"));
         let log = home.join("logs").join("com.dscp.coordinator.log");
         assert!(kept.contains(MARK) && kept.contains(&*log.to_string_lossy()));

@@ -379,7 +379,7 @@ fn worker(bin: &Path) -> Command {
 
 /// Why this machine lends no GPU, when it cannot (D40): the catalogue's
 /// `no-nvidia-here`. A Mac is known before any agent runs; any other machine
-/// by what its agent last said, which stays true after the agent stops.
+/// by what its running agent says.
 pub fn cannot_lend() -> Option<Value> {
     if cfg!(target_os = "macos") {
         let all: Value = serde_json::from_str(include_str!("../../../daemon/problems.json")).ok()?;
@@ -387,7 +387,9 @@ pub fn cannot_lend() -> Option<Value> {
         p["code"] = Value::from("no-nvidia-here");
         return Some(p);
     }
-    let said: Value = serde_json::from_slice(&std::fs::read(home().join("status.json")).ok()?).ok()?;
+    // A live agent's word only, as the tray's `state_key` takes it, so the
+    // window and the tray never disagree.
+    let said = read_status().filter(|v| v["fresh"].as_bool() == Some(true))?;
     said["problems"].as_array()?.iter().find(|p| p["code"] == "no-nvidia-here").cloned()
 }
 
@@ -502,6 +504,18 @@ fn newer(a: Option<&str>, b: Option<&str>) -> bool {
 #[derive(Default)]
 pub struct Agent {
     child: Mutex<Option<Child>>,
+    /// The pid of the last agent this app started. On Windows an agent that
+    /// aligns to its pool's release goes on as a new process, which says it
+    /// was started as this one (`started_as`), and is still this app's.
+    started: Mutex<Option<u32>>,
+}
+
+/// The pid of the agent running now if it is the one started as `started`
+/// and went on as another process (Windows has no exec).
+fn successor(started: u32, status: Option<&Value>) -> Option<u32> {
+    let v = status.filter(|v| v["fresh"].as_bool() == Some(true))?;
+    let pid = v["pid"].as_u64()? as u32;
+    (v["started_as"].as_u64() == Some(u64::from(started)) && pid != started).then_some(pid)
 }
 
 impl Agent {
@@ -513,10 +527,16 @@ impl Agent {
             Some(Ok(None)) => true,
             Some(_) => {
                 *slot = None;
-                false
+                self.adopted().is_some()
             }
-            None => false,
+            None => self.adopted().is_some(),
         }
+    }
+
+    /// The agent this app started, gone on as another process, if it did.
+    fn adopted(&self) -> Option<u32> {
+        let started = (*self.started.lock().ok()?)?;
+        successor(started, read_status().as_ref())
     }
 
     pub fn start(&self, s: &Settings) -> Result<(), String> {
@@ -563,6 +583,9 @@ impl Agent {
             cmd.env("DSCP_VRAM_LIMIT_GB", gb.to_string());
         }
         let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+        if let Ok(mut started) = self.started.lock() {
+            *started = Some(child.id());
+        }
         if let Ok(mut slot) = self.child.lock() {
             *slot = Some(child);
         }
@@ -577,7 +600,10 @@ impl Agent {
     /// it, every status poll's `managed` waited too, on the main thread, and the
     /// window and the tray froze for as long as the agent took to go (U15).
     pub fn stop(&self) {
-        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else { return };
+        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else {
+            self.stop_successor();
+            return;
+        };
         #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -603,6 +629,21 @@ impl Agent {
             // An agent that read it deleted it; one ended here did not.
             let _ = std::fs::remove_file(&request);
         }
+    }
+
+    /// Stop the agent this app started after it went on as another process:
+    /// asked by the pid it was started as, which it watches (Windows only;
+    /// on Unix the release replaced it in place, the same pid).
+    fn stop_successor(&self) {
+        let Some(started) = self.started.lock().ok().and_then(|mut s| s.take()) else { return };
+        let Some(pid) = successor(started, read_status().as_ref()) else { return };
+        let request = home().join(format!("agent-stop-{started}"));
+        let _ = std::fs::write(&request, b"");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && alive(pid) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_file(&request);
     }
 
     pub fn restart(&self, s: &Settings) -> Result<(), String> {
@@ -777,7 +818,7 @@ mod tests {
         // agent was slow to go froze the window and the tray (U15).
         let child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
         let pid = child.id();
-        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)) });
+        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)), ..Default::default() });
         std::thread::sleep(Duration::from_millis(200));
         let stopping = {
             let agent = std::sync::Arc::clone(&agent);
@@ -992,6 +1033,18 @@ mod tests {
         assert!(!fresh(&old));
         let stopped = serde_json::json!({"updated_at": now(), "pid": me, "stopped": true});
         assert!(!fresh(&stopped));
+    }
+
+    #[test]
+    fn an_agent_that_went_on_as_its_release_is_still_the_one_this_app_started() {
+        let live = |pid: u32, started_as: u32| serde_json::json!({"fresh": true, "pid": pid, "started_as": started_as});
+        assert_eq!(successor(100, Some(&live(200, 100))), Some(200));
+        // Still itself, somebody else's, or not running: none of them.
+        assert_eq!(successor(100, Some(&live(100, 100))), None);
+        assert_eq!(successor(100, Some(&live(300, 300))), None);
+        let stale = serde_json::json!({"fresh": false, "pid": 200, "started_as": 100});
+        assert_eq!(successor(100, Some(&stale)), None);
+        assert_eq!(successor(100, None), None);
     }
 
     #[test]

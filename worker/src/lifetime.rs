@@ -77,3 +77,16 @@ pub fn outlives_us(cmd: &mut std::process::Command, flags: u32) -> std::io::Resu
     let _ = flags;
     cmd.spawn()
 }
+
+/// Start `cmd` outside the agent's job, or not at all: for a process that
+/// has to outlive this one, where starting inside the job would see it ended
+/// the moment this one ends.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn outside_job(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(BREAKAWAY);
+    }
+    cmd.spawn()
+}

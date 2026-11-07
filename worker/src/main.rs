@@ -2298,6 +2298,17 @@ pub fn shutting_down() -> bool {
 /// way every worker departed until now.
 fn watch_for_shutdown() {
     watch_for_shutdown_at(stop_request(std::process::id()));
+    // A release this agent aligned to on Windows is a new process: whoever
+    // started the first still asks that pid to stop (the desktop app does).
+    if started_as() != std::process::id() {
+        watch_for_shutdown_at(stop_request(started_as()));
+    }
+}
+
+/// The pid this agent was started as: `DSCP_STARTED_AS`, which an agent
+/// aligning to the pool's release on Windows passes on, or its own.
+pub(crate) fn started_as() -> u32 {
+    std::env::var("DSCP_STARTED_AS").ok().and_then(|p| p.parse().ok()).unwrap_or_else(std::process::id)
 }
 
 /// Where the desktop app asks the agent it started to stop, on Windows, which
@@ -2309,7 +2320,8 @@ fn stop_request(pid: u32) -> PathBuf {
     home().join(format!("agent-stop-{pid}"))
 }
 
-/// The same, with the file named.
+/// The same, with the file named. The signal handlers are registered once;
+/// each file named gets a watcher of its own, once.
 fn watch_for_shutdown_at(stop: PathBuf) {
     WATCH_SHUTDOWN.get_or_init(|| {
         for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -2317,6 +2329,14 @@ fn watch_for_shutdown_at(stop: PathBuf) {
                 warn!("  could not listen for signal {signal}: {e}");
             }
         }
+    });
+    static WATCHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let Ok(mut watched) = WATCHED.lock() else { return };
+    if watched.contains(&stop) {
+        return;
+    }
+    watched.push(stop.clone());
+    {
         let flag = Arc::clone(shutdown_flag());
         thread::spawn(move || loop {
             if stop.exists() {
@@ -2326,7 +2346,7 @@ fn watch_for_shutdown_at(stop: PathBuf) {
             }
             thread::sleep(Duration::from_secs(1));
         });
-    });
+    }
 }
 
 /// Registers, heartbeats on a background thread, then polls for an assignment
@@ -2452,12 +2472,15 @@ fn align_to(base: &str, version: &str) -> String {
     {
         // No exec here: the release starts beside this one, outside its job,
         // and this one ends. Aligning happens before work or while idle, so
-        // nothing it runs is stopped by that.
+        // nothing it runs is stopped by that. It answers to the pid this one
+        // was started as (`started_as`), which the app that started it asks.
         let mut cmd = Command::new(&exe);
         cmd.args(std::env::args_os().skip(1))
             .env("DSCP_ALIGNED_TO", version)
-            .env("DSCP_ALIGNED_FROM", env!("CARGO_PKG_VERSION"));
-        match lifetime::outlives_us(&mut cmd, 0) {
+            .env("DSCP_ALIGNED_FROM", env!("CARGO_PKG_VERSION"))
+            .env("DSCP_STARTED_AS", started_as().to_string());
+        // Only outside the job: inside it, this one ending would end it too.
+        match lifetime::outside_job(&mut cmd) {
             Ok(_) => {
                 println!("  started again as {version}");
                 std::process::exit(0)
