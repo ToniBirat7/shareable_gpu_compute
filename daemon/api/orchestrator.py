@@ -3473,6 +3473,16 @@ def _standby(request: Request) -> Store:
     return _store
 
 
+def _size_and_digest(path: Path) -> tuple[int, str] | None:
+    """A listed file's size and digest, or None when it went since it was
+    listed: the store keeps two shards a stage and deletes the older as a
+    newer lands, at any moment between a folder read and its files'."""
+    try:
+        return path.stat().st_size, _digest_of(path)
+    except FileNotFoundError:
+        return None
+
+
 def _job_files(store: Store, job_id: str) -> list[Path]:
     """The files the database names for one job: everything whole in its folder."""
     folder = Path(store.path).resolve().parent / "shards" / job_id
@@ -3586,20 +3596,18 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
     for job in _jobs.all():
         if job.state in TERMINAL:
             continue
-        found = _job_files(store, job.job_id)
-        total = sum(f.stat().st_size for f in found)
+        found = [(f, held) for f in _job_files(store, job.job_id) if (held := _size_and_digest(f))]
+        total = sum(size for _, (size, _) in found)
         if total > REPLICA_JOB_MAX_BYTES:
             left_out.append({"job_id": job.job_id, "bytes": total})
             continue
         files.extend(
-            {"path": f"shards/{job.job_id}/{f.name}", "bytes": f.stat().st_size,
-             "sha256": _digest_of(f)}
-            for f in found
+            {"path": f"shards/{job.job_id}/{f.name}", "bytes": size, "sha256": digest}
+            for f, (size, digest) in found
         )
-    files.extend(
-        {"path": f"datasets/{f.name}", "bytes": f.stat().st_size, "sha256": _digest_of(f)}
-        for f in _uploaded_datasets()
-    )
+    for f in _uploaded_datasets():
+        if held := _size_and_digest(f):
+            files.append({"path": f"datasets/{f.name}", "bytes": held[0], "sha256": held[1]})
     return {"files": files, "left_out": left_out}
 
 
@@ -3644,11 +3652,12 @@ def replica_file(job_id: str, name: str, request: Request, node_id: str = "") ->
     # Found by listing the folder and never by joining the name to it, which
     # is what keeps a name from being a path.
     match = [f for f in _job_files(store, job_id) if f.name == name] if job else []
-    if not match or job is None or job.state in TERMINAL:
+    held = _size_and_digest(match[0]) if match else None
+    if held is None or job is None or job.state in TERMINAL:
         raise HTTPException(status_code=404, detail=f"no file {name} of an unfinished job {job_id}")
     return FileResponse(
         match[0], media_type="application/octet-stream",
-        headers={"x-dscp-sha256": _digest_of(match[0])},
+        headers={"x-dscp-sha256": held[1]},
     )
 
 
@@ -4399,6 +4408,16 @@ handed_back: dict[str, Any] = {}
 HANDOVER_WAIT_S = 600.0
 
 
+def _link_or_copy(src: Path, dest: Path) -> None:
+    """`dest` as `src` is now; FileNotFoundError when `src` is gone."""
+    try:
+        os.link(src, dest)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        shutil.copy2(src, dest)
+
+
 def _hand_files(store: Store, into: Path) -> tuple[list[str], dict[tuple[str, str], Path]]:
     """Every job's files, linked into `into` as they are now: whatever the pool
     goes on to write replaces a file and leaves the linked one as it was.
@@ -4413,9 +4432,11 @@ def _hand_files(store: Store, into: Path) -> tuple[list[str], dict[tuple[str, st
             dest = into / job.job_id / f.name
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
-                os.link(f, dest)
-            except OSError:
-                shutil.copy2(f, dest)
+                _link_or_copy(f, dest)
+            except FileNotFoundError:
+                # Replaced since the folder was read (`_size_and_digest`): its newer
+                # shard is in the same folder.
+                continue
             files[(job.job_id, f.name)] = dest
     return sorted(running), files
 
