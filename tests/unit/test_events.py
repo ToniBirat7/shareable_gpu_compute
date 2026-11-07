@@ -22,8 +22,6 @@ import pytest
 from daemon.api import events
 from daemon.scheduler.progress import JobProgress
 
-pytestmark = pytest.mark.asyncio
-
 
 @pytest.fixture(autouse=True)
 def _fresh():
