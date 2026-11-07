@@ -104,6 +104,53 @@ async def test_the_pools_release_is_served_to_a_machine_on_another_version(clien
         assert (await client.get(f"/api/v1/release/{name}")).status_code == 404, name
 
 
+async def test_another_platforms_release_is_fetched_once_and_only_when_it_hashes_right(
+        client, monkeypatch, tmp_path):
+    """A Linux coordinator holds its own build only, so a Windows laptop or a
+    Mac in its pool had no release to align to (D40)."""
+    import hashlib
+
+    from daemon.api import orchestrator
+
+    good, bad = b"a windows build", b"something else"
+    win, mac = "dscp-worker-x86_64-pc-windows.exe", "dscp-worker-aarch64-apple-darwin"
+    (tmp_path / "SHA256SUMS").write_text(
+        f"{hashlib.sha256(good).hexdigest()}  {win}\n{hashlib.sha256(good).hexdigest()}  {mac}\n")
+    (tmp_path / "SHA256SUMS.sig").write_bytes(b"\x01" * 64)
+    monkeypatch.setenv("DSCP_RELEASE_DIR", str(tmp_path))
+    asked: list[str] = []
+
+    class Answer:
+        def __init__(self, body: bytes) -> None:
+            self.body = [body, b""]
+
+        def read(self, _n: int) -> bytes:
+            return self.body.pop(0)
+
+        def __enter__(self) -> Answer:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def urlopen(req, timeout):  # noqa: ARG001
+        asked.append(req.full_url)
+        return Answer(bad if req.full_url.endswith(mac) else good)
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    # No upstream named: nothing is fetched.
+    assert (await client.get(f"/api/v1/release/{win}")).status_code == 404 and asked == []
+    monkeypatch.setenv("DSCP_RELEASE_UPSTREAM", "https://github.com/o/r/releases/download/v1")
+    assert (await client.get(f"/api/v1/release/{win}")).content == good
+    assert (await client.get(f"/api/v1/release/{win}")).content == good
+    assert asked == [f"https://github.com/o/r/releases/download/v1/{win}"], "fetched once"
+    # A copy that does not hash to the signed list is not kept or served.
+    assert (await client.get(f"/api/v1/release/{mac}")).status_code == 404
+    assert not (tmp_path / mac).exists() and not list(tmp_path.glob(".*part"))
+    assert orchestrator.RELEASE_ASSET_MAX > 50 * 1024 * 1024
+
+
 async def test_the_python_a_runtime_is_built_on_is_served_and_nothing_beside_it(client, monkeypatch, tmp_path):
     build = "cpython-3.12.15+20261003-x86_64-unknown-linux-gnu-install_only.tar.gz"
     (tmp_path / build).write_bytes(b"python")

@@ -1,6 +1,7 @@
 # The week-long pilot
 
 **A plan, not a result.** Written 2026-09-29, when every sprint of v2.0 had been accepted on node-a and node-c but no run had lasted longer than a few minutes.
+Stage 0's first week, 2026-11-01 to 11-05, did not pass: [`../spikes/PILOT_DRY_RUN_RESULTS.md`](../spikes/PILOT_DRY_RUN_RESULTS.md).
 It says how v2.0's one acceptance test is run, what is recorded, and what decides pass or fail, so that the week is spent watching rather than improvising.
 
 ## What it has to show
@@ -57,6 +58,7 @@ Without them a group needs 7.85 GB, no 6 GB laptop can hold one, and the job run
 node-c holds the weights (`~/.dscp/models/SmolLM2-1.7B`, read 2026-11-01); a machine without them fetches them before it can take a stage.
 Defaults for everything the defaults now get right: int8 boundaries (D32), int8 syncs (D34), rates on (D35), and an outer sync even while node-c's is the only group, since a laptop can only join at one (fixed 2026-09-30: before, a job on one Tier 1 anchor never took on a laptop at all).
 `eval_every` a few times an interval, so the held-out curve has hundreds of points by Friday.
+**A corpus larger than the week trains on.** The first week used the 2 MB corpus the checks use, 428 windows, and was at epoch 44 by its third day: the training loss went to near zero, the held-out curve went flat, and the spike detector fired on noise (`../spikes/PILOT_DRY_RUN_RESULTS.md`). At about 2,000 tokens a step per group, a week at the rate job's pace is tens of millions of tokens per group; the corpus has to hold that many without repeating.
 
 **Its length is set from the dry run's first day, not guessed.** A job that finishes on Wednesday proves nothing about Friday.
 Measure steps per hour of participation on the first day, and set `steps` to about twice what the week at that rate would reach; cancel it on the fifth day after the checks, which is the one planned intervention.
@@ -73,6 +75,7 @@ Each of these is something the dry run would otherwise spend its first day disco
 4. **A nightly copy of the database**: `python3 scripts/ops/backup_db.py ~/.dscp/data/orchestrator.db BACKUPS --keep 7` on the orchestrator's host, scheduled by `packaging/systemd/dscp-backup.timer` (03:00, and at boot if it was missed). It uses SQLite's backup API rather than `cp`, because the database is in WAL mode and a copied file can miss the last transactions, and checks the copy before pruning. The orchestrator is the one coordinator (D26), so its database is the only record of the week.
 5. **Disk on the orchestrator host**: at least three times the steady state the 1,000-step run measured, free. The admission check refuses a job past 80% of free space and is right to; it does not watch a running job.
 6. **Linux only.** There is no Windows or macOS worker (O13), so every participant needs a Linux laptop or a lab machine. That decides who can be asked.
+7. **A direct path between the machines.** `tailscale ping <peer>` names the path; the first week's went through the relay (`blr`, a hard NAT on node-a) at 0.27 MB/s, which made each outer step's transfers longer than its training and set most of the barrier waits. A relayed machine can take part, and what it costs is measured, not assumed (`../research/RELAYED_MACHINE.md`).
 
 ## The first day, on the pilot pool
 

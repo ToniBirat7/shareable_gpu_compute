@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "dscp-worker"
-version = "0.12.7"
+version = "0.12.10"
 dependencies = [
  "blake2",
  "ed25519-dalek",
@@ -294,6 +294,7 @@ dependencies = [
  "signal-hook",
  "socket2",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

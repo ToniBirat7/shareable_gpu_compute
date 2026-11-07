@@ -712,8 +712,43 @@ pub fn smi() -> Command {
     smi_on(card())
 }
 
+/// Where `nvidia-smi` is: on PATH, else where each OS's driver puts it when
+/// PATH does not say. A Windows driver installs it in System32 (older ones in
+/// the NVSMI folder), and WSL in `/usr/lib/wsl/lib`, which a service's PATH
+/// leaves out: asked by name alone, those machines read as having no card.
+pub fn smi_program() -> &'static std::path::Path {
+    static AT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    AT.get_or_init(|| find_smi(std::env::var_os("PATH"), &smi_places()))
+}
+
+fn smi_places() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if cfg!(windows) {
+        let under = |var: &str, rest: &str| std::env::var_os(var).map(|v| PathBuf::from(v).join(rest));
+        [
+            under("SystemRoot", "System32\\nvidia-smi.exe"),
+            under("ProgramFiles", "NVIDIA Corporation\\NVSMI\\nvidia-smi.exe"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi"].map(PathBuf::from).to_vec()
+    }
+}
+
+fn find_smi(path: Option<std::ffi::OsString>, places: &[std::path::PathBuf]) -> std::path::PathBuf {
+    let name = if cfg!(windows) { "nvidia-smi.exe" } else { "nvidia-smi" };
+    path.iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(name))
+        .chain(places.iter().cloned())
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from(name))
+}
+
 fn smi_on(card: Option<String>) -> Command {
-    let mut cmd = Command::new("nvidia-smi");
+    let mut cmd = Command::new(smi_program());
     if let Some(c) = card {
         cmd.arg("-i").arg(c);
     }
@@ -739,7 +774,7 @@ pub fn card_missing() -> Option<String> {
     if ok {
         return None;
     }
-    let mut cmd = Command::new("nvidia-smi");
+    let mut cmd = Command::new(smi_program());
     cmd.arg("-L");
     let listed = output_within(cmd, PROBE_TIMEOUT)
         .ok()
@@ -795,7 +830,7 @@ pub fn probe_host() -> HostFacts {
         }
     }
     offer_only_what_trains(&mut facts);
-    say_why_no_card(&facts, std::path::Path::new("/sys/class/drm"));
+    say_why_no_card(&facts);
     facts
 }
 
@@ -805,9 +840,9 @@ pub fn probe_host() -> HostFacts {
 /// one with no driver, reads here as no GPU at all. From the PCI vendor of
 /// each display device, so a machine with an NVIDIA card beside an integrated
 /// one (node-a) is not told its card is unsupported.
-fn say_why_no_card(facts: &HostFacts, drm: &std::path::Path) {
-    let why = if facts.gpu_name.is_empty() { no_card_reason(drm) } else { None };
-    for code in ["gpu-unsupported", "driver-missing"] {
+fn say_why_no_card(facts: &HostFacts) {
+    let why = if facts.gpu_name.is_empty() { no_card_reason(&display_vendors()) } else { None };
+    for code in ["gpu-unsupported", "driver-missing", "no-nvidia-here"] {
         if why.as_ref().is_none_or(|p| p.code != code) {
             status::clear(code);
         }
@@ -817,27 +852,85 @@ fn say_why_no_card(facts: &HostFacts, drm: &std::path::Path) {
     }
 }
 
-fn no_card_reason(drm: &std::path::Path) -> Option<problems::Problem> {
-    let vendors: Vec<String> = std::fs::read_dir(drm)
+/// What a machine's display devices are, as PCI vendor ids (`0x10de`).
+///
+/// Linux from `/sys/class/drm`; Windows from its video controllers' PnP ids
+/// (`PCI\\VEN_10DE&...`), since it has no `/sys`; a Mac has no NVIDIA card
+/// to find, which `Vendors::Mac` says.
+enum Vendors {
+    Pci(Vec<String>),
+    Mac,
+    Jetson,
+}
+
+fn display_vendors() -> Vendors {
+    if cfg!(target_os = "macos") {
+        return Vendors::Mac;
+    }
+    // A Jetson's GPU is on the SoC, not on PCI, and its PyTorch is NVIDIA's
+    // own build: it is named rather than read as a machine with no card.
+    if std::path::Path::new("/etc/nv_tegra_release").exists() {
+        return Vendors::Jetson;
+    }
+    if cfg!(windows) {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).PNPDeviceID"]);
+        let said = output_within(cmd, PROBE_TIMEOUT).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+        return Vendors::Pci(vendors_from_pnp(&said.unwrap_or_default()));
+    }
+    Vendors::Pci(drm_vendors(std::path::Path::new("/sys/class/drm")))
+}
+
+fn drm_vendors(drm: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(drm)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| std::fs::read_to_string(e.path().join("device").join("vendor")).ok())
         .map(|v| v.trim().to_ascii_lowercase())
-        .collect();
+        .collect()
+}
+
+/// `0x10de` from each `PCI\\VEN_10DE&DEV_...` line Windows gives.
+fn vendors_from_pnp(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let at = l.to_ascii_uppercase().find("VEN_")?;
+            let id = l.get(at + 4..at + 8)?;
+            id.chars().all(|c| c.is_ascii_hexdigit()).then(|| format!("0x{}", id.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+fn no_card_reason(found: &Vendors) -> Option<problems::Problem> {
+    let vendors = match found {
+        Vendors::Mac => return Some(problems::say("no-nvidia-here", &[])),
+        Vendors::Jetson => {
+            return Some(problems::say(
+                "gpu-unsupported",
+                &[("vendor", "an NVIDIA Jetson, whose PyTorch is not yet one a pool installs")],
+            ))
+        }
+        Vendors::Pci(v) => v,
+    };
     if vendors.iter().any(|v| v == "0x10de") {
         return Some(problems::say("driver-missing", &[]));
     }
-    let other = if vendors.iter().any(|v| v == "0x1002") {
-        "AMD"
-    } else if vendors.iter().any(|v| v == "0x8086") {
-        "Intel"
-    } else if cfg!(target_os = "macos") {
-        "Apple"
-    } else {
-        return None;
-    };
-    Some(problems::say("gpu-unsupported", &[("vendor", other)]))
+    // Microsoft's basic display adapter is no card at all.
+    let named = vendors.iter().find_map(|v| match v.as_str() {
+        "0x1002" => Some("AMD"),
+        "0x8086" => Some("Intel"),
+        "0x5143" => Some("Qualcomm"),
+        "0x106b" => Some("Apple"),
+        _ => None,
+    });
+    match named {
+        Some(other) => Some(problems::say("gpu-unsupported", &[("vendor", other)])),
+        // A Linux server with no display device has nothing to be told: it
+        // is a coordinator, or a machine whose card a person passed through.
+        None if vendors.iter().all(|v| v == "0x1414") && !cfg!(windows) => None,
+        None => Some(problems::say("no-nvidia-here", &[])),
+    }
 }
 
 /// A card this machine's torch cannot use is offered as no memory at all (S5).
@@ -3837,23 +3930,67 @@ mod corpus_tests {
             std::fs::create_dir_all(drm.join(name).join("device")).unwrap();
             std::fs::write(drm.join(name).join("device").join("vendor"), format!("{vendor}\n")).unwrap();
         };
+        let reason = || no_card_reason(&Vendors::Pci(drm_vendors(&drm)));
         let _ = std::fs::remove_dir_all(&drm);
         std::fs::create_dir_all(&drm).unwrap();
         // Connectors are entries too, with no device under them.
         std::fs::create_dir_all(drm.join("card0-eDP-1")).unwrap();
-        if !cfg!(target_os = "macos") {
-            assert!(no_card_reason(&drm).is_none(), "a headless machine has nothing to be told");
+        if !cfg!(windows) {
+            assert!(reason().is_none(), "a headless Linux machine has nothing to be told");
         }
         card("card0", "0x8086");
-        let p = no_card_reason(&drm).unwrap();
+        let p = reason().unwrap();
         assert_eq!(p.code, "gpu-unsupported");
-        assert!(p.sentence.contains("Intel"), "{}", p.sentence);
+        assert!(p.sentence.contains("Intel") && p.sentence.contains("hold a pool"), "{}", p.sentence);
+        assert!(!p.sentence.contains("yet"), "D40: not a later version's job");
         card("card1", "0x1002");
-        assert!(no_card_reason(&drm).unwrap().sentence.contains("AMD"));
+        assert!(reason().unwrap().sentence.contains("AMD") || reason().unwrap().sentence.contains("Intel"));
         // An NVIDIA card beside them that nvidia-smi cannot read has no driver.
         card("card2", "0x10de");
-        assert_eq!(no_card_reason(&drm).unwrap().code, "driver-missing");
+        assert_eq!(reason().unwrap().code, "driver-missing");
         std::fs::remove_dir_all(&drm).unwrap();
+        // A server's management chip (ASPEED) is no card that trains.
+        assert_eq!(no_card_reason(&Vendors::Pci(vec!["0x1a03".into()])).unwrap().code, "no-nvidia-here");
+        // Every Mac, Intel ones too: not "Apple", which an Intel Mac's GPU is not.
+        let mac = no_card_reason(&Vendors::Mac).unwrap();
+        assert_eq!((mac.code.as_str(), mac.kind.as_str()), ("no-nvidia-here", "cannot-run"));
+        assert!(mac.sentence.contains("chat with the pool's models"), "{}", mac.sentence);
+        assert!(no_card_reason(&Vendors::Jetson).unwrap().sentence.contains("Jetson"));
+    }
+
+    #[test]
+    fn windows_names_its_cards_by_their_pnp_ids() {
+        let said = "PCI\\VEN_10DE&DEV_2520&SUBSYS_0A8D1028&REV_A1\\4&1A2B3C4D&0&0008\r\n\
+                    PCI\\VEN_8086&DEV_9A49&SUBSYS_0A8D1028&REV_01\\3&11583659&0&10\r\n\
+                    ROOT\\BasicDisplay\\0000\r\n";
+        assert_eq!(vendors_from_pnp(said), ["0x10de", "0x8086"]);
+        assert_eq!(no_card_reason(&Vendors::Pci(vendors_from_pnp(said))).unwrap().code, "driver-missing");
+        // Windows on Arm with a Snapdragon, and a VM with only Microsoft's adapter.
+        let arm = vendors_from_pnp("ACPI\\VEN_QCOM&DEV_0C36\r\nPCI\\VEN_5143&DEV_0C36\r\n");
+        assert!(no_card_reason(&Vendors::Pci(arm)).unwrap().sentence.contains("Qualcomm"));
+        if cfg!(windows) {
+            assert_eq!(no_card_reason(&Vendors::Pci(vec![])).unwrap().code, "no-nvidia-here");
+        }
+    }
+
+    #[test]
+    fn nvidia_smi_is_found_where_the_driver_put_it_when_path_does_not_say() {
+        let root = std::env::temp_dir().join(format!("dscp-smi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let name = if cfg!(windows) { "nvidia-smi.exe" } else { "nvidia-smi" };
+        let (on_path, wsl) = (root.join("bin"), root.join("wsl"));
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::create_dir_all(&wsl).unwrap();
+        std::fs::write(wsl.join(name), b"").unwrap();
+        let path = std::env::join_paths([&on_path]).unwrap();
+        // Not on PATH: where the driver keeps it.
+        assert_eq!(find_smi(Some(path.clone()), &[wsl.join(name)]), wsl.join(name));
+        // On PATH first.
+        std::fs::write(on_path.join(name), b"").unwrap();
+        assert_eq!(find_smi(Some(path), &[wsl.join(name)]), on_path.join(name));
+        // Nowhere: by name, for the error to say what was looked for.
+        assert_eq!(find_smi(None, &[]), std::path::PathBuf::from(name));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

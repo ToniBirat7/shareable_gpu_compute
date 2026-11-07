@@ -214,9 +214,10 @@ async def test_what_would_be_silently_ignored_is_refused():
     token away and gets it, was answered as if it had asked for nothing (I7)."""
     async with _app() as c:
         await _serve(c)
-        for extra in ({"n": 2}, {"tools": [{"type": "function"}]}, {"logprobs": True},
+        for extra in ({"n": 2}, {"logprobs": True},
                       {"response_format": {"type": "json_object"}},
-                      {"logit_bias": {"42": -100}}, {"tool_choice": "auto"},
+                      {"logit_bias": {"42": -100}}, {"tool_choice": "required"},
+                      {"tool_choice": {"type": "function", "function": {"name": "f"}}},
                       {"functions": [{"name": "f"}]}, {"top_k": 40}, {"min_p": 0.05}):
             r = await asyncio.wait_for(
                 c.post("/v1/chat/completions", json={**ASK, **extra}), timeout=5)
@@ -280,6 +281,155 @@ async def test_a_stream_is_the_chunks_an_openai_client_parses():
         assert text == "Hello."
         assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
         assert chunks[-1]["choices"] == [] and chunks[-1]["usage"]["completion_tokens"] == 3
+
+
+WEATHER = {"type": "function", "function": {
+    "name": "get_weather", "description": "The weather in a city.",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                   "required": ["city"]}}}
+CALLED = [{"event": "token", "text": "Checking.\n<tool_"},
+          {"event": "token", "text": 'call>\n{"name": "get_weather", "arguments": '},
+          {"event": "token", "text": '{"city": "Kathmandu"}}\n</tool_call>'},
+          {"event": "answered", "finish": "stop", "prompt_tokens": 40, "tokens": 20}]
+
+
+async def test_a_tool_call_comes_back_as_openai_shapes_it():
+    """The tools reach the stage for the model's own template, and what the
+    model wrote for a call is a `tool_calls` entry an OpenAI client runs."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "tools": [WEATHER], "tool_choice": "auto"}),
+            _stage(c, job_id, first, CALLED))
+        assert answer.status_code == 200, answer.text
+        assert req["tools"] == [WEATHER]
+        choice = answer.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert choice["message"]["content"] == "Checking."
+        (call,) = choice["message"]["tool_calls"]
+        assert call["type"] == "function" and call["id"].startswith("call_")
+        assert call["function"]["name"] == "get_weather"
+        assert json.loads(call["function"]["arguments"]) == {"city": "Kathmandu"}
+
+
+async def test_a_streamed_tool_call_is_one_delta_after_the_words():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, _ = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "tools": [WEATHER], "stream": True}),
+            _stage(c, job_id, first, CALLED))
+        lines = [ln[6:] for ln in answer.text.split("\n\n") if ln.startswith("data: ")]
+        assert lines[-1] == "[DONE]"
+        deltas = [json.loads(ln)["choices"][0] for ln in lines[:-1]]
+        text = "".join(d["delta"].get("content", "") for d in deltas)
+        assert text == "Checking.\n"
+        calls = [d["delta"]["tool_calls"] for d in deltas if "tool_calls" in d["delta"]]
+        assert len(calls) == 1 and calls[0][0]["index"] == 0
+        assert calls[0][0]["function"]["name"] == "get_weather"
+        assert deltas[-1]["finish_reason"] == "tool_calls"
+
+
+async def test_the_tool_s_answer_goes_back_to_the_model_with_the_call_it_answers():
+    """The second half of a tool loop: the assistant's call and the tool's
+    result, in the shape Hugging Face templates read (arguments as an object)."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        convo = [{"role": "user", "content": "Weather in Kathmandu?"},
+                 {"role": "assistant", "content": None, "tool_calls": [{
+                     "id": "call_1", "type": "function",
+                     "function": {"name": "get_weather", "arguments": '{"city": "Kathmandu"}'}}]},
+                 {"role": "tool", "tool_call_id": "call_1", "content": "18 C, clear"}]
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={"model": MODEL, "messages": convo,
+                                                 "tools": [WEATHER]}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["choices"][0]["message"] == {"role": "assistant", "content": "Hello."}
+        assert req["messages"][1]["tool_calls"][0]["function"] == {
+            "name": "get_weather", "arguments": {"city": "Kathmandu"}}
+        assert req["messages"][1]["content"] == ""
+        assert req["messages"][2] == {"role": "tool", "content": "18 C, clear",
+                                      "tool_call_id": "call_1"}
+
+
+async def test_tool_choice_none_keeps_the_tools_from_the_model():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "tools": [WEATHER], "tool_choice": "none"}),
+            _stage(c, job_id, first, CALLED))
+        assert "tools" not in req
+        # Not asked for, so what the model wrote is its words.
+        assert "<tool_call>" in answer.json()["choices"][0]["message"]["content"]
+
+
+async def test_a_tool_that_is_not_one_is_refused_by_name():
+    async with _app() as c:
+        await _serve(c)
+        for bad, said in (({"type": "function"}, "not a function tool"),
+                          ({"type": "function", "function": {"name": ""}}, "name is missing"),
+                          ({"type": "function", "function": {"name": "f", "parameters": 3}},
+                           "parameters is not an object")):
+            r = await asyncio.wait_for(
+                c.post("/v1/chat/completions", json={**ASK, "tools": [bad]}), timeout=5)
+            assert r.status_code == 400 and said in r.json()["error"]["message"], r.text
+            assert r.json()["error"]["param"] == "tools"
+
+
+async def test_a_completion_continues_the_prompt_as_it_is():
+    """`/v1/completions`: no template, OpenAI's text_completion shape, and the
+    same line and quota as a chat."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, req = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": "def add(a, b):",
+                                            "max_tokens": 30, "temperature": 0, "stop": ["\n\n"]}),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        got = answer.json()
+        assert got["object"] == "text_completion" and got["model"] == MODEL
+        assert got["choices"] == [{"index": 0, "text": "Hello.", "logprobs": None,
+                                   "finish_reason": "stop"}]
+        assert got["usage"]["completion_tokens"] == 3
+        assert req["prompt"] == "def add(a, b):" and "messages" not in req
+        assert (req["max_tokens"], req["temperature"], req["stop"]) == (30, 0, ["\n\n"])
+        # OpenAI's own default for this route is short, and clients count on it.
+        _, req = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": ["x"], "echo": True}),
+            _stage(c, job_id, first, TOKENS))
+        assert req["max_tokens"] == 16
+
+
+async def test_a_streamed_completion_is_text_completion_chunks():
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        answer, _ = await asyncio.gather(
+            c.post("/v1/completions", json={"model": MODEL, "prompt": "Say ", "stream": True,
+                                            "echo": True,
+                                            "stream_options": {"include_usage": True}}),
+            _stage(c, job_id, first, TOKENS))
+        lines = [ln[6:] for ln in answer.text.split("\n\n") if ln.startswith("data: ")]
+        assert lines[-1] == "[DONE]"
+        chunks = [json.loads(ln) for ln in lines[:-1]]
+        assert all(ch["object"] == "text_completion" for ch in chunks)
+        assert "".join(ch["choices"][0]["text"] for ch in chunks if ch["choices"]) == "Say Hello."
+        assert chunks[-2]["choices"][0]["finish_reason"] == "stop"
+        assert chunks[-1]["usage"]["total_tokens"] == 12
+
+
+async def test_what_a_completion_cannot_honour_is_refused():
+    async with _app() as c:
+        await _serve(c)
+        for extra, said in (({"n": 2}, "n or best_of"), ({"best_of": 3}, "n or best_of"),
+                            ({"logprobs": 5}, "logprobs"), ({"suffix": "}"}, "suffix"),
+                            ({"logit_bias": {"1": 5}}, "logit_bias"), ({"prompt": ""}, "empty")):
+            r = await asyncio.wait_for(c.post("/v1/completions", json={
+                "model": MODEL, "prompt": "x", **extra}), timeout=5)
+            assert r.status_code == 400 and said in r.json()["error"]["message"], (extra, r.text)
+        r = await c.post("/v1/completions", json={"model": MODEL, "prompt": [1, 2, 3]})
+        assert r.status_code == 400 and r.json()["error"]["param"].startswith("prompt")
+        r = await c.post("/v1/completions", json={"model": "nobody", "prompt": "x"})
+        assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
 
 
 async def test_content_given_as_parts_is_read_as_its_text():

@@ -137,6 +137,8 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`WIRED_LINKS.md`](research/WIRED_LINKS.md) | What connecting machines by cable changes and what it does not: node-a's actual ports, the compute-to-network ratio per workload, why the outer step barely moves, and the wired-island architecture |
 | [`LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md) | Literature review (2024 to late 2025) on training over slow networks: Streaming DiLoCo, INTELLECT-1/2, SparseLoCo, and Zero Bubble schedules read against D21, D28, D32, D34, D35, D37, D38, D39 |
 | [`RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) | A machine that reaches the pool only through a relay: what the pilot measured, what crosses the link per workload, the owner's three ways to a direct path, placement by measured uplink, and SparseLoCo as the experiment for pre-training |
+| [`REAL_USERS_2026-11.md`](research/REAL_USERS_2026-11.md) | What stands between DSCP and a person who is not us, in the order they meet it: the facts (no public download, no Windows run, the stranger test never run), what exo, GPUStack and GPUnion teach, the owner's four decisions, and the plan |
+| [`PLATFORMS_2026-11.md`](research/PLATFORMS_2026-11.md) | NVIDIA only, on every OS and CPU (D40): the machine-by-machine matrix with the torch build and driver each needs, what the code does on each today, what Windows and macOS impose (firewall, paths, TDR, notarization), and the order the gaps close in |
 | [`AUDIT_2026-11-03.md`](research/AUDIT_2026-11-03.md) | The six read-only audits behind the backlog (worker, coordinator, training, inference, UI, install), each finding with its scenario and quoted line; evidence, not status |
 | [`UX_2026-11-04.md`](research/UX_2026-11-04.md) | The web and desktop read as the student, the researcher and the operator use them, with a seeded demo pool screenshotted at phone and desk width: the false screens, the missing features, a phased plan and the owner's questions |
 | [`RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) | Which research questions are locked and what would unlock them, which are open and what experiment settles each |
@@ -156,6 +158,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`SPIKE6_RESULTS.md`](spikes/SPIKE6_RESULTS.md) | two machines, two GPUs, `max diff 0.000e+00` | the first real distributed training run |
 | [`SPIKE7_RESULTS.md`](spikes/SPIKE7_RESULTS.md) | Mixtral-8x7B plans onto six 6 GB laptops | whether MoE needs expert parallelism, and why it does not |
 | [`SPIKE8_RESULTS.md`](spikes/SPIKE8_RESULTS.md) | CPU vs CUDA diverges 144x more than CPU vs CPU | what D14's verification tolerance actually has to be |
+| [`PILOT_DRY_RUN_RESULTS.md`](spikes/PILOT_DRY_RUN_RESULTS.md) | the week's dry run on node-a and node-c, 2026-11-01 to 11-05: five rows pass, three fail | not passed: a dead card, D24 and two leaks; W30 and D27 open, the next run needs a bigger corpus and a direct link |
 | [`GOLDEN_RUN.md`](spikes/GOLDEN_RUN.md) | one stage, then two, then three GPUs in one pipeline | host RAM was the true ceiling; the planner was 42% under on memory; reachability is not throughput |
 
 ### `reference/` - operating the existing Python daemon

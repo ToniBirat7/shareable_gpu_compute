@@ -50,14 +50,28 @@ use sha2::{Digest, Sha256};
 /// a student rather than by the build.
 const PUBKEY_HEX: &str = include_str!("../release-key.hex");
 
-const REPO: &str = "ToniBirat7/shareable_gpu_compute";
+/// The public repository that holds only the signed releases and the installer;
+/// the source stays private until D36's conditions hold (the owner, 2026-11-07).
+const REPO: &str = "ToniBirat7/dscp";
 /// The release asset built for the platform this binary runs on, named as
-/// `install.sh` and `release.sh` name it. `None` off Linux, where no release is
-/// built yet: a Windows or macOS build that fetched the one asset there is
-/// would pass every check below and replace itself with a binary it cannot
-/// start (S2).
+/// `install.sh`, `install.ps1` and `release.sh` name it. `None` where no
+/// release is built: a binary that fetched another platform's asset would pass
+/// every check below and replace itself with one it cannot start (S2).
 pub fn asset() -> Option<String> {
-    (std::env::consts::OS == "linux").then(|| format!("dscp-worker-{}-unknown-linux", std::env::consts::ARCH))
+    asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// D40: Linux, Windows and macOS, on x86_64 and aarch64.
+fn asset_for(os: &str, arch: &str) -> Option<String> {
+    if !matches!(arch, "x86_64" | "aarch64") {
+        return None;
+    }
+    match os {
+        "linux" => Some(format!("dscp-worker-{arch}-unknown-linux")),
+        "windows" => Some(format!("dscp-worker-{arch}-pc-windows.exe")),
+        "macos" => Some(format!("dscp-worker-{arch}-apple-darwin")),
+        _ => None,
+    }
 }
 
 fn this_platforms_asset() -> Result<String, String> {
@@ -240,14 +254,45 @@ pub fn sweep_stale(dir: &Path) -> usize {
     cleared
 }
 
-/// Whether process `pid` is still running. Where that cannot be asked yet, it
-/// is: a leftover kept costs disk, a build in progress deleted costs the build.
+/// Whether process `pid` is still running. When it cannot be told, it is: a
+/// leftover kept costs disk, a build in progress deleted costs the build.
+///
+/// Off Linux this answered "running" for every pid, so a runtime build cut
+/// short on Windows or macOS left its staging folder, gigabytes, for good.
+#[cfg(unix)]
 pub(crate) fn alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        Path::new(&format!("/proc/{pid}")).exists()
-    } else {
-        true
+    // A pid past i32 is no process; as a negative number it would name a group.
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
     }
+    // Signal 0 is the check alone. EPERM: it runs, as somebody else.
+    // SAFETY: kill with signal 0 sends nothing and touches no memory.
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(windows)]
+pub(crate) fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once; `code` is a
+    // local the call writes one u32 to.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Denied: it runs, as somebody else. Anything else: no such process.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let asked = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        !asked || code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn alive(_pid: u32) -> bool {
+    true
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
@@ -638,6 +683,12 @@ pub fn mirror(home: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Where this binary's own release is published, for the coordinator to fetch
+/// another platform's build of it on that machine's behalf (D40).
+pub fn upstream() -> String {
+    format!("https://github.com/{REPO}/releases/download/v{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The public key this binary trusts, for `doctor` to print.
 pub fn key_fingerprint() -> String {
     match verifying_key() {
@@ -661,10 +712,16 @@ pub fn key_fingerprint() -> String {
 /// debugging a runtime reaches for is `bin/pip`, and finding it broken sends
 /// them a long way in the wrong direction.
 pub fn rewrite_shebangs(bin: &Path, from: &Path, to: &Path) {
-    let (Ok(from), Ok(to)) = (from.canonicalize(), Ok::<PathBuf, ()>(to.to_path_buf())) else {
-        return;
-    };
-    let (from, to) = (from.to_string_lossy().to_string(), to.to_string_lossy().to_string());
+    // The path as given and as the filesystem resolves it: a script names the
+    // one its interpreter saw. On Windows the resolved one is `\\?\C:\...`
+    // with long names, and the given one `C:\...\RUNNER~1\...`.
+    let mut names = vec![from.to_string_lossy().to_string()];
+    if let Ok(real) = from.canonicalize() {
+        let real = real.to_string_lossy().to_string();
+        names.push(real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real));
+    }
+    names.dedup();
+    let to = to.to_string_lossy().to_string();
     let Ok(entries) = std::fs::read_dir(bin) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -674,16 +731,29 @@ pub fn rewrite_shebangs(bin: &Path, from: &Path, to: &Path) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue; // A real binary, not a script. Nothing to rewrite.
         };
-        if !text.contains(&from) {
-            continue;
-        }
-        let _ = std::fs::write(&path, text.replace(&from, &to));
+        let Some(from) = names.iter().find(|n| text.contains(n.as_str())) else { continue };
+        let _ = std::fs::write(&path, text.replace(from.as_str(), &to));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_is_running_until_it_has_ended() {
+        assert!(alive(std::process::id()));
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = child.id();
+        child.wait().unwrap();
+        // Waited for, so gone: its staging folder is anybody's to sweep.
+        assert!(!alive(pid));
+        assert!(!alive(4_194_305) && !alive(u32::MAX) && !alive(0));
+    }
 
     const SUMS: &str = "0123456789abcdef  dscp-worker-x86_64-unknown-linux\n";
 
@@ -791,12 +861,27 @@ mod tests {
 
     #[test]
     fn a_binary_asks_only_for_the_release_built_for_its_own_platform() {
-        let name = asset();
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(name.as_deref(), Some("dscp-worker-x86_64-unknown-linux"));
-        } else if !cfg!(target_os = "linux") {
-            assert_eq!(name, None);
+            assert_eq!(asset().as_deref(), Some("dscp-worker-x86_64-unknown-linux"));
         }
+        // The names `install.sh`, `install.ps1` and `release.sh` use: one each.
+        let all: Vec<_> = ["linux", "windows", "macos"]
+            .iter()
+            .flat_map(|os| ["x86_64", "aarch64"].map(|arch| asset_for(os, arch).unwrap()))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "dscp-worker-x86_64-unknown-linux",
+                "dscp-worker-aarch64-unknown-linux",
+                "dscp-worker-x86_64-pc-windows.exe",
+                "dscp-worker-aarch64-pc-windows.exe",
+                "dscp-worker-x86_64-apple-darwin",
+                "dscp-worker-aarch64-apple-darwin",
+            ]
+        );
+        assert_eq!(asset_for("freebsd", "x86_64"), None);
+        assert_eq!(asset_for("linux", "riscv64"), None);
     }
 
     #[cfg(unix)]

@@ -113,15 +113,43 @@ fn save_settings_at(path: &Path, s: &Settings) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Whether `pid` runs, as the worker's `release::alive` asks it.
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
+    // A pid past i32 is no process; 0 or a negative number would name a
+    // process group, which always "exists".
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
     // Signal 0 checks without sending. EPERM means it exists and is not ours,
     // which for an agent run as a service is exactly the case to allow.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+/// On Windows the process's exit code, where every agent used to read as
+/// running: a crashed one showed as sharing for 75 s (U41).
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once; `code` is a
+    // local the call writes one u32 to.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Denied: it runs, as somebody else. Anything else: no such process.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let asked = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        !asked || code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn alive(_pid: u32) -> bool {
     true
 }
@@ -333,6 +361,38 @@ pub fn confirmed_args(given: &str, pool_id: &str) -> Option<Vec<String>> {
     ((8..=11).contains(&code) && plain && id).then(|| vec![given.into(), "--pool".into(), pool_id.into()])
 }
 
+/// The worker, run as `bin`, with no console window on Windows (U41): this
+/// app has none, so each `dscp-worker.exe` it started opened one, and closing
+/// that window stopped the agent in it.
+fn worker(bin: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+/// Why this machine lends no GPU, when it cannot (D40): the catalogue's
+/// `no-nvidia-here`. A Mac is known before any agent runs; any other machine
+/// by what its running agent says.
+pub fn cannot_lend() -> Option<Value> {
+    if cfg!(target_os = "macos") {
+        let all: Value = serde_json::from_str(include_str!("../../../daemon/problems.json")).ok()?;
+        let mut p = all.get("no-nvidia-here")?.clone();
+        p["code"] = Value::from("no-nvidia-here");
+        return Some(p);
+    }
+    // A live agent's word only, as the tray's `state_key` takes it, so the
+    // window and the tray never disagree.
+    let said = read_status().filter(|v| v["fresh"].as_bool() == Some(true))?;
+    said["problems"].as_array()?.iter().find(|p| p["code"] == "no-nvidia-here").cloned()
+}
+
 /// What `dscp discover` says this network leads to (S4): `found`, and then the
 /// pool's `name`, `words`, `pool_id` and the rung that found it, or `why` not.
 /// It sends nothing that carries authority, so asking costs a second or two.
@@ -340,10 +400,9 @@ pub fn discover() -> Result<Value, String> {
     let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
     let home = home();
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    let out = Command::new(&bin)
+    let out = worker(&bin)
         .args(["discover", "--json"])
         .env("DSCP_HOME", &home)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
     discovered(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
@@ -383,11 +442,10 @@ pub fn join(given: &str, at: &str, said_yes: &str) -> Result<Value, String> {
     let bin = worker_binary().ok_or("the dscp-worker program was not found beside this app")?;
     let home = home();
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    let out = Command::new(&bin)
+    let out = worker(&bin)
         .arg("join")
         .args(&args)
         .env("DSCP_HOME", &home)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not start {}: {e}", bin.display()))?;
     if !out.status.success() {
@@ -425,7 +483,7 @@ fn worker_binary() -> Option<PathBuf> {
 
 /// What a worker binary says it is: `0.12.10` from `dscp-worker 0.12.10`.
 fn release_of(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("version").stdin(Stdio::null()).output().ok()?;
+    let out = worker(bin).arg("version").output().ok()?;
     let said = String::from_utf8_lossy(&out.stdout);
     (out.status.success()).then(|| said.trim().strip_prefix("dscp-worker ").map(str::to_string)).flatten()
 }
@@ -446,6 +504,18 @@ fn newer(a: Option<&str>, b: Option<&str>) -> bool {
 #[derive(Default)]
 pub struct Agent {
     child: Mutex<Option<Child>>,
+    /// The pid of the last agent this app started. On Windows an agent that
+    /// aligns to its pool's release goes on as a new process, which says it
+    /// was started as this one (`started_as`), and is still this app's.
+    started: Mutex<Option<u32>>,
+}
+
+/// The pid of the agent running now if it is the one started as `started`
+/// and went on as another process (Windows has no exec).
+fn successor(started: u32, status: Option<&Value>) -> Option<u32> {
+    let v = status.filter(|v| v["fresh"].as_bool() == Some(true))?;
+    let pid = v["pid"].as_u64()? as u32;
+    (v["started_as"].as_u64() == Some(u64::from(started)) && pid != started).then_some(pid)
 }
 
 impl Agent {
@@ -457,10 +527,16 @@ impl Agent {
             Some(Ok(None)) => true,
             Some(_) => {
                 *slot = None;
-                false
+                self.adopted().is_some()
             }
-            None => false,
+            None => self.adopted().is_some(),
         }
+    }
+
+    /// The agent this app started, gone on as another process, if it did.
+    fn adopted(&self) -> Option<u32> {
+        let started = (*self.started.lock().ok()?)?;
+        successor(started, read_status().as_ref())
     }
 
     pub fn start(&self, s: &Settings) -> Result<(), String> {
@@ -472,6 +548,9 @@ impl Agent {
             // Two would take turns yielding to each other's load.
             return Ok(());
         }
+        if let Some(p) = cannot_lend().filter(|_| cfg!(target_os = "macos")) {
+            return Err(p["sentence"].as_str().unwrap_or_default().to_string());
+        }
         if !has_pool(s) {
             return Err(NO_POOL.into());
         }
@@ -481,12 +560,8 @@ impl Agent {
         // Truncated on each start: the agent's own output, for when something
         // goes wrong, not an archive.
         let log = File::create(home.join("agent.log")).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&bin);
-        cmd.arg("agent")
-            .env("DSCP_HOME", &home)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log);
+        let mut cmd = worker(&bin);
+        cmd.arg("agent").env("DSCP_HOME", &home).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         if pool().is_some() {
             // Joined by link (D36): the agent reads the pool, its own name and
             // its tier from `pool.json` and registers with its key. Anything
@@ -508,6 +583,9 @@ impl Agent {
             cmd.env("DSCP_VRAM_LIMIT_GB", gb.to_string());
         }
         let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+        if let Ok(mut started) = self.started.lock() {
+            *started = Some(child.id());
+        }
         if let Ok(mut slot) = self.child.lock() {
             *slot = Some(child);
         }
@@ -522,7 +600,10 @@ impl Agent {
     /// it, every status poll's `managed` waited too, on the main thread, and the
     /// window and the tray froze for as long as the agent took to go (U15).
     pub fn stop(&self) {
-        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else { return };
+        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else {
+            self.stop_successor();
+            return;
+        };
         #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -548,6 +629,21 @@ impl Agent {
             // An agent that read it deleted it; one ended here did not.
             let _ = std::fs::remove_file(&request);
         }
+    }
+
+    /// Stop the agent this app started after it went on as another process:
+    /// asked by the pid it was started as, which it watches (Windows only;
+    /// on Unix the release replaced it in place, the same pid).
+    fn stop_successor(&self) {
+        let Some(started) = self.started.lock().ok().and_then(|mut s| s.take()) else { return };
+        let Some(pid) = successor(started, read_status().as_ref()) else { return };
+        let request = home().join(format!("agent-stop-{started}"));
+        let _ = std::fs::write(&request, b"");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && alive(pid) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_file(&request);
     }
 
     pub fn restart(&self, s: &Settings) -> Result<(), String> {
@@ -722,7 +818,7 @@ mod tests {
         // agent was slow to go froze the window and the tray (U15).
         let child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
         let pid = child.id();
-        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)) });
+        let agent = std::sync::Arc::new(Agent { child: Mutex::new(Some(child)), ..Default::default() });
         std::thread::sleep(Duration::from_millis(200));
         let stopping = {
             let agent = std::sync::Arc::clone(&agent);
@@ -916,12 +1012,12 @@ mod tests {
     fn a_failed_join_says_what_the_worker_said() {
         // The whole of what follows `FAIL:`, every address and its reason with
         // it: the lines above it are what a person never sees (U40).
-        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: unreachable\n<3>\nFAIL: none of the \
+        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: unreachable\n<3>\nFAIL: None of the \
                    link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\nIs this \
                    machine on the same network as the coordinator?\n";
         assert_eq!(
             join_failure(out),
-            "none of the link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\n\
+            "None of the link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\n\
              Is this machine on the same network as the coordinator?"
         );
         assert_eq!(join_failure("usage: dscp join <link>"), "usage: dscp join <link>");
@@ -937,6 +1033,34 @@ mod tests {
         assert!(!fresh(&old));
         let stopped = serde_json::json!({"updated_at": now(), "pid": me, "stopped": true});
         assert!(!fresh(&stopped));
+    }
+
+    #[test]
+    fn an_agent_that_went_on_as_its_release_is_still_the_one_this_app_started() {
+        let live = |pid: u32, started_as: u32| serde_json::json!({"fresh": true, "pid": pid, "started_as": started_as});
+        assert_eq!(successor(100, Some(&live(200, 100))), Some(200));
+        // Still itself, somebody else's, or not running: none of them.
+        assert_eq!(successor(100, Some(&live(100, 100))), None);
+        assert_eq!(successor(100, Some(&live(300, 300))), None);
+        let stale = serde_json::json!({"fresh": false, "pid": 200, "started_as": 100});
+        assert_eq!(successor(100, Some(&stale)), None);
+        assert_eq!(successor(100, None), None);
+    }
+
+    #[test]
+    fn a_status_from_an_agent_that_crashed_a_moment_ago_is_not_fresh() {
+        // On Windows every pid read as running, so a crash showed as sharing
+        // for 75 s (U41); pid 0 named the process group on Unix.
+        let mut gone = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = gone.id() as u64;
+        gone.wait().unwrap();
+        for pid in [pid, 0] {
+            assert!(!fresh(&serde_json::json!({"updated_at": now(), "pid": pid, "stopped": false})), "{pid}");
+        }
     }
 
     #[test]

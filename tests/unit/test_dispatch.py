@@ -1103,6 +1103,61 @@ def test_a_plan_a_machine_never_collects_does_not_wait_on_it_forever():
     assert "lab0" in {p.node_id for p in reg.dispatchable_peers(later + 5)}
 
 
+def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
+    """Round 7's first GPU run of chaos scenario 11 (2026-11-07): one machine,
+    its trainer stopped mid-run while its agent heartbeat on. The stall clock
+    re-planned, the solver could only return the same machine, and the job was
+    **failed** at step 29 with a checkpoint at 19. Every machine answering is
+    what says the trainers are stuck, not the machines gone, so they are held
+    out and the job sleeps on its frozen checkpoint until one asks again."""
+    d, q, job, reg, ids, nodes = evening(spare=0)
+    later = 300.0 + d.stall_after_s + 1
+    beat(reg, ids, upto=later, start=300.0)       # heartbeats, and no reports
+    report = d.tick(now=later)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert job.resume_step == 40
+    assert all(reg.held_out(n) for n in nodes)
+    assert not {p.node_id for p in reg.dispatchable_peers(later)} & set(nodes)
+
+    # Its agent's keepalive still arrives, and is not a sign of life: it woke
+    # the job on round 7's second run, so the agent was never told to stop the
+    # trainer, and the job would have stalled and slept again for good.
+    q.record_progress(job, nodes[0], [], at=later + 1)
+    assert job.state is JobState.HIBERNATING, "a keepalive woke a sleeping job"
+
+    # Its agent stops the silent trainer (it is told the job sleeps) and asks
+    # again; the job wakes onto it at the step it froze.
+    for n in nodes:
+        q.assignment_for(n, reg, at=later + 5)
+    beat(reg, ids, upto=later + 10, start=later)
+    d.tick(now=later + 10)
+    assert job.state is JobState.PLANNED, job.reason
+    assert job.resume_step == 40
+
+
+def test_a_silent_trainer_s_job_goes_on_without_its_machine_when_a_spare_can():
+    d, q, job, reg, ids, nodes = evening(spare=0)
+    # Four more machines, arrived after the plan, so the job has somewhere to go.
+    spares = [f"late{i}" for i in range(4)]
+    for i, n in enumerate(spares):
+        reg.register(WorkerReport(node_id=n, tier=1, vram_free_gb=8.0, tflops=12.7,
+                                  host=f"192.168.10.{60 + i}"), at=300.0)
+    for a in ids + spares:
+        for b in ids + spares:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    later = 300.0 + d.stall_after_s + 1
+    beat(reg, ids + spares, upto=later, start=300.0)
+    report = d.tick(now=later)
+
+    assert job.state is JobState.PLANNED, job.reason
+    assert not report.failed
+    assert not set(job.progress.stages) & set(nodes), "planned back onto the silent machines"
+    assert all(reg.held_out(n) for n in nodes)
+
+
 def test_a_machine_that_collected_its_stage_and_is_still_loading_is_not_held_out():
     """A laptop fetching a model over a slow link asks once and then says
     nothing for as long as the download takes; that is the start clock's to
@@ -1313,7 +1368,7 @@ def test_a_majority_leaving_at_once_is_an_evacuation_and_nothing_is_spent():
     """Machines fail independently, so three failing inside a minute is the
     product of three small numbers. People leave together, because a class ends,
     and the two want opposite remedies."""
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     staying, leaving = nodes[0], nodes[1:]
     at = 400.0
     beat(reg, [staying, *ids[len(nodes):]], upto=at, start=300.0)
@@ -1332,7 +1387,7 @@ def test_one_machine_leaving_is_not_an_evacuation():
     """Half is not a majority, and one laptop closing is the ordinary case D13
     was built for. Draining here would delay every real recovery by ten
     minutes."""
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [n for n in ids if n != nodes[0]], upto=at, start=300.0)
     for n in nodes[1:]:
@@ -1345,7 +1400,7 @@ def test_one_machine_leaving_is_not_an_evacuation():
 
 
 def test_a_draining_job_that_fills_up_again_goes_back_to_training():
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
     q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
@@ -1362,7 +1417,7 @@ def test_a_draining_job_that_fills_up_again_goes_back_to_training():
 
 
 def test_a_draining_job_whose_last_machine_leaves_sleeps():
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     beat(reg, [nodes[0], *ids[len(nodes):]], upto=at, start=300.0)
     q.record_progress(job, nodes[0], [{"event": "step", "step": 50}], at=at)
@@ -1381,7 +1436,7 @@ def test_a_drain_that_goes_on_too_long_becomes_an_ordinary_recovery():
     and by nothing else."""
     from daemon.scheduler.dispatch import EVACUATION_PATIENCE_S
 
-    d, q, job, reg, ids, nodes = evening(spare=2)
+    d, q, job, reg, ids, nodes = evening(spare=4)
     at = 400.0
     alive = [nodes[0], *ids[len(nodes):]]
     beat(reg, alive, upto=at, start=300.0)

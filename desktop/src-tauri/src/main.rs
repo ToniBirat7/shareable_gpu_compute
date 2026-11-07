@@ -166,6 +166,12 @@ fn leave_pool(agent: State<Agent>) -> Result<(), String> {
     agent::leave_pool()
 }
 
+/// Why this machine lends no GPU, or nothing when it can (D40).
+#[tauri::command]
+fn cannot_lend() -> Option<Value> {
+    agent::cannot_lend()
+}
+
 #[tauri::command]
 fn start_agent(agent: State<Agent>) -> Result<(), String> {
     agent.start(&agent::load_settings())
@@ -238,7 +244,17 @@ fn reasons() -> &'static Value {
 }
 
 /// Which row of the table a status is, as `stateKey` in `src/parts.tsx`.
-fn state_key(v: Option<&Value>, has_pool: bool) -> &'static str {
+fn state_key(v: Option<&Value>, has_pool: bool, mac: bool) -> &'static str {
+    // No NVIDIA card (D40): always so on a Mac, and from what a running agent
+    // found anywhere else.
+    let no_card = |v: &&Value| {
+        v["fresh"].as_bool() == Some(true)
+            && v["stopped"].as_bool() != Some(true)
+            && v["problems"].as_array().is_some_and(|ps| ps.iter().any(|p| p["code"] == "no-nvidia-here"))
+    };
+    if mac || v.filter(no_card).is_some() {
+        return "no-gpu";
+    }
     let Some(v) = v.filter(|v| v["stopped"].as_bool() != Some(true)) else {
         return if has_pool { "not-running" } else { "no-pool" };
     };
@@ -261,7 +277,12 @@ fn state_key(v: Option<&Value>, has_pool: bool) -> &'static str {
 
 /// The tray's first line: the table's, with what it names filled in.
 fn tray_line(v: Option<&Value>, has_pool: bool) -> String {
-    let line = states()["states"][state_key(v, has_pool)]["tray"].as_str().unwrap_or("Starting");
+    tray_line_on(v, has_pool, cfg!(target_os = "macos"))
+}
+
+/// `tray_line` on a Mac (`mac`) or anything else, so both are tested anywhere.
+fn tray_line_on(v: Option<&Value>, has_pool: bool, mac: bool) -> String {
+    let line = states()["states"][state_key(v, has_pool, mac)]["tray"].as_str().unwrap_or("Starting");
     let Some(v) = v else { return line.into() };
     let reasons = v["yield_reason"]
         .as_str()
@@ -440,6 +461,7 @@ fn main() {
             free_space,
             get_settings,
             save_settings,
+            cannot_lend,
             start_agent,
             restart_agent,
             agent_log,
@@ -523,6 +545,18 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// The tray of a machine that is not a Mac, on whatever runs the tests.
+    fn tray_line(v: Option<&Value>, has_pool: bool) -> String {
+        tray_line_on(v, has_pool, false)
+    }
+
+    #[test]
+    fn a_mac_lends_no_gpu_whatever_its_agent_says() {
+        assert_eq!(tray_line_on(None, true, true), "Lends no GPU - no NVIDIA card here");
+        let v = serde_json::json!({"fresh": true, "state": "idle"});
+        assert_eq!(tray_line_on(Some(&v), true, true), "Lends no GPU - no NVIDIA card here");
+    }
+
     #[test]
     fn a_join_link_is_offered_and_nothing_else_a_url_can_carry() {
         let fragment =
@@ -560,6 +594,8 @@ mod tests {
         assert_eq!(tray_line(Some(&v), true), "Not running - nothing is shared");
         let v = serde_json::json!({"fresh": true, "state": "paused"});
         assert_eq!(tray_line(Some(&v), true), "Paused by you");
+        let v = serde_json::json!({"fresh": true, "state": "idle", "problems": [{"code": "no-nvidia-here"}]});
+        assert_eq!(tray_line(Some(&v), true), "Lends no GPU - no NVIDIA card here");
     }
 
     #[test]

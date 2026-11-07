@@ -280,17 +280,26 @@ def sample(
     return int(order[torch.multinomial(ordered, 1, generator=generator)])
 
 
-def chat_prompt(tok: Any, messages: list[dict[str, str]]) -> tuple[str, bool]:
+def chat_prompt(
+    tok: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
     """A conversation as the text this model was trained to continue.
 
     Returns the text and whether it came from the tokenizer's own template. A
     templated prompt already carries its special tokens, so the caller must not
     add them again; a model with no template gets the plainest transcript there
     is, which a base model continues and a chat model was never going to need.
+
+    `tools` go where the model's template puts them. A template that never
+    mentions them would drop them without a word, and the client would wait
+    for a call the model was never told it could make: that is refused.
     """
-    if getattr(tok, "chat_template", None):
+    template = getattr(tok, "chat_template", None)
+    if tools and "tools" not in str(template or ""):
+        raise ValueError("this model's chat template takes no tools, so it cannot call one")
+    if template:
         return tok.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True), True
+            messages, tools=tools or None, tokenize=False, add_generation_prompt=True), True
     lines = [f"{m['role']}: {m['content']}" for m in messages]
     return "\n".join([*lines, "assistant:"]), False
 

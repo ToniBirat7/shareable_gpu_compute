@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 import { ThemeToggle } from "@dash/components/theme";
 
-import { hasPool as askHasPool, localStatus, onOffered, takeOffered } from "./api";
+import { hasPool as askHasPool, cannotLend, localStatus, onOffered, takeOffered } from "./api";
 import { Machine } from "./pages/Machine";
 import { Network } from "./pages/Network";
 import { Pool } from "./pages/Pool";
@@ -25,7 +25,9 @@ export function App() {
   const { data: status, refresh } = usePoll(localStatus, 2_000);
   // Asked again on each page change: joining and leaving are on Settings.
   const { data: hasPool = true } = usePoll(askHasPool, 5_000, page);
-  const st = describe(status, hasPool);
+  // Why this machine lends no GPU, if it cannot (D40).
+  const { data: noLend = null } = usePoll(cannotLend, 5_000);
+  const st = describe(status, hasPool, !noLend);
   // A join link clicked outside the app: shown on the Join card, not joined.
   const [offered, setOffered] = useState("");
   useEffect(() => {
@@ -79,7 +81,7 @@ export function App() {
       </nav>
       <main id="main" className="min-w-0 flex-1 overflow-y-auto">
         <PageGuard key={page}>
-          {page === "machine" && <Machine status={status} hasPool={hasPool} onChange={refresh} onSettings={() => setPage("settings")} />}
+          {page === "machine" && <Machine status={status} hasPool={hasPool} noLend={noLend} onChange={refresh} onSettings={() => setPage("settings")} />}
           {page === "network" && <Network status={status} />}
           {page === "pool" && <Pool status={status} hasPool={hasPool} onSettings={() => setPage("settings")} />}
           {page === "settings" && <Settings status={status} onChange={refresh} offered={offered} onOfferUsed={() => setOffered("")} />}

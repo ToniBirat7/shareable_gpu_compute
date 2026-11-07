@@ -1528,13 +1528,19 @@ class JobQueue:
             )
         elif self._rest_done(job):
             self._complete(job)
-        elif job.progress.started and job.state is not JobState.DRAINING:
-            # Draining is the one state a report does not overrule. It is a
+        elif job.progress.started and job.state not in (JobState.DRAINING, JobState.HIBERNATING):
+            # Draining is a state a report does not overrule. It is a
             # statement about the room - more than half of this job's machines
             # left at once - and a survivor still stepping is not evidence
             # against it. Without this the state would last until the next
             # progress POST, which is milliseconds, and the dispatcher would
             # re-decide it on every tick for as long as the exodus lasted.
+            #
+            # Nor is hibernating: a job wakes when the dispatcher plans it, and
+            # a stage of the plan it slept on is no longer training it. A stuck
+            # trainer's agent sends keepalives, and one woke the job (round 7,
+            # 2026-11-07), so the reply never said it slept, the agent never
+            # stopped the trainer (D28), and the job stalled and slept again.
             job.state = JobState.RUNNING
             if was is not JobState.RUNNING:
                 log.info("job running", job_id=job.job_id, first_report_from=node_id)

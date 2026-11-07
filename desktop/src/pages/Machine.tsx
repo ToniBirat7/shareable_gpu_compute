@@ -15,10 +15,11 @@ import {
 } from "../api";
 import { Dot, Frame, Sparkline, clock, describe, untilWords, usePoll } from "../parts";
 
-export function Machine({ status, hasPool = true, onChange, onSettings }: {
-  status: LocalStatus | null | undefined; hasPool?: boolean; onChange: () => void; onSettings?: () => void;
+export function Machine({ status, hasPool = true, noLend = null, onChange, onSettings }: {
+  status: LocalStatus | null | undefined; hasPool?: boolean; noLend?: Problem | null; onChange: () => void;
+  onSettings?: () => void;
 }) {
-  const st = describe(status, hasPool);
+  const st = describe(status, hasPool, !noLend);
   const live = !!status && status.fresh && !status.stopped;
   const deviceId = live ? status.device_id : "";
   const jobId = live ? status.job?.job_id ?? "" : "";
@@ -46,6 +47,11 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
   );
   const idleSays = idleWhy(fleet?.workers.find((w) => w.node_id === status?.node_id)?.idle_reason);
 
+  // A machine with no NVIDIA card lends nothing (D40): it is told so, and
+  // offered no control that would share a GPU it does not have.
+  const problems = noLend && !status?.problems?.some((p) => p.code === noLend.code)
+    ? [noLend, ...(status?.problems ?? [])] : status?.problems;
+
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
   // What the last press could not do, said where it was pressed (U16).
@@ -68,7 +74,7 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
   };
 
   // In no pool, starting is not the next step: joining is (U33).
-  const action = !live && !hasPool ? (
+  const action = noLend ? null : !live && !hasPool ? (
     <button className="btn btn-primary inline-flex h-10 items-center gap-2 px-4" onClick={onSettings}>
       <Link2 size={15} strokeWidth={2.2} /> Join a pool
     </button>
@@ -124,9 +130,9 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
                 Updated itself from {status.aligned_from} to {status.version}, the version the pool runs.
               </p>
             ) : null}
-            {status?.problems ? (
-              <ProblemList problems={status.problems} className="mt-3 max-w-lg"
-                           act={(p) => <Remedy problem={p} local={status} onSettings={onSettings} />} />
+            {problems ? (
+              <ProblemList problems={problems} className="mt-3 max-w-lg"
+                           act={status ? (p) => <Remedy problem={p} local={status} onSettings={onSettings} /> : undefined} />
             ) : status?.problem ? (
               <p role="alert" className="mt-2 text-[13px] text-[var(--crit)]">{status.problem}</p>
             ) : null}
@@ -134,7 +140,7 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
             {action}
-            {live && (
+            {live && !noLend && (
               <span className="text-[11px] text-[var(--ink-muted)]">
                 {paused ? (status.paused_until ? `Your GPU is yours until ${untilWords(status.paused_until)}.` : "Your GPU is yours until you resume.")
                   : choosing ? (
@@ -161,8 +167,11 @@ export function Machine({ status, hasPool = true, onChange, onSettings }: {
 
       <div className="mt-4 grid grid-cols-3 gap-3">
         <Stat label="GPU memory free at start"
-              value={live ? status.vram_free_gb.toFixed(1) : "-"} unit={live ? `of ${status.vram_total_gb.toFixed(1)} GB` : undefined}
-              sub={live ? <div className="mt-2"><Gauge free={status.vram_free_gb} total={status.vram_total_gb} /></div> : "No worker running."} />
+              value={live && !noLend ? status.vram_free_gb.toFixed(1) : "-"}
+              unit={live && !noLend ? `of ${status.vram_total_gb.toFixed(1)} GB` : undefined}
+              sub={noLend ? "No NVIDIA card on this machine." : live
+                ? <div className="mt-2"><Gauge free={status.vram_free_gb} total={status.vram_total_gb} /></div>
+                : "No worker running."} />
         <Stat label="Time shared" tone="signal"
               value={totals ? duration(totals.attached_seconds) : "-"}
               sub={totals ? `${totals.sessions} session${totals.sessions === 1 ? "" : "s"}, ${totals.jobs} job${totals.jobs === 1 ? "" : "s"}` : "Appears once this machine has enrolled."} />
@@ -412,7 +421,7 @@ function FreeSpace({ local }: { local: LocalStatus }) {
         {asking ? "Delete the downloaded models and datasets? A run fetches them again when it needs them."
           : waiting ? "Asked the worker to free them."
           : failed ? <span className="text-[var(--crit)] [overflow-wrap:anywhere]">Not asked: {failed}</span>
-          : said?.error ? <span className="text-[var(--crit)]">Not freed: {said.error}</span>
+          : said?.error ? <span className="whitespace-pre-line text-[var(--crit)]">Not freed: {said.error}</span>
           : said ? `Freed ${size(said.bytes)} ${ago(Math.max(0, now - said.at))}.`
           : busy ? "Downloads can be freed once the run using them ends."
           : "Models and datasets this machine downloaded, fetched again when a run needs them."}

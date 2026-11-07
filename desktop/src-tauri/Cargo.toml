@@ -1,6 +1,6 @@
 [package]
 name = "dscp-desktop"
-version = "0.4.7"
+version = "0.4.10"
 edition = "2021"
 license = "Apache-2.0"
 description = "DSCP desktop: tray and window over the worker agent (D31)"
@@ -31,6 +31,11 @@ blake2 = { version = "0.10", default-features = false }
 hex = "0.4"
 # A pause "until tomorrow morning" is a time on this machine's clock (F17).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+# Whether the agent's pid still runs (`agent::alive`), as the worker asks it.
+# Already in the tree through tauri.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM to the agent this app started: the agent stops its trainer cleanly on

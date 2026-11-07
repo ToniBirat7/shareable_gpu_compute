@@ -159,12 +159,13 @@ class Pool:
                 os.replace(part, waiting)
             time.sleep(0.005)
 
-    def ask(self, rid: str, adapter: str = "", content: str = "hi") -> None:
+    def ask(self, rid: str, adapter: str = "", content: str = "hi", **over: Any) -> None:
         with self.lock:
             self.queue.append({
                 "id": rid, "messages": [{"role": "user", "content": content}],
                 "max_tokens": 6, "temperature": 0.0,
                 **({"adapter": {"id": adapter, "alpha": 8}} if adapter else {}),
+                **over,
             })
 
     def answer(self, rid: str, within: float = WAIT_S) -> dict[str, Any] | None:
@@ -226,6 +227,19 @@ def test_two_stages_answer_a_request(pool):
     got = p.answer("r1")
     assert got is not None, p.errors
     assert got.get("finish") in ("stop", "length") and not got.get("error"), got
+
+
+def test_a_completion_and_a_template_without_tools_are_each_answered_as_asked(pool):
+    """`/v1/completions` sends a prompt, not messages; and tools offered to a
+    model whose template never mentions them are refused, not dropped."""
+    p = pool({})
+    p.ask("r1", prompt="Once upon a time")
+    p.ask("r2", tools=[{"type": "function", "function": {"name": "f", "parameters": {}}}])
+    got = p.answer("r1")
+    assert got is not None and not got.get("error"), (got, p.errors)
+    refused = p.answer("r2")
+    assert refused is not None and refused.get("status") == 400, (refused, p.errors)
+    assert "takes no tools" in refused["error"]
 
 
 def test_a_later_stage_that_cannot_load_an_adapter_refuses_that_request_only(pool):

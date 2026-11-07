@@ -267,7 +267,7 @@ fn agent(home: &Path) -> Option<(u64, bool)> {
 /// it. A folder that is a link is somebody else's disk and is left alone.
 pub fn clear(home: &Path, names: &[String]) -> Result<u64, String> {
     if let Some((pid, true)) = agent(home) {
-        return Err(format!("a job is running here (agent {pid}); clear when it has finished"));
+        return Err(crate::problems::say("storage-job-running", &[("pid", &pid.to_string())]).lines());
     }
     let mut dirs = Vec::new();
     for name in names {
@@ -378,7 +378,7 @@ fn point(_: &Path, _: &Path) -> std::io::Result<()> {
 /// leaves the old root as it was.
 pub fn move_to(home: &Path, dest: &Path, free: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
     if let Some((pid, _)) = agent(home) {
-        return Err(format!("the agent is running here (pid {pid}); stop it, move, and start it again"));
+        return Err(crate::problems::say("storage-agent-running", &[("pid", &pid.to_string())]).lines());
     }
     // Before anything is copied: what leaves the old path working is a link
     // (`point`), and there is none here yet.
@@ -551,7 +551,7 @@ mod tests {
         std::fs::write(crate::status::file(&home), busy.to_string()).unwrap();
         std::fs::write(crate::status::clear_request(&home), b"").unwrap();
         let said = answer_clear(&home).expect("answered");
-        assert!(said.unwrap_err().contains("a job is running here"));
+        assert!(said.unwrap_err().starts_with("A job is running on this machine (agent 1)"));
         assert!(home.join("models/w").exists());
         assert!(!crate::status::clear_request(&home).exists(), "not asked again at every turn");
         std::fs::remove_dir_all(&home).ok();
@@ -642,7 +642,7 @@ mod tests {
         assert!(home.join("logs/a.log").exists());
         // Nor while a job holds the files.
         status(&home, r#"{"job_id":"j"}"#);
-        assert!(clear(&home, &names(&["logs"])).unwrap_err().contains("a job is running"));
+        assert!(clear(&home, &names(&["logs"])).unwrap_err().starts_with("A job is running on this machine"));
         status(&home, "null");
 
         // The two files, and the few bytes a link is.
@@ -699,7 +699,7 @@ mod tests {
 
         // Refused: while the agent runs, into itself, onto something that is there.
         status(&home, "null");
-        assert!(move_to(&home, &base.join("one"), free).unwrap_err().contains("agent is running"));
+        assert!(move_to(&home, &base.join("one"), free).unwrap_err().starts_with("This program is running here"));
         std::fs::remove_file(crate::status::file(&home)).unwrap();
         assert!(move_to(&home, &home.join("inner"), free).unwrap_err().contains("inside one another"));
         assert!(move_to(&home, Path::new("relative"), free).is_err());

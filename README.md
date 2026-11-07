@@ -83,7 +83,10 @@ SmolLM2-360M from random initialisation on 127M tokens of FineWeb-Edu, as two da
 - **A pool started with `dscp coordinator` is never open**: it makes its own enrolment secret and operator token.
   The orchestrator run from a checkout is still open by default; set an enrolment secret and an operator token, or bind it to loopback.
   Device identity has not yet been accepted on hardware.
-- **Linux x86_64 and Nvidia only.** The worker builds for Windows and macOS from Linux (O13) and has been run on neither. The Tier 2 tray client (`desktop/`, D31) builds and runs on Linux; its Windows and macOS installers are configured and unbuilt.
+- **NVIDIA cards only, and trained on Linux alone so far** (D40).
+  Windows (x86_64 and Arm) and macOS have release binaries, installers and start-at-login, built and run on CI runners, which have no NVIDIA card; no Windows laptop has yet trained with the pool.
+  A Mac never lends a GPU: it holds a pool, runs the app and chats.
+  The desktop app builds and passes its tests on Windows and macOS; its installers for them are unbuilt.
 - **The planner over-estimates a full-weight stage's memory by about 60%**, so it sometimes plans a deeper pipeline than the pool needs.
 
 Honest timeline to the full goal (~100 devices, one-click install), solo and part-time:
@@ -99,10 +102,12 @@ Chosen because it is what the surrounding ecosystem uses - PyTorch, vLLM, Huggin
 Ollama - and because its explicit patent grant is what lets a university department adopt
 something without asking its legal office first.
 
-**The repository is private today**, so the one-line installer and the release assets it fetches
-are unreachable to anyone without access. The offline route works and is the supported one:
+**The source is private today; the releases are public.** The signed binaries, the desktop
+package and the installer are published at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp)
+(the owner, 2026-11-07), so the one-line installer works for anyone. A closed network installs
+offline from the same files:
 
-    DSCP_DIST=/path/to/dist sh scripts/install.sh
+    DSCP_DIST=/path/to/dist sh install.sh
 
 See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
@@ -136,24 +141,30 @@ To pick up where work stopped, read [`docs/RESUME.md`](docs/RESUME.md).
 
 ## Quickstart
 
-Needs a Linux machine with an Nvidia card for each machine that trains, and one machine to hold the pool.
+Needs a machine with an NVIDIA card (Linux or Windows) for each machine that trains, and one machine of any kind, a Mac included, to hold the pool.
 No Python, Docker, Node or checkout on any of them.
-Until the repository is public the one-line installer cannot reach its release; use the offline route under *Licence* above.
+The releases and the installer are public at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp); the source opens later (D36).
 
 On the machine that will hold the pool:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+curl -fsSL https://github.com/ToniBirat7/dscp/releases/latest/download/install.sh | sh   # Linux or macOS
 dscp service install --coordinator   # keeps the pool running, with a nightly backup
 dscp coordinator link                # prints a link that signs your browser in as the pool's owner
 dscp coordinator invite              # prints a link for each machine that will join
+```
+
+On Windows the install is one line of PowerShell, as yourself, with no administrator:
+
+```powershell
+irm https://github.com/ToniBirat7/dscp/releases/latest/download/install.ps1 | iex
 ```
 
 On every machine that lends its card, after the same install:
 
 ```bash
 dscp join <the link>                 # no secret is typed or stored
-dscp service install                 # or `dscp agent` to try it by hand
+dscp service install                 # starts at every login; or `dscp agent` to try it by hand
 ```
 
 A machine with no Python builds its own runtime the first time it needs one, from the pool, and shows on the web page as idle when it is ready.

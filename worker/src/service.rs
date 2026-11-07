@@ -267,10 +267,8 @@ fn linger() {
 fn install_worker(start: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let home = super::home();
-    let joined = super::pool::load(&home).ok_or(
-        "this machine has not joined a pool, so there is nothing for a worker to connect to. \
-         First: dscp join <link>",
-    )?;
+    let joined = super::pool::load(&home)
+        .ok_or_else(|| super::pool::not_joined("there is nothing for a worker to connect to"))?;
     let dir = unit_dir()?;
     write_worker(&dir, &exe, &home)?;
     println!("  wrote {WORKER} to {}", dir.display());
@@ -422,6 +420,9 @@ pub fn repair() -> usize {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if let Some(done) = super::login::run(args) {
+        return done;
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     match (args.first().map(String::as_str), has("--coordinator")) {
         (Some("install"), true) => install(!has("--no-start")),

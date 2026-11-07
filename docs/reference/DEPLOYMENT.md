@@ -32,7 +32,7 @@ not a partial result, it is a different model that says nothing about being one.
 ## Installing a worker
 
 ```
-curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+curl -fsSL https://github.com/ToniBirat7/dscp/releases/latest/download/install.sh | sh
 ```
 
 One static binary into `~/.local/bin`, and `~/.dscp` for everything it owns.

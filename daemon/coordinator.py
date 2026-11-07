@@ -98,7 +98,9 @@ def pool_for(db_path: str | None, key_path: str | None, name: str, port: int,
 # What the process ends with when the pool is coordinated by another machine
 # at a later term. The unit does not start it again on this one
 # (`RestartPreventExitStatus`): asked again in ten seconds, the answer is the same.
-MOVED_ON = 3
+# A Mac's LaunchAgent can only spare a clean exit from being started again, so
+# it asks for 0 instead (`DSCP_MOVED_ON_EXIT`, `worker/src/login.rs`).
+MOVED_ON = int(os.environ.get("DSCP_MOVED_ON_EXIT", "3"))
 # How often the machine that made the pool asks whether it still coordinates it.
 ASK_EVERY_S = 60.0
 

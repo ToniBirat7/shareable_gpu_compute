@@ -15,6 +15,12 @@ name: ci
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Which jobs: all (Linux and Windows), windows, macos (a macOS minute costs about six Linux ones), or windows+macos"
+        type: choice
+        options: [all, windows, macos, windows+macos]
+        default: all
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -30,6 +36,7 @@ env:
 
 jobs:
   worker:
+    if: ${{ !inputs.platform || inputs.platform == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -57,6 +64,7 @@ jobs:
         run: cargo test
 
   desktop:
+    if: ${{ !inputs.platform || inputs.platform == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -108,6 +116,7 @@ jobs:
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
   orchestrator:
+    if: ${{ !inputs.platform || inputs.platform == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -125,6 +134,7 @@ jobs:
         run: uv run --frozen pytest tests/ -q
 
   audit:
+    if: ${{ !inputs.platform || inputs.platform == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -143,3 +153,263 @@ jobs:
         run: ./scripts/ops/audit.sh
       - name: history check
         run: ./scripts/ops/history_check.sh
+
+  # No Windows machine runs this project yet (the owner, 2026-11-07: a CI
+  # runner, not a laptop). This is the first place the worker executes on
+  # Windows at all: built, linted and tested, then the real binary asked the
+  # questions a student's first minute asks. A runner has no NVIDIA card, so
+  # `doctor` must say so and exit, never panic (exit 101).
+  worker-windows:
+    if: ${{ !inputs.platform || inputs.platform != 'macos' }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: worker-${{ runner.os }}-${{ hashFiles('worker/Cargo.lock') }}
+          restore-keys: worker-${{ runner.os }}-
+      - name: cargo clippy
+        working-directory: worker
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: worker
+        run: cargo test
+      # Whatever a unit test said: whether the binary starts is its own answer.
+      - name: build
+        id: build
+        if: ${{ !cancelled() }}
+        working-directory: worker
+        run: cargo build --release
+      - name: the first minute on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker.exe"
+          ask() {
+            echo "::group::dscp $*"
+            set +e; "$exe" "$@"; rc=$?; set -e
+            echo "::endgroup::"
+            echo "dscp $* exited $rc"
+            if [ "$rc" -eq 101 ]; then echo "::error::dscp $* panicked"; exit 1; fi
+          }
+          ask version
+          ask doctor
+          ask status
+          ask storage
+          ask discover --json
+      # The runner has no GPU, so this is the CPU build: the pinned Python
+      # for this platform fetched, unpacked by Windows' own tar, started, and
+      # torch installed into it and imported. Every step a laptop takes but
+      # the card.
+      - name: a runtime built on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker.exe"
+          "$exe" provision
+          # doctor's verdict is about the card, which a runner has none of; the
+          # runtime it reports is what this step is for.
+          said=$("$exe" doctor || true)
+          echo "$said"
+          echo "$said" | grep -q "torch            : 2.13.0"
+      # Start at login: a worker needs a pool it joined before the Run value
+      # is written, the coordinator is kept by its keeper, and the detached
+      # agent the Run value starts runs with no console and logs.
+      - name: start at login on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker.exe"
+          ! said=$("$exe" service install 2>&1); echo "$said"
+          echo "$said" | grep -q "has not joined a pool"
+          "$exe" service uninstall
+          # The pool kept on Windows: its keeper started as a login would,
+          # the coordinator's runtime built here, and answering; then gone.
+          said=$("$exe" service install --coordinator 2>&1); echo "$said"
+          MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v 'DSCP coordinator'
+          echo "$said" | grep -q "it answers" || { tail -60 "$DSCP_HOME/logs/coordinator.log"; exit 1; }
+          "$exe" service uninstall --coordinator
+          ! MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v 'DSCP coordinator'
+          sleep 3
+          ! curl -sf "http://127.0.0.1:$(cat "$DSCP_HOME/coordinator/port" 2>/dev/null || echo 47615)/health"
+          "$exe" agent --detach
+          for i in $(seq 30); do grep -q "has not joined" "$DSCP_HOME/logs/agent.log" 2>/dev/null && break; sleep 1; done
+          cat "$DSCP_HOME/logs/agent.log"
+          grep -q "has not joined" "$DSCP_HOME/logs/agent.log"
+      # The Windows installer: its Ed25519 check against the release key and
+      # the fixture keygen signed (one good signature, one altered message),
+      # then a whole install from a release folder, as this user, no admin.
+      - name: install.ps1
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:DSCP_INSTALL_SELFTEST = '1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the Ed25519 self-test failed in Windows PowerShell" }
+          pwsh -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the Ed25519 self-test failed in PowerShell 7" }
+          Remove-Item Env:DSCP_INSTALL_SELFTEST
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $asset = 'dscp-worker-x86_64-pc-windows.exe'
+          Copy-Item "$env:CARGO_TARGET_DIR/release/dscp-worker.exe" (Join-Path $dist $asset)
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $dist $asset)).Hash.ToLower()
+          Set-Content -NoNewline -Path (Join-Path $dist 'SHA256SUMS') -Value "$hash  $asset`n"
+          $env:DSCP_DIST = $dist; $env:DSCP_INSECURE = '1'
+          $env:DSCP_BIN = Join-Path $env:RUNNER_TEMP 'dscp-bin'
+          Get-Content scripts/install.ps1 -Raw | Invoke-Expression
+          & (Join-Path $env:DSCP_BIN 'dscp.exe') version
+          if ($LASTEXITCODE -ne 0) { throw "the installed dscp does not start" }
+
+  # The desktop app on Windows and macOS (D40): its pages, its worker
+  # sidecar built for the runner's platform, and the app compiled and tested
+  # there, where code under cfg(windows) and cfg(target_os = "macos") is the
+  # code that runs. By hand, with the platform it names.
+  desktop-other:
+    if: ${{ inputs.platform == 'windows' || inputs.platform == 'macos' || inputs.platform == 'windows+macos' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-2025"]' || inputs.platform == 'macos' && '["macos-15"]' || '["windows-2025", "macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dashboard/package-lock.json
+            desktop/package-lock.json
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('worker/Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
+      - name: pages and sidecar
+        run: |
+          npm ci --prefix dashboard
+          npm ci --prefix desktop
+          npx --prefix desktop tsc --noEmit --project desktop
+          npm --prefix desktop run build
+          ./desktop/scripts/sidecar.sh
+      - name: cargo clippy
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+  # A Mac lends no GPU (no NVIDIA card), and still installs, coordinates a
+  # pool and runs the app. By hand only: a macOS minute costs about six Linux
+  # ones on a private repository.
+  worker-macos:
+    if: ${{ inputs.platform == 'macos' || inputs.platform == 'windows+macos' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: worker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('worker/Cargo.lock') }}
+          restore-keys: worker-${{ runner.os }}-${{ runner.arch }}-
+      - name: cargo clippy
+        working-directory: worker
+        run: cargo clippy --all-targets -- -D warnings
+      # The election tests stand machines at 127.0.0.2 and up, which Linux and
+      # Windows answer on and macOS does not until its loopback has them.
+      - name: loopback addresses the election tests use
+        run: for k in 2 3 4 5 6 7 8 9; do sudo ifconfig lo0 alias 127.0.0.$k up; done
+      - name: cargo test
+        working-directory: worker
+        run: cargo test
+      - name: build
+        id: build
+        if: ${{ !cancelled() }}
+        working-directory: worker
+        run: cargo build --release
+      - name: the first minute on a Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker"
+          ask() {
+            echo "::group::dscp $*"
+            set +e; "$exe" "$@"; rc=$?; set -e
+            echo "::endgroup::"
+            echo "dscp $* exited $rc"
+            if [ "$rc" -eq 101 ]; then echo "::error::dscp $* panicked"; exit 1; fi
+          }
+          ask version
+          ask doctor
+          ask status
+          ask storage
+          ask discover --json
+      # Start at login on a Mac: three LaunchAgents that plutil accepts, the
+      # coordinator started by launchd, its runtime built on this Mac, and
+      # answering; a worker refused with the sentence a Mac is told.
+      - name: start at login on a Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          DSCP_HOME: ${{ runner.temp }}/dscp-home
+        run: |
+          exe="$CARGO_TARGET_DIR/release/dscp-worker"
+          ! said=$("$exe" service install 2>&1); echo "$said"
+          echo "$said" | grep -q "NVIDIA"
+          said=$("$exe" service install --coordinator 2>&1); echo "$said"
+          plutil -lint ~/Library/LaunchAgents/com.dscp.*.plist
+          launchctl print "gui/$(id -u)/com.dscp.coordinator" | head -20
+          echo "$said" | grep -q "it answers" || { tail -50 "$DSCP_HOME"/logs/com.dscp.coordinator.log; exit 1; }
+          "$exe" status
+          "$exe" service uninstall --coordinator
+          ! ls ~/Library/LaunchAgents/com.dscp.*.plist 2>/dev/null
+      # The installer on a Mac: Darwin and arm64 known, the digest by shasum,
+      # and the words a Mac is told (it lends no GPU).
+      - name: install.sh on a Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          dist="$RUNNER_TEMP/dist"; mkdir -p "$dist"
+          asset=dscp-worker-aarch64-apple-darwin
+          cp "$CARGO_TARGET_DIR/release/dscp-worker" "$dist/$asset"
+          (cd "$dist" && shasum -a 256 "$asset" > SHA256SUMS)
+          said=$(DSCP_DIST="$dist" DSCP_INSECURE=1 DSCP_BIN="$RUNNER_TEMP/bin" DSCP_HOME="$RUNNER_TEMP/home" sh scripts/install.sh </dev/null 2>&1)
+          echo "$said"
+          echo "$said" | grep -q "checksum ok"
+          echo "$said" | grep -q "lends no GPU"
+          "$RUNNER_TEMP/bin/dscp" version
