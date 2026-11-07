@@ -2408,6 +2408,11 @@ fn agent() -> Result<(), String> {
     if let Some(why) = client::card_missing() {
         return Err(why);
     }
+    // A Mac has no NVIDIA card to lend (D40): it holds a pool or chats, and an
+    // agent there would register a machine no job can use.
+    if cfg!(target_os = "macos") {
+        return Err(problems::say("no-nvidia-here", &[]).lines());
+    }
     // A machine that took its pool over runs the pool's coordinator from its
     // agent, so after a reboot it is this that starts it again.
     if let (Err(_), Some(j)) = (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
@@ -2960,6 +2965,21 @@ fn set_paused(paused: bool) -> Result<(), String> {
 /// `dscp-worker status`: what the running agent last published.
 fn show_status(json: bool) -> Result<(), String> {
     let path = status::file(&home());
+    // A Mac never runs an agent (D40): what it is, and its pool if it holds one.
+    if cfg!(target_os = "macos") && !path.exists() {
+        let p = problems::say("no-nvidia-here", &[]);
+        if json {
+            println!("{}", serde_json::json!({ "problems": [p] }));
+            return Ok(());
+        }
+        println!("{}", p.lines());
+        if coordinator::answers_within(&home(), std::time::Duration::ZERO) {
+            println!("\nA coordinator answers here: `dscp coordinator link` signs a browser in as its owner.");
+        } else {
+            println!("\nNo coordinator runs here.");
+        }
+        return Ok(());
+    }
     let body = std::fs::read_to_string(&path)
         .map_err(|_| format!("no agent has run here ({} does not exist)", path.display()))?;
     if json {

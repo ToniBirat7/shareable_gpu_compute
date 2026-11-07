@@ -252,7 +252,8 @@ mod tests {
         assert!(kept.contains("<string>/Users/a b/.local/bin/dscp-worker</string>\n    <string>coordinator</string>"));
         assert!(kept.contains("<key>DSCP_HOME</key><string>/Users/a b/.dscp</string>"));
         assert!(kept.contains("<key>RunAtLoad</key>") && kept.contains("<key>KeepAlive</key>"));
-        assert!(kept.contains(MARK) && kept.contains("/Users/a b/.dscp/logs/com.dscp.coordinator.log"));
+        let log = home.join("logs").join("com.dscp.coordinator.log");
+        assert!(kept.contains(MARK) && kept.contains(&*log.to_string_lossy()));
         let nightly = plist("com.dscp.coordinator-backup", exe, &["coordinator", "backup"], home);
         assert!(nightly.contains("<key>Hour</key><integer>3</integer>") && !nightly.contains("KeepAlive"));
         let hourly = plist("com.dscp.coordinator-snapshot", exe, &["coordinator", "snapshot"], home);
