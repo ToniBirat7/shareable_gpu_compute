@@ -2219,15 +2219,15 @@ def restore_rng(state: dict[str, Any]) -> list[str]:
 
 def _write_adapter(
     model: Any, args: Any, *, step: int, checkpoint: bool, opt: Any = None, detector: Any = None,
-) -> int:
-    """Save and announce, or announce that saving failed. Returns the bytes written.
+) -> None:
+    """Save and announce, or announce that saving failed.
 
     A failed save must not look like a failed run. The training really happened
     and the loss curve is real; only the write did not, and the two are
     different outcomes with different remedies.
     """
     if not args.adapter_out:
-        return 0
+        return
     try:
         # In pretrain mode the stage's own weights are the artefact, not an
         # adapter over a frozen base. Same path and same event, because
@@ -2279,11 +2279,9 @@ def _write_adapter(
              optimizer_tensors=moments, optimizer_bytes=opt_bytes,
              optimizer_error=opt_error, rng_error=rng_error,
              step=step, checkpoint=checkpoint)
-        return size + opt_bytes
     except Exception as exc:  # noqa: BLE001 - the run succeeded; saying so matters
         emit(event="adapter_failed", job_id=args.job_id, stage=args.stage_idx,
              error=f"{type(exc).__name__}: {exc}")
-        return 0
 
 
 def commit_activation(
@@ -2390,58 +2388,6 @@ def _checkpoint_due(args: Any, step: int) -> bool:
     if args.sync_every > 0:
         every = max(1, round(every / args.sync_every)) * args.sync_every
     return (args.start_step + step + 1) % every == 0
-
-
-# T14b. The longest a checkpoint interval grows to, as a power of two of the
-# starting one: 20 x 2^16 steps is past any job this pool runs.
-MAX_CHECKPOINT_DOUBLINGS = 16
-
-
-def checkpoint_interval(base: int, step_s: float, cost_s: float, mtbf_s: float) -> int:
-    """Daly's checkpoint interval, in steps, on the grid `base x 2^k` (T14b).
-
-    The first-order optimum is `sqrt(2 x cost x MTBF)`: a checkpoint that
-    costs more, or a group that keeps its machines longer, wants fewer. The
-    cost is what a checkpoint takes from the run (writing it) and the time
-    before it is recoverable (sending it).
-
-    **On a grid, so a group needs no agreement.** Each stage sizes its own
-    interval from its own measurements and they need not match: checkpoints
-    fall on absolute steps, and every multiple of `base x 2^k` is a multiple of
-    `base x 2^j` for any `j <= k`, so the steps every stage checkpoints at are
-    exactly the ones of the stage with the longest interval, which is the one
-    whose checkpoint costs most. That is the group's own optimum, since a
-    group is recoverable only where all its stages are.
-
-    Never below `base`, which is the interval every stage started with, so an
-    unmeasured stage keeps it.
-    """
-    if base <= 0 or step_s <= 0 or cost_s <= 0 or mtbf_s <= 0:
-        return base
-    want = math.sqrt(2.0 * cost_s * mtbf_s) / step_s
-    if want <= base:
-        return base
-    return base * 2 ** min(MAX_CHECKPOINT_DOUBLINGS, round(math.log2(want / base)))
-
-
-def _resize_checkpoints(args: Any, step_ms: list[float], write_s: float, nbytes: int) -> None:
-    """Size the interval from this launch's first checkpoint (T14b).
-
-    Only for a job with no outer sync. A synced job resumes at a sync and takes
-    its moments from the checkpoint just before it, so its checkpoints stay one
-    per sync interval: fewer would restart Adam at every such resume.
-    """
-    if args.sync_every > 0 or not args.checkpoint_every or not step_ms:
-        return
-    uplink, mtbf = getattr(args, "uplink_mb_s", 0.0), getattr(args, "mtbf_s", 0.0)
-    send_s = nbytes / (uplink * 1e6) if uplink > 0 else 0.0
-    step_s = sorted(step_ms)[len(step_ms) // 2] / 1000.0
-    every = checkpoint_interval(args.checkpoint_every, step_s, write_s + send_s, mtbf)
-    if every != args.checkpoint_every:
-        note(f"checkpoints every {every} steps, not {args.checkpoint_every}: {nbytes / 1e6:.0f} MB "
-             f"written in {write_s:.1f} s and sent in about {send_s:.0f} s, a step in {step_s:.2f} s, "
-             f"and the group expected to keep its machines {mtbf / 3600:.1f} h")
-        args.checkpoint_every = every
 
 
 def _outer_label(args: Any, step: int) -> int:
@@ -3171,9 +3117,6 @@ def train(args, device: torch.device) -> int:
     losses: list[float] = []
     acct = time_account(device)
     t0 = time.perf_counter()
-    # This launch's step times, for sizing the checkpoint interval (T14b).
-    step_ms: list[float] = []
-    sized = False
     # Optimizer updates taken so far, which is what indexes the batches: a step
     # at rate `r` takes `r` of them, each on its own batch (D35).
     taken = 0
@@ -3306,7 +3249,6 @@ def train(args, device: torch.device) -> int:
         if last and detector is not None:
             spike = detector.observe(absolute, total / (args.microbatches * updates))
         elapsed_ms = (time.perf_counter() - t_step) * 1000
-        step_ms.append(elapsed_ms)
         record: dict[str, Any] = {
             "event": "step", "job_id": args.job_id, "stage": args.stage_idx,
             "step": absolute, "ms": round(elapsed_ms, 1),
@@ -3355,12 +3297,8 @@ def train(args, device: torch.device) -> int:
         # at most this many steps. Written during the run rather than only at the
         # end, because the end is exactly what a dead node never reaches.
         if _checkpoint_due(args, step):
-            began = time.perf_counter()
             with acct.spend("disk"):
-                wrote = _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt, detector=detector)
-            if not sized:
-                sized = True
-                _resize_checkpoints(args, step_ms, time.perf_counter() - began, wrote)
+                _write_adapter(model, args, step=absolute, checkpoint=True, opt=opt, detector=detector)
 
         # DiLoCo (#31). After the checkpoint, so a stage that dies waiting at
         # the barrier still leaves the step it reached recoverable - the sync
@@ -4254,11 +4192,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "loss spike at each restart.")
     ap.add_argument("--checkpoint-every", type=int, default=0, metavar="N",
                     help="also save every N steps, so a lost node costs N steps not the run")
-    ap.add_argument("--mtbf-s", type=float, default=0.0,
-                    help="how long the group is expected to keep every machine; with it the "
-                         "interval is sized from the first checkpoint (T14b). 0 keeps N")
-    ap.add_argument("--uplink-mb-s", type=float, default=0.0,
-                    help="this machine's measured uplink to the coordinator, MB/s; 0 is unmeasured")
     ap.add_argument("--eval-every", type=int, default=0, metavar="N",
                     help="score the held-out set every N steps, and at the end. "
                          "0 disables it. Every stage must agree, so this comes "

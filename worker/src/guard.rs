@@ -638,14 +638,16 @@ const WSL_POWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// which is what it was before.
 fn on_battery_wsl() -> Option<bool> {
     static SEEN: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, said)) = *seen {
+    if let Some((at, said)) = *SEEN.lock().unwrap_or_else(|e| e.into_inner()) {
         if at.elapsed() < WSL_POWER_FRESH {
             return said;
         }
     }
+    // Asked with the lock let go: the heartbeat reads this too, and a
+    // PowerShell that takes its full timeout must not hold that up. Two
+    // callers at once ask twice, which costs a second and nothing else.
     let said = ask_windows_power();
-    *seen = Some((Instant::now(), said));
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), said));
     said
 }
 

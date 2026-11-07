@@ -2679,60 +2679,6 @@ def test_a_checkpoint_lands_where_a_resume_looks_for_its_moments():
 
 
 
-def test_a_checkpoint_interval_is_daly_s_on_a_grid_every_stage_shares():
-    """T14b. Twenty steps for every job wrote a 1-2B stage's weights and moments,
-    gigabytes, faster than Wi-Fi could send them. Daly's optimum is
-    sqrt(2 x cost x MTBF); on the grid 20 x 2^k, so stages that size their own
-    intervals still checkpoint together at the longest one's steps."""
-    every = trainer.checkpoint_interval
-    hour = 3600.0
-    # A 2 MB adapter written in 0.02 s on a 1 s step: about 21 steps; stays 20.
-    assert every(20, 1.0, 0.02, 3 * hour) == 20
-    # Written in 0.1 s, it asks for 46, which the grid makes 40.
-    assert every(20, 1.0, 0.1, 3 * hour) == 40
-    # A 1B pre-train stage: 5 GB written in 5 s and sent at 25 MB/s (200 s), a
-    # 5 s step, two laptops (1.5 h): sqrt(2 x 205 x 5400) = 1488 s, 298 steps.
-    assert every(20, 5.0, 205.0, 1.5 * hour) == 320
-    # Unmeasured or off: the interval it started with.
-    assert every(20, 0.0, 205.0, hour) == 20
-    assert every(20, 5.0, 205.0, 0.0) == 20
-    assert every(0, 5.0, 205.0, hour) == 0
-    # Never past the cap, however long the group lasts.
-    assert every(20, 0.001, 1e6, 1e9) == 20 * 2 ** trainer.MAX_CHECKPOINT_DOUBLINGS
-
-    def due(start, steps, n):
-        args = SimpleNamespace(start_step=start, steps=steps, checkpoint_every=n, sync_every=0)
-        return {start + s for s in range(steps) if trainer._checkpoint_due(args, s)}
-
-    # Two stages of one group that sized differently share every checkpoint of
-    # the longer interval, so the group is recoverable there.
-    short, long_ = due(0, 2000, 40), due(0, 2000, 320)
-    assert long_ and long_ <= short
-
-
-def test_the_interval_is_resized_once_from_the_first_checkpoint():
-    """T14b. From this launch's own step times, write time and bytes; a synced
-    job keeps one per sync, since a resume at a sync takes its moments from the
-    checkpoint just before it."""
-    def args(**kw):
-        base = dict(checkpoint_every=20, sync_every=0, mtbf_s=1.5 * 3600, uplink_mb_s=25.0)
-        return SimpleNamespace(**{**base, **kw})
-
-    steps = [5000.0] * 19 + [60000.0]
-    a = args()
-    trainer._resize_checkpoints(a, steps, 5.0, 5_000_000_000)
-    assert a.checkpoint_every == 320
-    synced = args(sync_every=20)
-    trainer._resize_checkpoints(synced, steps, 5.0, 5_000_000_000)
-    assert synced.checkpoint_every == 20
-    unmeasured = args(uplink_mb_s=0.0)
-    trainer._resize_checkpoints(unmeasured, steps, 5.0, 5_000_000_000)
-    assert unmeasured.checkpoint_every == 40, "the 5 s write alone, every 100 s, asks for half as many"
-    old = SimpleNamespace(checkpoint_every=20, sync_every=0)
-    trainer._resize_checkpoints(old, steps, 5.0, 5_000_000_000)
-    assert old.checkpoint_every == 20, "an orchestrator that sent no MTBF changes nothing"
-
-
 def test_a_rollback_s_skip_stops_at_the_end_of_its_lease():
     """200 steps of skip against a 20-step lease wrapped it ten times and read
     epoch e+10's positions (T6b)."""
