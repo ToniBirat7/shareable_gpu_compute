@@ -37,7 +37,10 @@ const _: () = {
 /// What the orchestrator imports, and nothing from the torch index: a machine
 /// that only coordinates never downloads PyTorch. The versions are `uv.lock`'s,
 /// and a test holds them to it.
-const PINS: [&str; 7] = [
+// Not read at run time any more: `scripts/ops/lock_runtime.py` makes
+// `worker/locks/coordinator.txt` from it, and the tests hold both to `uv.lock`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PINS: [&str; 7] = [
     "fastapi==0.136.1",
     // `/api/v1/endpoints` and the join link read this machine's addresses
     // through it. Left out at first, and that route answered 500 from every
@@ -99,7 +102,10 @@ fn build(home: &Path, pool: Option<&str>) -> Result<PathBuf, String> {
     let py = super::python_in(&staged);
     let tmp = home.join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
-    if let Err(e) = super::pip_install(&py, &PINS, &tmp) {
+    // `PINS` at the versions `uv.lock` resolved, every file by its hash (S14).
+    if let Err(e) =
+        crate::locks::install(&py, crate::locks::COORDINATOR, "coordinator.lock.txt", crate::locks::PYPI, &tmp)
+    {
         let _ = std::fs::remove_dir_all(&staged);
         return Err(format!("installing the coordinator's packages failed: {e}"));
     }

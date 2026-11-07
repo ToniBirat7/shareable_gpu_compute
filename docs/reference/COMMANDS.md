@@ -18,6 +18,7 @@ Every command for building, testing and running DSCP, moved out of `CLAUDE.md` o
   a machine joins with `dscp-worker join <link>` (writes `$DSCP_HOME/pool.json`, no secret), then `agent` or `service install`.
   `dscp-worker discover --json` says which pool the network leads to (name, four words, id) and sends nothing; `join <code> --pool <id>` is the yes given without a terminal, as the desktop app does (S4).
   E2E for both `./tests/integration/test_coordinator.sh`; finding a pool with no address, `test_join_dns.sh` (DNS) and `test_join_cable.sh` (a cable and mDNS, two namespaces, no root). The dashboard's static export it carries: `cd dashboard && DSCP_EXPORT=1 npx next build`.
+- Runtime locks (S14): `uv run scripts/ops/lock_runtime.py` after moving any pin in `worker/src/main.rs` (`TORCH_VERSION` and its neighbours) or `PINS` in `worker/src/coordinator.rs`; it rewrites `worker/locks/`, which the binary embeds and installs with `pip --require-hashes`.
 - Worker release + installer: `./scripts/ops/release.sh` (static; see `docs/reference/DEPLOYMENT.md`, *Building a release*,
   for the two-pass order that puts the desktop `.deb` under the same signature)
 - 2-node: `docker compose up -d daemon-bootstrap && ./scripts/ops/bootstrap-maddr.sh && docker compose up daemon-peer`
