@@ -556,7 +556,11 @@ def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
     for i, (node, tier) in enumerate(nodes.items()):
         reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=8.0, tflops=12.7,
                                   host=f"192.168.10.{10 + i}"), at=CLOCK - 300.0)
-    beat(reg, list(nodes), CLOCK)
+    # Admission asks the registry on its own clock (see `try_admit_group`), so
+    # the heartbeats run up to the real now. Up to CLOCK they were 120 s stale
+    # at the admission, and passed only while a registration at 0.0 gave the
+    # detector one hours-long interval to average them against.
+    beat(reg, list(nodes), time.monotonic() + 1.0)
     reg.record_link("lab0", "lap0", 25.0)
     reg.record_link("lap0", "lab0", 25.0)
 
