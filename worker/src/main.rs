@@ -6276,7 +6276,7 @@ mod tests {
             eprintln!("no python3 venv here; skipped");
             return;
         }
-        let py = venv.join("bin").join("python3");
+        let py = python_in(&venv);
         assert!(!has_pip(&py), "the venv was made without pip");
 
         ensure_pip(&py, &root).expect("ensurepip adds it");
