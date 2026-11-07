@@ -124,9 +124,10 @@ recoverable by any local admin), and the installer must never configure it.
 Signed `.exe` / `.dmg` / AppImage with a system tray, the D18 yield guards, a visible on/off
 switch, and a live view of contribution and credits earned.
 
-**Per-user install, no administrator**, into `%LOCALAPPDATA%` on Windows, as Ollama does. An
-install that needs admin is an install a student on a managed laptop cannot do, and the guards in
-D18 need the interactive session anyway.
+**The app installs per machine, the command line per user** (D20, amended 2026-11-07, U41).
+The app's Windows installer asks for an administrator once, to open the inbound firewall rule a Public-profile network otherwise blocks (D28).
+`install.ps1` needs no administrator, into the user's own folders as Ollama does, so a student on a managed laptop can still lend.
+Either way the agent runs in the interactive session, which D18's guards need.
 
 Autostart is a Task Scheduler logon task rather than the Startup folder, and the difference is
 worth the extra work: the task can restart on failure, it can carry a "stop on battery" condition
