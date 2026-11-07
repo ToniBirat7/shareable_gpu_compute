@@ -304,3 +304,16 @@ def test_a_prompt_prefilled_in_chunks_decodes_what_the_whole_model_does(chunks):
             feed = sample(run_epilogue(model, hidden[1:2, -1:]), 0.0)
             out.append(feed)
     assert out == _whole_greedy(model, prompt, 8)
+
+
+def test_a_config_file_is_checked_as_the_built_config_would_be():
+    from daemon.models.generate import check_config_json
+
+    # Mistral's file names its window and leaves `use_sliding_window` out.
+    with pytest.raises(GenerateError, match="sliding-window"):
+        check_config_json({"model_type": "mistral", "sliding_window": 4096}, "mistral")
+    # Qwen2.5 names a window it does not use; Qwen3 names none.
+    check_config_json(
+        {"model_type": "qwen2", "sliding_window": 131072, "use_sliding_window": False}, "qwen2"
+    )
+    check_config_json({"model_type": "qwen3", "sliding_window": None}, "qwen3")

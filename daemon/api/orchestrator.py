@@ -67,6 +67,7 @@ from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError, stage_part_to
+from daemon.models.generate import GenerateError, check_config_json
 from daemon.models.merger import MergeError
 from daemon.models.profiler import QUANTISED_DTYPES, ProfileError, profile_config
 from daemon.net.endpoints import (
@@ -1583,6 +1584,12 @@ def _submission(body: SubmitBody) -> tuple[ModelProfile, dict[str, Any]]:
             raise HTTPException(status_code=422, detail="mode=generate needs prompts")
         if any(len(p) > 16_000 for p in body.prompts):
             raise HTTPException(status_code=422, detail="a prompt is over 16,000 characters")
+        # The third refusal the trainer makes (I18), from the file it was sent:
+        # found out otherwise from a stage that has loaded its share (G6).
+        try:
+            check_config_json(body.config, body.model_name)
+        except GenerateError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         generate = json.dumps({
             "prompts": body.prompts, "max_new_tokens": body.max_new_tokens,
             "temperature": body.temperature,

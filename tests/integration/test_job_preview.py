@@ -94,3 +94,22 @@ async def test_a_dry_run_refuses_what_a_submission_refuses(client):
     r = await client.post("/api/v1/jobs/plan", json={**BODY, "init": "random"})
     assert r.status_code == 422
     assert "init=random" in r.text
+
+
+async def test_a_sliding_window_model_is_refused_at_the_submission(client):
+    """G6, 2026-11-07: a Mistral 7B was planned across two machines, both
+    loaded it, one stage raised I18's refusal, and the job was then rejected
+    for "11.65 GB across 1 peers". The file said so before any of that."""
+    await machines(client)
+    gemma = {
+        "model_name": "gemma-3-4b", "dtype": "bfloat16", "seq_len": 256,
+        "config": json.loads((CONFIGS / "gemma-3-4b.json").read_text()),
+    }
+    for path in ("/api/v1/jobs/plan", "/api/v1/jobs"):
+        r = await client.post(path, json={**gemma, "mode": "generate", "prompts": ["hi"]})
+        assert r.status_code == 422, r.text
+        assert "sliding-window" in r.text
+    assert (await client.get("/api/v1/jobs")).json()["jobs"] == []
+    # Training runs whole sequences under a mask: the same model is fine there.
+    r = await client.post("/api/v1/jobs/plan", json={**gemma, "mode": "lora"})
+    assert r.status_code == 200, r.text

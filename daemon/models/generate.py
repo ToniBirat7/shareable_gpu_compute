@@ -32,6 +32,8 @@ importable where torch is not.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from daemon.models.boundary import (
@@ -70,6 +72,22 @@ def check_config(cfg: Any, name: str) -> None:
             "attention; past the window it would attend to context the model "
             "never sees. Run it on one machine instead."
         )
+
+
+def check_config_json(cfg: Mapping[str, Any], name: str) -> None:
+    """`check_config` on a `config.json` as submitted, before any stage loads.
+
+    The coordinator holds only the file, so this sees what the file says and
+    nothing a class default fills in: a Mistral whose file names its
+    `sliding_window` is refused here, at the submission (G6, 2026-11-07: two
+    machines loaded a 7B, one stage failed, and the job was rejected for the
+    wrong reason, "the pool offers only 11.65 GB across 1 peers"); one whose
+    file leaves it out is still refused by the trainer, from the built config.
+    A multimodal file (Gemma 3) keeps its text model's window one level down.
+    """
+    from daemon.models.profiler import _text_config
+
+    check_config(SimpleNamespace(**_text_config(dict(cfg))), name)
 
 
 def new_cache(model: Any) -> Any:
