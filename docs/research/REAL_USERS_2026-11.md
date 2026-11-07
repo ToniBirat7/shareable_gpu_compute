@@ -48,6 +48,14 @@ DSCP's split of a model across consumer cards is the part they do not do, and D2
 
 ## 4. Decisions only the owner can take
 
+**Answered 2026-11-07:**
+- Releases go out now from a public repository, [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp), that holds only the signed binaries, the installer and a README; the source stays private until D36's conditions hold. Created the same day; its first release is 0.12.10 (`claude/public-releases` points the binary, `install.sh` and `release.sh` at it).
+- Windows is tested on a CI runner, not a laptop: `worker-windows` in `.github/workflows/ci.yml`, run by hand with `windows_only`. A runner has no NVIDIA card, so the GPU path on Windows stays untested.
+- Lending a whole GPU to a person's own code is recorded, not built.
+- Who the first real users are is still open.
+
+The questions as they were asked:
+
 1. **When the repository goes public**, or whether releases go out first from a public repository that holds only the signed binaries and the installer, so a pilot department can install before the source is opened.
 2. **A Windows machine with an NVIDIA card for testing**, or a student's laptop for a day; and whether CI may run a Windows job (GitHub's free minutes for a private repository count Windows at twice the rate).
 3. **Whether DSCP should also lend a whole idle GPU to a person's own code** (GPUnion's finding), beside the jobs it runs itself. It would be a new decision beside D1 and D21, not a feature.
