@@ -383,6 +383,8 @@ pub fn detach(exe: &Path, what: &[&str], home: &Path, log: &str) -> Result<(), S
         .map_err(|e| format!("cannot open its log: {e}"))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     cmd.stdout(out).stderr(err);
+    // Or it holds open whatever this one's output is read through.
+    crate::lifetime::keep_our_handles();
     cmd.spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
 }
 
