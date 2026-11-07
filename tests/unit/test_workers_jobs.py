@@ -270,6 +270,30 @@ def test_rejection_problem_populated_when_discrete_stage_exceeds_vram():
     assert "{" not in said["sentence"] + said["remedy"]
 
 
+def test_a_stage_over_its_card_is_said_as_the_whole_pool_s_need_and_room():
+    """A 7B across a 12 GB and a 6 GB card read "needs 12.0 GB, and 10.9 GB is
+    free across the 2 machines": one stage beside one card, said as the pool."""
+    from daemon.scheduler.topology import Peer, TopologyError, _assign_layers
+
+    # The embedding alone is over the first machine's card: no layer moved
+    # anywhere fixes that stage, though the two cards hold the model.
+    m = ModelProfile(
+        name="Wide-vocab",
+        hidden_size=4096,
+        per_layer_bytes=(int(0.1 * 1e9),) * 8,
+        per_layer_kv_bytes=(0,) * 8,
+        embedding_bytes=int(5.0 * 1e9),
+        lm_head_bytes=int(0.1 * 1e9),
+        activation_bytes_per_token=0,
+    )
+    small, big = Peer("node-a", 1, 5.3, 12.7), Peer("node-c", 1, 11.9, 30.9)
+    with pytest.raises(TopologyError) as got:
+        _assign_layers(m, [small, big], 0)
+    # Both cards' room, 4.6 + 11.2, not the first card's alone.
+    assert got.value.fields["have"] == "15.8 GB", got.value.fields
+    assert got.value.fields["machines"] == "2 machines"
+
+
 def test_rejection_problem_populated_when_no_machines_left_to_plan():
     """An admitted job that has no machines left when planning must carry code
     'job-no-machines' and the catalogue sentence."""

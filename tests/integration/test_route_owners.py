@@ -109,6 +109,7 @@ OWNERS: dict[tuple[str, str], str] = {
     ("DELETE", f"{V1}/devices/{{device_id}}/refuse"): OWNER,
     # ── a person with a key ──
     ("POST", "/v1/chat/completions"): PERSON,
+    ("POST", "/v1/completions"): PERSON,
     ("GET", "/v1/models"): PERSON,
     # ── the campus model mirror, which every worker fetches its model from ──
     ("GET", "/mirror/api/models/{org}/{model}"): DEVICE,

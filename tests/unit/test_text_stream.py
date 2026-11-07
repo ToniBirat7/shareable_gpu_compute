@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from daemon.models.generate import TextStream, chat_prompt
 
 
@@ -73,11 +75,32 @@ def test_a_models_own_template_is_used_and_says_so():
     class Templated(Tok):
         chat_template = "x"
 
-        def apply_chat_template(self, messages, tokenize, add_generation_prompt):
-            assert tokenize is False and add_generation_prompt is True
+        def apply_chat_template(self, messages, tools, tokenize, add_generation_prompt):
+            assert tokenize is False and add_generation_prompt is True and tools is None
             return "<s>" + messages[0]["content"] + "<a>"
 
     assert chat_prompt(Templated([]), [{"role": "user", "content": "Hi"}]) == ("<s>Hi<a>", True)
+
+
+def test_tools_go_into_a_template_that_takes_them_and_are_refused_by_one_that_does_not():
+    """A template that never mentions tools drops them, and the client waits
+    for a call the model was never told it could make."""
+    tool = [{"type": "function", "function": {"name": "f", "description": "", "parameters": {}}}]
+
+    class Tooled(Tok):
+        chat_template = "{% if tools %}{{ tools | tojson }}{% endif %}"
+
+        def apply_chat_template(self, messages, tools, tokenize, add_generation_prompt):
+            return f"tools={tools}"
+
+    class Plain(Tooled):
+        chat_template = "{{ messages }}"
+
+    assert chat_prompt(Tooled([]), [{"role": "user", "content": "Hi"}], tool) == (f"tools={tool}", True)
+    with pytest.raises(ValueError, match="takes no tools"):
+        chat_prompt(Plain([]), [{"role": "user", "content": "Hi"}], tool)
+    with pytest.raises(ValueError, match="takes no tools"):
+        chat_prompt(Tok([]), [{"role": "user", "content": "Hi"}], tool)
 
 
 def test_each_token_decodes_a_few_ids_not_the_whole_answer():
