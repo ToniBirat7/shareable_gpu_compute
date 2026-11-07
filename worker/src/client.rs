@@ -852,6 +852,13 @@ fn say_why_no_card(facts: &HostFacts) {
     }
 }
 
+/// Why this machine has no card a pool can use (D40), as the agent says it:
+/// for `doctor`, on a machine `nvidia-smi` found nothing on. `None` for a
+/// headless server with no display device at all.
+pub fn why_no_card() -> Option<problems::Problem> {
+    no_card_reason(&display_vendors())
+}
+
 /// What a machine's display devices are, as PCI vendor ids (`0x10de`).
 ///
 /// Linux from `/sys/class/drm`; Windows from its video controllers' PnP ids

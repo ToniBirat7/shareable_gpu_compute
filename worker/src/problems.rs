@@ -80,6 +80,10 @@ mod tests {
             ("disk-low", &[("free", "1.2 GB")]),
             ("no-nvidia-here", &[]),
             ("disk-removable", &[]),
+            (
+                "mac-background-denied",
+                &[("home", "/Volumes/Mac/dscp/home"), ("exe", "/Volumes/Mac/dscp/bin/dscp-worker")],
+            ),
             ("links-unsealed", &[]),
             ("runtime-building", &[]),
             ("runtime-failed", &[("why", "no route to download.pytorch.org")]),

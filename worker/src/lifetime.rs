@@ -90,3 +90,29 @@ pub fn outside_job(cmd: &mut std::process::Command) -> std::io::Result<std::proc
     }
     cmd.spawn()
 }
+
+/// Keep this process's own stdin, stdout and stderr out of what a child
+/// inherits. Windows hands a child every inheritable handle its parent has,
+/// so a process started to outlive this one (`login::detach`) held the pipe a
+/// caller was reading this one's output from, and the caller, waiting for it
+/// to close, waited as long as the coordinator ran. A child given these on
+/// purpose (`Stdio::inherit`) still gets a copy made for it.
+pub fn keep_our_handles() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: a flag changed on a handle this process holds; a null
+            // or invalid one is skipped.
+            unsafe {
+                let h = GetStdHandle(which);
+                if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
+}

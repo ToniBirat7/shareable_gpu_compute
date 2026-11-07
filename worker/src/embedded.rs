@@ -61,8 +61,11 @@ fn unpack(archive: &[u8], dir: &Path) -> Result<(), String> {
 
 /// The unpacked tree for this build under `home`, unpacking it if needed.
 ///
-/// Older versions beside it are removed: an upgrade restarts the agent, so
-/// nothing is still running from them.
+/// Older versions beside it are removed unless a process still runs from one.
+/// "An upgrade restarts the agent" was not enough: two binaries share a home
+/// (the desktop app's beside the command line's, or a newer one asked for
+/// `doctor`), and on 2026-11-07 a Mac's coordinator lost `daemon/words.txt`,
+/// and its invitations with it, to a `doctor` from another build.
 pub fn ensure(home: &Path) -> Result<PathBuf, String> {
     ensure_from(ARCHIVE, &digest(), home)
 }
@@ -82,16 +85,39 @@ fn ensure_from(archive: &[u8], digest: &str, home: &Path) -> Result<PathBuf, Str
             }
         }
     }
+    // This process runs from it until it ends.
+    let held = dir.join(HELD);
+    let _ = std::fs::create_dir_all(&held);
+    let _ = std::fs::write(held.join(std::process::id().to_string()), b"");
     if let Ok(read) = std::fs::read_dir(&root) {
         for entry in read.filter_map(Result::ok) {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name != digest && !name.starts_with('.') {
+            if name != digest && !name.starts_with('.') && !in_use(&entry.path()) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
     }
     Ok(dir)
+}
+
+/// Where a tree's users write their pids.
+const HELD: &str = ".held";
+
+/// Whether a process that unpacked or used `tree` still runs. The marks of
+/// those that ended are cleared on the way.
+fn in_use(tree: &Path) -> bool {
+    let Ok(read) = std::fs::read_dir(tree.join(HELD)) else { return false };
+    let mut used = false;
+    for entry in read.filter_map(Result::ok) {
+        match entry.file_name().to_string_lossy().parse::<u32>() {
+            Ok(pid) if crate::release::alive(pid) => used = true,
+            _ => {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    used
 }
 
 #[cfg(test)]
@@ -135,6 +161,23 @@ mod tests {
         std::fs::write(dir.join("marker"), b"kept").unwrap();
         assert_eq!(ensure(&home).unwrap(), dir);
         assert!(dir.join("marker").exists(), "an unpacked tree was unpacked again");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_version_another_process_still_runs_from_is_kept() {
+        let home = std::env::temp_dir().join(format!("dscp-emb-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        // One held by a running process (this one), one by a process gone.
+        let (running, ended) = (home.join("src/1111111111111111"), home.join("src/2222222222222222"));
+        for (tree, pid) in [(&running, std::process::id()), (&ended, u32::MAX)] {
+            std::fs::create_dir_all(tree.join(HELD)).unwrap();
+            std::fs::write(tree.join(HELD).join(pid.to_string()), b"").unwrap();
+        }
+        let dir = ensure(&home).unwrap();
+        assert!(running.join(HELD).is_dir(), "a tree a live process runs from was taken away");
+        assert!(!ended.exists(), "a tree nobody runs from was kept");
+        assert!(dir.join(HELD).join(std::process::id().to_string()).is_file(), "this process did not mark its own");
         std::fs::remove_dir_all(&home).unwrap();
     }
 

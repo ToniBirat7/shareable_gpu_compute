@@ -148,6 +148,43 @@ pub fn classify(
     Kind::Skip
 }
 
+/// A Mac's Wi-Fi devices (`en0` on a MacBook), from `networksetup`.
+///
+/// macOS reports its Wi-Fi as an Ethernet interface, so a MacBook on Wi-Fi
+/// read as wired (2026-11-07): no Wi-Fi warning, and its link-local address
+/// advertised as though a cable carried it. Read once; empty elsewhere.
+fn mac_wifi() -> &'static [String] {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        std::process::Command::new("networksetup")
+            .arg("-listallhardwareports")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| wifi_devices(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
+    })
+}
+
+/// The devices `networksetup -listallhardwareports` names under a Wi-Fi port.
+fn wifi_devices(listing: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut wifi = false;
+    for line in listing.lines() {
+        if let Some(port) = line.strip_prefix("Hardware Port:") {
+            let port = port.trim().to_ascii_lowercase();
+            wifi = port == "wi-fi" || port == "airport";
+        } else if let Some(device) = line.strip_prefix("Device:").filter(|_| wifi) {
+            found.push(device.trim().to_string());
+            wifi = false;
+        }
+    }
+    found
+}
+
 /// This machine's interfaces, classified.
 pub fn locals() -> Vec<Local> {
     use netdev::interface::types::InterfaceType as T;
@@ -161,18 +198,21 @@ pub fn locals() -> Vec<Local> {
             let kind = classify(
                 &i.name,
                 i.is_loopback(),
-                i.if_type == T::Wireless80211,
+                i.if_type == T::Wireless80211 || mac_wifi().contains(&i.name),
                 ethernet,
                 i.is_tun() || matches!(i.if_type, T::Tunnel | T::Ppp),
                 i.is_physical(),
                 i.default,
             );
-            // Up *and* carrying. A wired port with no cable is up and not
-            // running, and advertising it sends every peer to a dead address
-            // first.
-            let usable = i.is_up() && (i.is_running() || i.is_oper_up());
             let mut addrs: Vec<IpAddr> = i.ipv4.iter().map(|n| IpAddr::V4(n.addr())).collect();
             addrs.extend(i.ipv6.iter().map(|n| IpAddr::V6(n.addr())));
+            // Up *and* carrying. A wired port with no cable is up and not
+            // running, and advertising it sends every peer to a dead address
+            // first. macOS marks an idle port running all the same (a MacBook
+            // Air's en1 to en4 and anpi0/1, 2026-11-07, read as wired), and
+            // such a port holds no address, not even a link-local one.
+            let usable =
+                i.is_up() && (i.is_running() || i.is_oper_up()) && (!cfg!(target_os = "macos") || !addrs.is_empty());
             Local {
                 name: i.friendly_name.clone().filter(|_| cfg!(windows)).unwrap_or(i.name.clone()),
                 index: i.index,
@@ -374,6 +414,16 @@ mod tests {
         assert_eq!(classify("wlp4s0", false, true, false, false, true, true), Kind::Wireless);
         assert_eq!(classify("tailscale0", false, false, false, true, false, false), Kind::Tunnel);
         assert_eq!(classify("wg0", false, false, false, false, false, false), Kind::Tunnel);
+    }
+
+    #[test]
+    fn a_macs_wifi_is_found_by_its_hardware_port_not_its_name() {
+        // A MacBook Air, 2026-11-07: its Wi-Fi is en0, and so are cables elsewhere.
+        let listing = "Hardware Port: Ethernet Adapter (en3)\nDevice: en3\nEthernet Address: 72:cc:c2:ae:25:a7\n\n\
+                       Hardware Port: Thunderbolt Bridge\nDevice: bridge0\n\n\
+                       Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: 36:b4:e3:84:f6:01\n";
+        assert_eq!(wifi_devices(listing), ["en0"]);
+        assert!(wifi_devices("Hardware Port: Ethernet\nDevice: en0\n").is_empty());
     }
 
     #[test]

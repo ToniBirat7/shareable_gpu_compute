@@ -35,6 +35,10 @@ fn plist(label: &str, exe: &Path, args: &[&str], home: &Path) -> String {
         .chain(args.iter().map(|a| a.to_string()))
         .map(|a| format!("    <string>{}</string>\n", xml(&a)))
         .collect();
+    // The log is the program's to open (`DSCP_LOG_TO`), not launchd's: launchd
+    // opens a `StandardOutPath` as itself, and macOS keeps it off an external
+    // drive whatever the program may do there (exit 78 with Full Disk Access
+    // granted to the program, a MacBook Air, 2026-11-07).
     let logs = home.join("logs");
     // The coordinator is kept up; the copy and the snapshot run at their hour,
     // and a Mac that was asleep then runs them when it wakes.
@@ -55,11 +59,9 @@ fn plist(label: &str, exe: &Path, args: &[&str], home: &Path) -> String {
          \x20 <key>Label</key>\n  <string>{label}</string>\n\
          \x20 <key>ProgramArguments</key>\n  <array>\n{argv}  </array>\n\
          \x20 <key>EnvironmentVariables</key>\n  <dict><key>DSCP_HOME</key><string>{home}</string>\
-         <key>DSCP_MOVED_ON_EXIT</key><string>0</string></dict>\n\
+         <key>DSCP_MOVED_ON_EXIT</key><string>0</string><key>DSCP_LOG_TO</key><string>{out}</string></dict>\n\
          {when}\
          \x20 <key>ProcessType</key>\n  <string>Background</string>\n\
-         \x20 <key>StandardOutPath</key>\n  <string>{out}</string>\n\
-         \x20 <key>StandardErrorPath</key>\n  <string>{out}</string>\n\
          </dict>\n</plist>\n",
         home = xml(&home.to_string_lossy()),
         out = xml(&logs.join(format!("{label}.log")).to_string_lossy()),
@@ -87,12 +89,55 @@ fn session() -> Result<String, String> {
     Ok(format!("gui/{}", String::from_utf8_lossy(&out.stdout).trim()))
 }
 
+/// The exit code launchd gave a job, from `launchctl print`.
+fn last_exit(printed: &str) -> Option<i32> {
+    printed
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("last exit code =")?.trim().split(':').next()?.trim().parse().ok())
+}
+
+/// Whether a job launchd starts may run this binary and write its log in `home`.
+///
+/// macOS keeps background jobs out of an external drive unless the program
+/// has Full Disk Access: a MacBook Air with its home on a USB disk
+/// (2026-11-07) restarted the coordinator every ten seconds, 35 times, and
+/// nothing said why. Asked once of a throwaway job set up as the agents are
+/// (`--version`, its log in `home/logs`), before any agent is written. `None`
+/// when launchd could not be asked.
+fn background_may_write(exe: &Path, home: &Path, gui: &str) -> Option<bool> {
+    const PROBE: &str = "com.dscp.probe";
+    let logs = home.join("logs");
+    let job = logs.join(".launchd-probe.plist");
+    std::fs::write(&job, plist(PROBE, exe, &["--version"], home)).ok()?;
+    let target = format!("{gui}/{PROBE}");
+    let _ = launchctl(&["bootout", &target]);
+    let mut code = None;
+    if launchctl(&["bootstrap", gui, &job.to_string_lossy()]).is_ok() {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let out = Command::new("launchctl").args(["print", &target]).output().ok()?;
+            code = last_exit(&String::from_utf8_lossy(&out.stdout));
+            if code.is_some() {
+                break;
+            }
+        }
+    }
+    let _ = launchctl(&["bootout", &target]);
+    let _ = std::fs::remove_file(&job);
+    let _ = std::fs::remove_file(logs.join(format!("{PROBE}.log")));
+    code.map(|c| c == 0)
+}
+
 fn mac_install(start: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let home = crate::home();
+    std::fs::create_dir_all(home.join("logs")).map_err(|e| format!("cannot create its logs: {e}"))?;
+    if start && background_may_write(&exe, &home, &session()?) == Some(false) {
+        let (home_s, exe_s) = (home.display().to_string(), exe.display().to_string());
+        return Err(crate::problems::say("mac-background-denied", &[("home", &home_s), ("exe", &exe_s)]).lines());
+    }
     let dir = agents_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    std::fs::create_dir_all(home.join("logs")).map_err(|e| format!("cannot create its logs: {e}"))?;
     for (label, args) in LABELS {
         let path = dir.join(format!("{label}.plist"));
         std::fs::write(&path, plist(label, &exe, args, &home)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -383,6 +428,8 @@ pub fn detach(exe: &Path, what: &[&str], home: &Path, log: &str) -> Result<(), S
         .map_err(|e| format!("cannot open its log: {e}"))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     cmd.stdout(out).stderr(err);
+    // Or it holds open whatever this one's output is read through.
+    crate::lifetime::keep_our_handles();
     cmd.spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
 }
 
@@ -437,6 +484,8 @@ mod tests {
         assert!(kept.contains("<key>RunAtLoad</key>") && kept.contains("<key>KeepAlive</key>"));
         let log = home.join("logs").join("com.dscp.coordinator.log");
         assert!(kept.contains(MARK) && kept.contains(&*log.to_string_lossy()));
+        // The program opens its log, not launchd, which macOS keeps off an external drive.
+        assert!(kept.contains("<key>DSCP_LOG_TO</key>") && !kept.contains("StandardOutPath"));
         let nightly = plist("com.dscp.coordinator-backup", exe, &["coordinator", "backup"], home);
         assert!(nightly.contains("<key>Hour</key><integer>3</integer>") && !nightly.contains("KeepAlive"));
         let hourly = plist("com.dscp.coordinator-snapshot", exe, &["coordinator", "snapshot"], home);
@@ -454,6 +503,15 @@ mod tests {
             r#""C:\Users\a b\AppData\Local\Programs\dscp\dscp-worker.exe" agent --detach --home "C:\Users\a b\.dscp""#
         );
         assert!(run_value(exe, &["coordinator", "keep"], home).contains(" coordinator keep --detach --home "));
+    }
+
+    #[test]
+    fn launchds_last_exit_is_read_from_what_it_prints() {
+        // A MacBook Air's coordinator, its home on a USB disk (2026-11-07).
+        let printed = "\tstate = spawn scheduled\n\truns = 35\n\tlast exit code = 78: EX_CONFIG\n";
+        assert_eq!(last_exit(printed), Some(78));
+        assert_eq!(last_exit("\tlast exit code = 0\n"), Some(0));
+        assert_eq!(last_exit("\tstate = running\n"), None, "not ended yet");
     }
 
     #[test]

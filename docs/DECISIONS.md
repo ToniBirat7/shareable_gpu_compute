@@ -589,7 +589,10 @@ Two consequences follow:
 - The task runs as **"Run only when user is logged on"**. The other option is Session 0. This is one checkbox, and ticking it silently undoes everything above.
 - Restart on failure, and a start delay so the task does not race the NVIDIA driver at logon.
 - Visible and removable without the installer: `schtasks /query /tn DSCP-Worker`, `schtasks /delete /tn DSCP-Worker`. Documented in the same place as the install command, not buried.
-- Per-user install under `%LOCALAPPDATA%`, no administrator, matching Ollama. An install that needs admin is an install a student cannot do on a managed laptop.
+- ~~Per-user install under `%LOCALAPPDATA%`, no administrator, matching Ollama. An install that needs admin is an install a student cannot do on a managed laptop.~~
+  **Amended 2026-11-07 (owner, U41):** the desktop app's installer is per machine, administrator once, because that one step opens the inbound firewall rule (TCP 47599-47620, UDP 47615 and 5353, `desktop/src-tauri/windows/hooks.nsh`) without which a Public-profile network blocks the stage that listens (D28).
+  The one-line `install.ps1` stays per user with no administrator, so a student on a managed laptop still has a way in; such a machine dials out and lends without being listened to.
+  The agent still starts per user at logon, so D18's guards keep the interactive session.
 
 **Revisit if:** NVIDIA documents Session 0 CUDA under WDDM as supported *and* a Tier 1 Windows deployment actually needs unattended operation that auto-logon cannot provide. Both, not either - the window station limit on D18 is independent of NVIDIA and does not move.
 
