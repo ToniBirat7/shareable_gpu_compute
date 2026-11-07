@@ -46,6 +46,16 @@ DSCP's split of a model across consumer cards is the part they do not do, and D2
 | G8 | the owner of a pool | The zero-setup test with a real stranger on a wiped machine | people and a second machine |
 | G9 | anyone reading the code | CI has never run; no public issue path | owner's decision (runner minutes), then code |
 
+Where each stands on 2026-11-07 evening:
+
+- G1: releases are public at ToniBirat7/dscp from 0.12.10 on (the owner's word, 2026-11-07).
+- G2: the code is merged and in 0.12.10 (round 7 green on the GPU); the second dry run is next.
+- G3 and G4: D40 decides them, NVIDIA only on every OS. Windows and macOS have release binaries, installers, start at login and the guards, run on CI runners; a Mac lends no GPU by design. Left: a real Windows laptop with a card (PLATFORMS step 8).
+- G5: done, `claude/first-hour`, merged.
+- G6: Hermes-2-Pro-Mistral-7B is on node-a; with the owner's word (2026-11-07) node-c is fetching its copy to `~/.dscp/models`, and a worker there is next.
+- G7: tools and `/v1/completions` merged; an unmodified `openai` client's tool loop passed 5 of 5 on the GPU (`scripts/ops/serve_check.py`). Image input is left.
+- G8 and G9: CI runs by hand on Linux, Windows and macOS; the stranger test needs a person.
+
 ## 4. Decisions only the owner can take
 
 **Answered 2026-11-07:**
