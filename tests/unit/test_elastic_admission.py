@@ -53,6 +53,12 @@ def _fresh_clock(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "CLOCK", time.monotonic() - 120.0)
 
 
+# Registrations happen at `CLOCK - 300`, where the heartbeats start, never at
+# 0.0: on a runner booted minutes ago `CLOCK - 300` is negative, so a machine
+# registered at 0.0 then heard from "earlier" read as dead, and two tests here
+# failed on CI twice and never on a laptop up for days (2026-11-07).
+
+
 def model(layers: int = 8, layer_gb: float = 1.2) -> ModelProfile:
     n = int(layer_gb * GB)
     return ModelProfile(
@@ -77,7 +83,7 @@ def pool(n: int, upto: float = CLOCK) -> tuple[WorkerRegistry, list[str]]:
         reg.register(
             WorkerReport(node_id=node, tier=1, vram_free_gb=8.0, tflops=12.7,
                          host=f"192.168.10.{10 + i}"),
-            at=0.0,
+            at=CLOCK - 300.0,
         )
     beat(reg, ids, upto)
     for a in ids:
@@ -247,6 +253,12 @@ def test_a_whole_job_plan_forgets_the_old_plans_group_resume_points(running_two_
     job.resume_step = 1420
     job.state = JobState.HIBERNATING
 
+    # The pool is alive when the job wakes. Without these beats the machines
+    # were "healthy" at CLOCK + 600 only because their first interval, from a
+    # registration at 0.0 to a heartbeat at CLOCK - 270, was hours long and
+    # swamped the detector's variance; on a runner booted minutes ago it was
+    # negative and every machine read as draining.
+    beat(reg, [v.report.node_id for v in reg.snapshot()], upto=CLOCK + 600.0, start=CLOCK + 120.0)
     woke = q.plan(job, now=CLOCK + 600.0, soft=True)
     assert woke.state is JobState.PLANNED
     assert {a.resume_step for a in assignments_for_plan(job, reg)} == {1420}
@@ -509,7 +521,7 @@ def test_a_lora_on_one_anchor_syncs_alone_and_takes_on_a_laptop(tmp_path):
     nodes = {"lab0": 1, "lap0": 2, "lap1": 2}
     for i, (node, tier) in enumerate(nodes.items()):
         reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=8.0, tflops=12.7,
-                                  host=f"192.168.10.{10 + i}"), at=0.0)
+                                  host=f"192.168.10.{10 + i}"), at=CLOCK - 300.0)
     beat(reg, list(nodes), CLOCK)
     for a in nodes:
         for b in nodes:
@@ -540,7 +552,7 @@ def test_admission_clears_obsolete_tier1_group_limit_warning(tmp_path):
     nodes = {"lab0": 1, "lap0": 2}
     for i, (node, tier) in enumerate(nodes.items()):
         reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=8.0, tflops=12.7,
-                                  host=f"192.168.10.{10 + i}"), at=0.0)
+                                  host=f"192.168.10.{10 + i}"), at=CLOCK - 300.0)
     beat(reg, list(nodes), CLOCK)
     reg.record_link("lab0", "lap0", 25.0)
     reg.record_link("lap0", "lab0", 25.0)

@@ -194,12 +194,12 @@ def test_an_all_wifi_pool_plans_exactly_as_it_did():
 # ───────────── a probe that collided with another (netns_switch, 2026-09-30) ─────────────
 
 
-def _registry_with(*nodes):
+def _registry_with(*nodes, at=None):
     from daemon.node.workers import WorkerRegistry, WorkerReport
 
     reg = WorkerRegistry()
     for n in nodes:
-        reg.register(WorkerReport(node_id=n, tier=1, vram_free_gb=8, vram_total_gb=8, tflops=10))
+        reg.register(WorkerReport(node_id=n, tier=1, vram_free_gb=8, vram_total_gb=8, tflops=10), at=at)
     return reg
 
 
@@ -217,7 +217,9 @@ def test_a_lower_measurement_does_not_replace_a_recent_best():
 
 
 def test_a_slow_wired_path_is_measured_again_at_the_next_round():
-    reg = _registry_with("a", "b", "c")
+    # Registered on the test's clock: registered on the real one, a runner up
+    # for less than 1000 s read every peer as silent for 1061 s and due to none.
+    reg = _registry_with("a", "b", "c", at=1000.0)
     reg.record_link("a", "b", 29.0, via_kind="wired", at=1000.0)
     reg.record_link("a", "c", 118.0, via_kind="wired", at=1000.0)
     due = lambda t: sorted(r.node_id for r in reg.probe_targets("a", now=t))  # noqa: E731
