@@ -6,6 +6,11 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+
+**0.12.11 is built, signed and verified, not yet public** (tag `v0.12.11` at `1ea03518`; `dist/` and `dscp/releases/v0.12.11` on New Volume; `verify.sh --fast` 12 of 12; carries W30, I21, I22, uplink placement and the Mac fixes).
+Publishing it is the owner's step: `cd dist && gh release create v0.12.11 <the eleven files> --repo ToniBirat7/dscp --title v0.12.11 --notes-file ../.convo/release-0.12.11-notes.md` (the line `release.sh` printed, with the notes file).
+The pilot pool runs it already: node-c's `dscp-pilot-coordinator` restarted on 0.12.11 (idle), and the pilot worker binaries on node-c and node-a are 0.12.11 (both units stopped).
+node-c's standing `dscp-worker.service` is a different, older pool (worker 0.10.1 with `dscp-orchestrator.service` from a source checkout) and was left alone: upgrading its worker alone would be refused by its orchestrator.
 The direction is real users (`research/REAL_USERS_2026-11.md`) on every OS with NVIDIA cards only (D40, `research/PLATFORMS_2026-11.md`), and the owner's next question is every other GPU (`research/HETEROGENEOUS_COMPUTE_2026-11.md`, a proposed D41).
 On 2026-11-07 round 7 passed on the GPU, seven branches merged to master (uplink-placement last, after `netns_pilot` 11 of 11), 0.12.10 was cut and published at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp) (the public repository holds only the signed binaries, the installers and a README), CI ran green on the Windows and macOS runners at `e9ef9ecb` and pytest 2397 on master, and the owner's Mac (M4, 16 GB, everything under `/Volumes/Mac/dscp`) installed, ran `doctor` (LENDS NO GPU), held a pool by hand and under launchd, and ran DSCP's stage code on MPS.
 
