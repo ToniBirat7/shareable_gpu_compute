@@ -64,11 +64,16 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 17] = [
+        let used: [(&str, &[(&str, &str)]); 25] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
             ("device-refused", &[("name", "lab0")]),
+            ("join-link-bad", &[("why", "that join link is incomplete; copy the whole of it")]),
+            ("join-unanswered", &[("tried", "  http://10.0.0.5:47615: unreachable"), ("port", "47615")]),
+            ("join-invitation-expired", &[]),
+            ("join-name-taken", &[("first", "lab0"), ("second", "lab0-3f2a")]),
+            ("not-joined", &[("so", "there is nothing to follow")]),
             ("register-refused", &[("why", "401")]),
             ("job-start-failed", &[("job", "j1"), ("why", "no runtime at ~/.dscp/runtime")]),
             ("pairing-refused", &[("why", "no identity")]),
@@ -77,6 +82,9 @@ mod tests {
             ("links-unsealed", &[]),
             ("runtime-building", &[]),
             ("runtime-failed", &[("why", "no route to download.pytorch.org")]),
+            ("runtime-no-room", &[("free", "3.1 GB"), ("need", "12 GB")]),
+            ("storage-job-running", &[("pid", "4242")]),
+            ("storage-agent-running", &[("pid", "4242")]),
             ("runtime-behind", &[("have", "torch 2.12.1 (this release pins 2.13.0)"), ("why", "the disk filled up")]),
             ("behind-nat", &[("seen", "203.0.113.9")]),
             ("wsl-nat", &[]),

@@ -916,12 +916,12 @@ mod tests {
     fn a_failed_join_says_what_the_worker_said() {
         // The whole of what follows `FAIL:`, every address and its reason with
         // it: the lines above it are what a person never sees (U40).
-        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: unreachable\n<3>\nFAIL: none of the \
+        let out = "=== joining a pool ===\n  http://10.0.0.1:47615: unreachable\n<3>\nFAIL: None of the \
                    link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\nIs this \
                    machine on the same network as the coordinator?\n";
         assert_eq!(
             join_failure(out),
-            "none of the link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\n\
+            "None of the link's addresses answered as its pool:\n  http://10.0.0.1:47615: unreachable\n\
              Is this machine on the same network as the coordinator?"
         );
         assert_eq!(join_failure("usage: dscp join <link>"), "usage: dscp join <link>");

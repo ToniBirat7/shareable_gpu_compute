@@ -412,7 +412,7 @@ function FreeSpace({ local }: { local: LocalStatus }) {
         {asking ? "Delete the downloaded models and datasets? A run fetches them again when it needs them."
           : waiting ? "Asked the worker to free them."
           : failed ? <span className="text-[var(--crit)] [overflow-wrap:anywhere]">Not asked: {failed}</span>
-          : said?.error ? <span className="text-[var(--crit)]">Not freed: {said.error}</span>
+          : said?.error ? <span className="whitespace-pre-line text-[var(--crit)]">Not freed: {said.error}</span>
           : said ? `Freed ${size(said.bytes)} ${ago(Math.max(0, now - said.at))}.`
           : busy ? "Downloads can be freed once the run using them ends."
           : "Models and datasets this machine downloaded, fetched again when a run needs them."}
