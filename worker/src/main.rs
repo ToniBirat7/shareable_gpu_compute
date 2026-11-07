@@ -1549,6 +1549,39 @@ fn add_locked(py: &Path, spec: &str, tmp: &Path) -> Result<(), String> {
     }
 }
 
+/// Bring a runtime built before its lock to the lock, torch left alone (S14).
+///
+/// The lock reached only runtimes built after it: node-a's of August held
+/// `huggingface-hub` 1.28.0 while the lock and node-c held 1.33.0, and S14 is
+/// that two machines of one pool hold the same packages. From the installed
+/// metadata, which imports nothing; only what differs is downloaded.
+fn align_runtime(py: &Path) {
+    let Some(lock) = locks::runtime(&torch_index().0).map(|l| l.without_torch()) else {
+        return;
+    };
+    let listed = Command::new(py)
+        .args([
+            "-c",
+            "import importlib.metadata as m\nfor d in m.distributions(): print(d.metadata['Name'], d.version)",
+        ])
+        .stderr(Stdio::null())
+        .output();
+    let Ok(listed) = listed else { return };
+    let off = locks::drift(&String::from_utf8_lossy(&listed.stdout), &lock);
+    if off.is_empty() {
+        return;
+    }
+    println!("  runtime          : {} package(s) off the lock ({}); bringing them to it", off.len(), off.join("; "));
+    let tmp = home().join("tmp");
+    let done = std::fs::create_dir_all(&tmp)
+        .map_err(|e| e.to_string())
+        .and_then(|()| locks::install(py, &lock, "align.lock.txt", locks::PYPI, &tmp));
+    match done {
+        Ok(()) => println!("  runtime          : on the lock"),
+        Err(e) => eprintln!("  runtime          : left as it was ({e})"),
+    }
+}
+
 /// Add the cipher to a runtime that is otherwise whole, in place.
 fn add_cipher(py: &Path) -> Result<(), String> {
     let tmp = home().join("tmp");
@@ -1595,6 +1628,7 @@ fn add_datasets(py: &Path) {
 /// Then the package an `hf:` dataset is streamed with, which a runtime built
 /// before 2026-10-08 lacks: on the same thread, so two pips never write one
 /// runtime at once. Without it such a job fails on this machine and says why.
+/// And a runtime built before the locks is brought to them (`align_runtime`).
 fn watch_seal() {
     thread::spawn(|| {
         let py = python_path();
@@ -1603,6 +1637,7 @@ fn watch_seal() {
             return;
         }
         add_datasets(&py);
+        align_runtime(&py);
         if can_seal(&py) {
             status::clear("links-unsealed");
             return;
@@ -2177,6 +2212,7 @@ fn provision_from(pool: Option<&str>) -> Result<(), String> {
     let py = python_path();
     if py.exists() && runtime_ready(&py, want_gpu) {
         println!("  runtime already provisioned");
+        align_runtime(&py);
         if !can_seal(&py) {
             println!("  adding the cipher its links are sealed with");
             add_cipher(&py)?;

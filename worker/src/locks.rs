@@ -84,8 +84,27 @@ pub fn install(py: &Path, lock: &str, name: &str, index: &str, tmp: &Path) -> Re
     done
 }
 
+/// Installed packages whose version is not the one `lock` holds, as
+/// "name have, locked want". `installed` is "name version" per line.
+///
+/// Only what is installed is compared: a requirement whose marker excludes
+/// this machine (`colorama` off Windows) is absent by design, and one that is
+/// missing for real is the import probes' to find.
+pub fn drift(installed: &str, lock: &str) -> Vec<String> {
+    let norm = |n: &str| n.to_ascii_lowercase().replace(['_', '.'], "-");
+    let want: Vec<(String, String)> = pins(lock).into_iter().map(|(n, v)| (norm(&n), v)).collect();
+    installed
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter_map(|(name, have)| {
+            let name = norm(name.trim());
+            let (_, locked) = want.iter().find(|(n, _)| *n == name)?;
+            (have.trim() != locked).then(|| format!("{name} {}, locked {locked}", have.trim()))
+        })
+        .collect()
+}
+
 /// `name==version` lines of a lock, markers dropped.
-#[cfg(test)]
 fn pins(lock: &str) -> Vec<(String, String)> {
     lock.lines()
         .filter(|l| !l.is_empty() && !l.starts_with([' ', '#']))
@@ -207,6 +226,18 @@ mod tests {
             assert!(repair.lines().all(|l| r.full.lines().any(|f| f == l)), "{ix}");
             assert!(repair.contains("--hash=sha256:"));
         }
+    }
+
+    #[test]
+    fn drift_names_what_differs_from_the_lock_and_nothing_absent() {
+        let lock = runtime("cu129").unwrap().without_torch();
+        let hub = pins(&lock).into_iter().find(|(n, _)| n == "huggingface-hub").unwrap().1;
+        let tf = crate::TRANSFORMERS_VERSION;
+        // node-a's runtime of 2026-11-07, as importlib.metadata spells it.
+        let installed = format!("huggingface_hub 1.28.0\ntransformers {tf}\ntorch 2.13.0+cu129\nsomething-else 1.0\n");
+        assert_eq!(drift(&installed, &lock), vec![format!("huggingface-hub 1.28.0, locked {hub}")]);
+        assert!(drift(&format!("huggingface_hub {hub}\ntransformers {tf}\n"), &lock).is_empty());
+        assert!(drift("", &lock).is_empty(), "absent is not drift");
     }
 
     #[test]
