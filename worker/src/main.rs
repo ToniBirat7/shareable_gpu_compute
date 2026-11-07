@@ -2997,6 +2997,11 @@ fn agent() -> Result<(), String> {
                         "\n  {job} stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
                         guards.verdict().map(|v| v.reason).unwrap_or_default(),
                     ),
+                    // Stopped with the agent, as an evaluation is: the trainer
+                    // exits on the signal it was sent, and the pool resumes
+                    // the stage elsewhere (netns_pilot 2026-11-08 logged each
+                    // planned shutdown as "failed").
+                    Err(e) if shutting_down() => println!("\n  {job} stopped with the agent ({e})"),
                     Err(e) => {
                         error!("\n  {job} failed: {e}\n  waiting for the next");
                         if e.contains("No space left on device") || e.contains("os error 28") {
