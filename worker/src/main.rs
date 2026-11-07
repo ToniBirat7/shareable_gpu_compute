@@ -950,6 +950,19 @@ fn local_model_dir_in(root: &std::path::Path, model_name: &str) -> PathBuf {
 /// `doctor` checks the same number, so the two cannot disagree about a machine.
 const PROVISION_MIN_GB: f64 = 12.0;
 
+/// `runtime-no-room` when the disk under the runtime has less than a staged
+/// build needs, else None. Its own problem rather than `runtime-failed`'s
+/// reason: the app can free space itself (`free-space`), and the remedy a
+/// person can take is `storage`, not an environment variable an app user never
+/// sees (AG-3's walkthrough, BACKLOG S25).
+fn runtime_room(free_gb: Option<f64>) -> Option<problems::Problem> {
+    let free = free_gb.filter(|f| *f < PROVISION_MIN_GB)?;
+    Some(problems::say(
+        "runtime-no-room",
+        &[("free", &format!("{free:.1} GB")), ("need", &format!("{PROVISION_MIN_GB:.0} GB"))],
+    ))
+}
+
 /// How often an agent measures its own folders. Walking them is a second or
 /// two of disk on a machine with a runtime installed; what they hold changes
 /// when a model or a dataset arrives, which is minutes apart at most.
@@ -1986,17 +1999,8 @@ fn provision_from(pool: Option<&str>) -> Result<(), String> {
     // starting rather than after filling the disk, because the machine this
     // runs on is somebody's laptop and D15 spends the rest of its time keeping
     // models off it.
-    if let Some((free, _)) = disk_free_gb(&runtime) {
-        if free < PROVISION_MIN_GB {
-            return Err(format!(
-                "{:.1} GB free at {}, and a staged build needs room for the new \
-                 runtime alongside the old one - about {PROVISION_MIN_GB:.0} GB for a CUDA install. \
-                 Free some space, or point DSCP_HOME at a larger disk.\n\
-                 Nothing has been changed.",
-                free,
-                runtime.display()
-            ));
-        }
+    if let Some(short) = runtime_room(disk_free_gb(&runtime).map(|(free, _)| free)) {
+        return Err(short.lines());
     }
 
     println!("  torch index {index}\n    ({why})");
@@ -2364,11 +2368,7 @@ fn agent() -> Result<(), String> {
     let base = match (std::env::var("DSCP_ORCHESTRATOR"), &joined) {
         (Ok(base), _) => base,
         (Err(_), Some(j)) => find_pool(j),
-        (Err(_), None) => {
-            return Err("this machine has not joined a pool. Ask whoever runs one for a join \
-                        link, then: dscp join <link>"
-                .into())
-        }
+        (Err(_), None) => return Err(pool::not_joined("there is no pool for this machine to lend its card to")),
     };
     let node_id = std::env::var("DSCP_NODE_ID")
         .ok()
@@ -2455,8 +2455,17 @@ fn agent() -> Result<(), String> {
             failures += 1;
             let wait = build_backoff(failures);
             error!("  runtime build failed ({e}); trying again in {} min", wait.as_secs() / 60);
-            let why = format!("{e}; it tries again in {} min", wait.as_secs() / 60);
-            status::raise(problems::say("runtime-failed", &[("why", &why)]));
+            match runtime_room(disk_free_gb(&home().join("runtime")).map(|(free, _)| free)) {
+                Some(short) => {
+                    status::clear("runtime-failed");
+                    status::raise(short);
+                }
+                None => {
+                    let why = format!("{e}; it tries again in {} min", wait.as_secs() / 60);
+                    status::clear("runtime-no-room");
+                    status::raise(problems::say("runtime-failed", &[("why", &why)]));
+                }
+            }
             for second in 1..=wait.as_secs() {
                 if shutting_down() {
                     status::update(|s| s.stopped = true);
@@ -2470,6 +2479,7 @@ fn agent() -> Result<(), String> {
             continue;
         }
         status::clear("runtime-failed");
+        status::clear("runtime-no-room");
         status::clear("runtime-behind");
         break;
     }
@@ -5535,6 +5545,18 @@ mod unfinished_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_too_small_for_the_runtime_says_so_with_the_app_s_free_space_button() {
+        let short = runtime_room(Some(3.1)).expect("3 GB is short of a staged build");
+        assert_eq!(short.code, "runtime-no-room");
+        assert_eq!(short.action, "free-space");
+        assert!(short.sentence.contains("3.1 GB") && short.sentence.contains("12 GB"), "{}", short.sentence);
+        assert!(short.remedy.contains("dscp storage move"), "{}", short.remedy);
+        assert!(runtime_room(Some(40.0)).is_none());
+        // A disk this program cannot measure is not called full.
+        assert!(runtime_room(None).is_none());
+    }
 
     #[test]
     fn a_hub_id_finds_the_copy_kept_under_its_basename() {

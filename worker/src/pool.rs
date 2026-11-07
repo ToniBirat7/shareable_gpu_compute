@@ -495,7 +495,7 @@ fn following(home: &Path) -> Option<String> {
 /// elect anybody, and `takeover` is a person's word; this is the same word on
 /// a second machine. Kept until `dscp follow off`.
 pub fn follow(home: &Path, args: &[String]) -> Result<(), String> {
-    load(home).ok_or("this machine has not joined a pool, so there is nothing to follow")?;
+    load(home).ok_or_else(|| not_joined("there is nothing to follow"))?;
     let usage = "usage: dscp follow <machine>|off, a machine by the name the pool shows it by";
     let name = args.first().ok_or(usage)?;
     if name == "off" {
@@ -630,18 +630,17 @@ fn claim_base(at: &str) -> String {
     }
 }
 
+/// What a command that needs a pool says on a machine that has none.
+pub fn not_joined(so: &str) -> String {
+    crate::problems::say("not-joined", &[("so", so)]).lines()
+}
+
 /// Why a link was not followed, with every address it names and what each
 /// did. The lines printed as they were tried are lost to anything that keeps
 /// only the error, which is all the desktop app shows a person (U40).
 fn unanswered(tried: &[String]) -> String {
-    format!(
-        "none of the link's addresses answered as its pool:\n{}\nIs this machine on the same \
-         network as the coordinator, is the coordinator running, and does a firewall on its \
-         machine let TCP {PORT} in? (`dscp coordinator invite` there prints the command that \
-         opens it.)",
-        tried.join("\n"),
-        PORT = crate::coordinator::PORT,
-    )
+    let port = crate::coordinator::PORT.to_string();
+    crate::problems::say("join-unanswered", &[("tried", &tried.join("\n")), ("port", &port)]).lines()
 }
 
 /// Turn a code read off a screen into the link it stands for.
@@ -864,7 +863,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
     let home = crate::home();
 
     let link = if given.contains(LINK_PREFIX) {
-        parse_link(&given)?
+        parse_link(&given).map_err(|why| crate::problems::say("join-link-bad", &[("why", &why)]).lines())?
     } else {
         let at = match at {
             Some(at) => at,
@@ -952,16 +951,12 @@ pub fn join(args: &[String]) -> Result<(), String> {
                 break;
             }
             409 => println!("  another machine here is already called {node_id}"),
-            401 => {
-                return Err("the invitation in that link has expired, or was not made by this pool. \
-                            Ask whoever runs the pool for a fresh one."
-                    .into())
-            }
+            401 => return Err(crate::problems::say("join-invitation-expired", &[]).lines()),
             other => return Err(format!("the pool refused this machine ({other})")),
         }
     }
     let (node_id, tier) = enrolled.ok_or_else(|| {
-        format!("both {} and {} are taken in this pool; choose one with --name", candidates[0], candidates[1])
+        crate::problems::say("join-name-taken", &[("first", &candidates[0]), ("second", &candidates[1])]).lines()
     })?;
 
     // The address that worked first, then the rest: a laptop that moves from
@@ -1073,6 +1068,24 @@ mod tests {
         assert!(said.contains("http://100.64.0.2:47615: it is another pool"));
         // A coordinator installed by curl opened nothing in its firewall.
         assert!(said.contains("firewall") && said.contains("TCP 47615"), "{said}");
+        assert!(
+            said.ends_with("-> on the coordinator's machine, dscp coordinator invite prints the command that opens it")
+        );
+    }
+
+    #[test]
+    fn a_refused_join_is_a_problem_with_its_remedy() {
+        // What the terminal, the app's join screen and the page all say: the
+        // catalogue's sentence and the one thing to do (G5).
+        let bad = join(&["https://pool.example/join#dscp1,p=abc".into()]).unwrap_err();
+        assert!(bad.starts_with("That is not a whole join link: that join link is incomplete"), "{bad}");
+        assert!(bad.contains("-> copy the whole link again"), "{bad}");
+        let none = not_joined("there is nothing to follow");
+        assert!(none.starts_with("This machine has not joined a pool, so there is nothing to follow."), "{none}");
+        assert!(none.contains("-> dscp join <link>"), "{none}");
+        let home = std::env::temp_dir().join(format!("dscp-unjoined-{}", std::process::id()));
+        assert_eq!(follow(&home, &["lab0".into()]).unwrap_err(), none);
+        assert!(crate::takeover::run(&home, &[]).unwrap_err().starts_with("This machine has not joined a pool"));
     }
 
     #[test]

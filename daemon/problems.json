@@ -88,10 +88,52 @@
     "remedy": "dscp provision",
     "action": "restart-worker"
   },
+  "runtime-no-room": {
+    "kind": "one-action",
+    "sentence": "{free} is free on the disk this program keeps its files on, and installing what it trains with needs about {need} there while the new copy is checked beside the old. Nothing has been changed; it tries again by itself.",
+    "remedy": "dscp storage clear, or dscp storage move <a folder on a larger disk>",
+    "action": "free-space"
+  },
+  "storage-job-running": {
+    "kind": "one-action",
+    "sentence": "A job is running on this machine (agent {pid}) and holds these files, so nothing was cleared.",
+    "remedy": "clear them when the job has finished; dscp status says when"
+  },
+  "storage-agent-running": {
+    "kind": "one-action",
+    "sentence": "This program is running here (agent {pid}), and its files cannot move under it, so nothing was moved.",
+    "remedy": "Quit in the app, or stop the agent, then move again; it starts from the new place"
+  },
   "device-refused": {
     "kind": "one-action",
     "sentence": "The owner of this pool has refused this machine. It is not in the pool, and it is not let back in until they say so.",
     "remedy": "Ask the pool's owner. On their machine: dscp coordinator admit {name}"
+  },
+  "join-link-bad": {
+    "kind": "one-action",
+    "sentence": "That is not a whole join link: {why}. Nothing was changed on this machine.",
+    "remedy": "copy the whole link again, or ask whoever runs the pool for a fresh one"
+  },
+  "join-unanswered": {
+    "kind": "one-action",
+    "sentence": "None of the link's addresses answered as its pool:\n{tried}\nThis machine is on another network than the coordinator, the coordinator is not running, or a firewall on its machine keeps TCP {port} out.",
+    "remedy": "on the coordinator's machine, dscp coordinator invite prints the command that opens it"
+  },
+  "join-invitation-expired": {
+    "kind": "one-action",
+    "sentence": "The invitation in that link has expired, or was not made by this pool.",
+    "remedy": "ask whoever runs the pool for a fresh link"
+  },
+  "join-name-taken": {
+    "kind": "one-action",
+    "sentence": "Both {first} and {second} are taken in this pool.",
+    "remedy": "dscp join <the link> --name <another name>"
+  },
+  "not-joined": {
+    "kind": "one-action",
+    "sentence": "This machine has not joined a pool, so {so}.",
+    "remedy": "dscp join <link>, with a link from whoever runs the pool",
+    "action": "join"
   },
   "joiner-version": {
     "kind": "one-action",

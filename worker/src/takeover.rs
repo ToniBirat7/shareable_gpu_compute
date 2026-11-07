@@ -151,7 +151,7 @@ pub fn prepare(home: &Path, joined: &Joined, now: u64) -> Result<Tally, String> 
 
 /// `args` are the coordinator's own, as `dscp coordinator` takes them.
 pub fn run(home: &Path, args: &[String]) -> Result<(), String> {
-    let joined = crate::pool::load(home).ok_or("this machine has not joined a pool, so it has none to take over")?;
+    let joined = crate::pool::load(home).ok_or_else(|| crate::pool::not_joined("it has none to take over"))?;
     let name = if joined.name.is_empty() { &joined.pool_id } else { &joined.name };
     if !took_over(home) {
         // A pool that still answers has a coordinator, whoever it is.
