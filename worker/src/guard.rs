@@ -682,6 +682,8 @@ pub fn gpu_from(text: &str) -> Option<Gpu> {
 /// includes a headless lab machine, where there is no session and so nothing to
 /// yield to. `None` is "there is a session and it will not tell us", which is a
 /// missing signal, not a negative one, and never fires the guard.
+// On Windows the first block answers, and what follows is the rest's.
+#[cfg_attr(windows, allow(unreachable_code))]
 pub fn fullscreen() -> Option<bool> {
     // Windows says it in one call, for the session the agent runs in (it
     // starts at login, in that person's session).
