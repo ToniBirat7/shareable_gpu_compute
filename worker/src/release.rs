@@ -50,7 +50,9 @@ use sha2::{Digest, Sha256};
 /// a student rather than by the build.
 const PUBKEY_HEX: &str = include_str!("../release-key.hex");
 
-const REPO: &str = "ToniBirat7/shareable_gpu_compute";
+/// The public repository that holds only the signed releases and the installer;
+/// the source stays private until D36's conditions hold (the owner, 2026-11-07).
+const REPO: &str = "ToniBirat7/dscp";
 /// The release asset built for the platform this binary runs on, named as
 /// `install.sh` and `release.sh` name it. `None` off Linux, where no release is
 /// built yet: a Windows or macOS build that fetched the one asset there is

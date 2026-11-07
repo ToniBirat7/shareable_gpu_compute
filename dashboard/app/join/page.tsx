@@ -34,8 +34,7 @@ import { rememberDevice, V1 } from "@/lib/orchestrator";
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 const INSTALL =
-  "curl -fsSL https://raw.githubusercontent.com/ToniBirat7/" +
-  "shareable_gpu_compute/master/scripts/install.sh | sh";
+  "curl -fsSL https://github.com/ToniBirat7/dscp/releases/latest/download/install.sh | sh";
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
