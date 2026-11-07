@@ -5,3 +5,5 @@
 6e66fe9776429657fe8a0d1f0da5ce9ceb269184:worker/src/pool.rs:generic-api-key:411
 # Prose: "bytes per vocab entry per token across SmolLM2-135M, ...".
 4667b8c87b1c83191c47bff7c5b76abadeadc7ad:daemon/models/profiler.py:generic-api-key:372
+# The enrolment value of the chaos harness's namespace pool, a counting placeholder.
+f80614d33fb168009e0b6dbfecd07f66564d9d16:scripts/ops/netns_chaos.py:generic-api-key:36
