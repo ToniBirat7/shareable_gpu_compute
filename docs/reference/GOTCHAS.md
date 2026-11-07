@@ -74,6 +74,9 @@ CLAUDE.md keeps a one-line form of the ones every session needs; these are the f
 - Pydantic models used as FastAPI body params must be module level.
 - `DSCP_LOAD_MODEL=0` skips GPU load in tests.
 
+- **A worker's first minute must cost nothing that waits on the network.** `register()` used to end with the cable search (every wired address the coordinator advertises, 3 s each): from a machine on a tunnel that is 174 s with no "registered" and no heartbeat, the detector reads 80 s of it as suspect, and a served job planned meanwhile is re-planned onto one machine and rejected (W30, 2026-11-07). Anything slow goes on its own thread after the heartbeat starts; a netns pool never shows this because every address there answers.
+- **A test that mixes its own clock with the registry's real one passes on a laptop up for days and fails on a runner booted minutes ago**: `time.monotonic()` is small there, so a registration at 0.0 followed by heartbeats at `CLOCK - 300` (negative) reads as dead, and a registration on the real clock reads as silent at the test's 1061 s. Register and beat on one clock, and beat up to the real now where admission asks the registry itself (`try_admit_group`). Reproduce with a pytest plugin that offsets `time.monotonic` to start at 250 s.
+
 ## Older entries
 
 - `uv sync` resolves PyTorch CUDA 12.4 automatically on Linux via `[tool.uv.sources]`.
