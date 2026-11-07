@@ -974,7 +974,7 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
 
     from daemon.scheduler.jobs import settle_freezes
 
-    assert q.freeze_checkpoint(live, at=5.0) == 20
+    assert q.freeze_checkpoint(live, at=5.0) == 21
     store = q.store
     assert store is not None
     # Under the lock the freeze only links the shards; the merge is settled
@@ -990,7 +990,7 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     # And the worker gets it without the orchestrator holding it.
     got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume")
     assert got.status_code == 200
-    assert got.headers["x-dscp-step"] == "20"
+    assert got.headers["x-dscp-step"] == "21"
     assert len(got.content) == Path(row["path"]).stat().st_size
 
     # Sprint E: and a manifest beside it, saying what the file cannot say about
@@ -1002,7 +1002,7 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
     beside = Path(row["path"]).with_name("resume.manifest.json")
     assert beside.exists(), "the freeze wrote no manifest"
     said = mf.read(beside)
-    assert said["step"] == 20
+    assert said["step"] == 21
     assert said["job_id"] == job["job_id"]
     # It describes the file that was actually written, and is checked against it.
     entries, _ = read_header(Path(row["path"]))
@@ -1043,7 +1043,7 @@ async def test_a_stage_resumes_from_its_own_part_of_the_checkpoint(client, tmp_p
             params={"node_id": node, "step": 20}, content=weights(layers, 1.0),
         )
         assert r.status_code == 200, r.text
-    assert q.freeze_checkpoint(live, at=5.0) == 20
+    assert q.freeze_checkpoint(live, at=5.0) == 21
     settle_freezes(q)
     url = f"/api/v1/jobs/{job['job_id']}/resume"
     whole = await client.get(url)
@@ -1053,15 +1053,15 @@ async def test_a_stage_resumes_from_its_own_part_of_the_checkpoint(client, tmp_p
 
     stage = next(g for g in groups.values() if len(g) > 1)
     for node, layers in stage:
-        got = await client.get(url, params={"node_id": node, "step": 20})
+        got = await client.get(url, params={"node_id": node, "step": 21})
         assert got.status_code == 200, got.text
-        assert got.headers["x-dscp-step"] == "20"
+        assert got.headers["x-dscp-step"] == "21"
         assert got.headers["x-dscp-sha256"] == hashlib.sha256(got.content).hexdigest()
         n = int.from_bytes(got.content[:8], "little")
         names = {k for k in json.loads(got.content[8:8 + n]) if k != "__metadata__"}
         assert names == {key(i, ab) for i in layers for ab in ("A", "B")}, (node, sorted(names))
         assert names < every and len(got.content) < len(whole.content)
-        rest = await client.get(url, params={"node_id": node, "step": 20},
+        rest = await client.get(url, params={"node_id": node, "step": 21},
                                 headers={"range": "bytes=100-"})
         assert rest.status_code == 206 and rest.content == got.content[100:]
         assert rest.headers["x-dscp-sha256"] == got.headers["x-dscp-sha256"]
@@ -1112,10 +1112,10 @@ async def test_a_frozen_checkpoint_holds_the_weights_of_the_step_it_is_labelled(
                 )
                 assert r.status_code == 200, r.text
 
-    assert q.freeze_checkpoint(live, at=5.0) == 59
+    assert q.freeze_checkpoint(live, at=5.0) == 60
     settle_freezes(q)
     held = q.store.resume_path(job["job_id"])
-    assert held is not None and held[1] == 59
+    assert held is not None and held[1] == 60
     tensors, _ = read(Path(held[0]).read_bytes())
     assert {v for t in tensors for v in to_floats(t.data, t.dtype)} == {59.0}
 
@@ -1182,7 +1182,7 @@ async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
         assert r.status_code == 200, r.text
 
     with q.lock:                      # as the dispatcher's pass holds it
-        assert q.freeze_checkpoint(live, at=5.0) == 20
+        assert q.freeze_checkpoint(live, at=5.0) == 21
         q.clear_shards(live)
 
     free: list[bool] = []
@@ -1204,7 +1204,7 @@ async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
     # `/resume` settles what the pass left before it serves.
     got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume")
     assert got.status_code == 200, got.text
-    assert got.headers["x-dscp-step"] == "20"
+    assert got.headers["x-dscp-step"] == "21"
     assert free and all(free), "the merge ran holding the shared lock"
     store = q.store
     assert store is not None
@@ -1449,11 +1449,11 @@ async def test_a_rolled_back_stage_is_served_the_weights_from_before_the_spike(c
     }])
     await checkpoint(40, 2.0)
     [done] = q.rollback_spiked_groups(live)
-    assert done["group"] == gid and done["rewound_to"] == 20
+    assert done["group"] == gid and done["rewound_to"] == 21
 
-    got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume", params={"step": 20})
+    got = await client.get(f"/api/v1/jobs/{job['job_id']}/resume", params={"step": 21})
     assert got.status_code == 200, got.text
-    assert got.headers["x-dscp-step"] == "20"
+    assert got.headers["x-dscp-step"] == "21"
     assert struct.pack("<ff", 1.0, 1.0) in got.content
     assert struct.pack("<ff", 2.0, 2.0) not in got.content, "served the weights that spiked"
 

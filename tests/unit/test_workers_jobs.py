@@ -959,10 +959,10 @@ def test_a_two_group_job_can_be_recovered(tmp_path):
             queue.record_adapter(job, f"g{g}s{i}", shard(layers),
                                  rank=8, alpha=16, targets="q", step=7)
 
-    assert queue.checkpoint_step(job) == 7
-    assert queue.freeze_checkpoint(job) == 7
+    assert queue.checkpoint_step(job) == 8
+    assert queue.freeze_checkpoint(job) == 8
     blob, step = queue.resume_checkpoint(job)
-    assert blob and step == 7
+    assert blob and step == 8
 
 
 def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_path):
@@ -985,10 +985,10 @@ def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_p
             queue.record_adapter(job, node, shard(layers), rank=8, alpha=16,
                                  targets="q", step=7, kind="optimizer")
 
-    assert queue.freeze_checkpoint(job) == 7
+    assert queue.freeze_checkpoint(job) == 8
     blob, step = queue.resume_checkpoint(job, kind="optimizer")
     assert blob, "a multi-group job froze no moments at all"
-    assert step == 7
+    assert step == 8
 
 
 def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path):

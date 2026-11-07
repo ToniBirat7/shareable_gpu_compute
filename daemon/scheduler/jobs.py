@@ -3004,7 +3004,13 @@ class JobQueue:
 
     @guarded
     def checkpoint_step(self, job: Job, before: int | None = None) -> int:
-        """The last step every stage of this job has a shard for, or -1.
+        """The step a resume from this job's checkpoints runs first, or -1.
+
+        **The next step to run, as a sync's is** (T18). A shard is written
+        after its step ran and is labelled with it, and resuming at that label
+        ran the step again; a sync at boundary `b` is the weights before step
+        `b`. So a shard at `s` is a resume at `s + 1`, and every resume point,
+        frozen file and `resume_step` means one thing.
 
         `before` bounds it: the best checkpoint **at or before** that step. A
         rollback needs that and nothing else - see `rollback_spiked_groups` -
@@ -3024,7 +3030,9 @@ class JobQueue:
         # is routinely after the spike a rollback is rewinding past.
         have: dict[str, int] = {}
         for n, rows in self.store.adapter_history(job.job_id).items():
-            usable = [int(r["step"]) for r in rows if before is None or int(r["step"]) <= before]
+            # A shard at `s` resumes at `s + 1`; at or before `before` is that.
+            # One at the spike's own step already took the spiked update.
+            usable = [int(r["step"]) for r in rows if before is None or int(r["step"]) < before]
             if usable:
                 have[n] = usable[0]
         if not job.progress.stages:
@@ -3037,9 +3045,8 @@ class JobQueue:
         best = -1
         for nodes in self.groups(job).values():
             if nodes and all(n in have for n in nodes):
-                at = min(have[n] for n in nodes)
-                if before is None or at <= before:
-                    best = max(best, at)
+                # `have` holds shards at or before `before` already.
+                best = max(best, min(have[n] for n in nodes) + 1)
 
         # A completed outer sync is a checkpoint too, and a better one (#31,
         # #32). The global weights are the state every group agreed on at that
@@ -3201,13 +3208,14 @@ class JobQueue:
         history = self.store.adapter_history(job.job_id)
         picked: dict[str, dict[str, Any]] = {}
         for n in nodes:
-            rows = [r for r in history.get(n, []) if int(r["step"]) <= step]
+            # A shard ran its step; `step` is the one a resume runs first (T18).
+            rows = [r for r in history.get(n, []) if int(r["step"]) < step]
             if not rows:
                 break
             picked[n] = rows[0]
         if nodes and len(picked) == len(nodes) and min(
             int(r["step"]) for r in picked.values()
-        ) == step:
+        ) + 1 == step:
             when = at if at is not None else time.time()
             # Moments only from the same checkpoint as the weights, or none:
             # a later stage's moments over earlier weights is not a resume.
@@ -3318,8 +3326,9 @@ class JobQueue:
         for gid, nodes in sorted(by_group.items()):
             if not nodes:
                 continue
+            # Shards labelled with the step they ran, `step` the next to run.
             common = set.intersection(*(
-                {int(r["step"]) for r in history.get(n, []) if int(r["step"]) <= step}
+                {int(r["step"]) for r in history.get(n, []) if int(r["step"]) < step}
                 for n in nodes
             ))
             if common and max(common) > best:
@@ -3371,11 +3380,12 @@ class JobQueue:
                 )
             else:
                 kinds["optimizer"] = moments
-        self._pend(job, best, when, kinds, chosen=chosen)
+        # Frozen under the step a resume runs first (T18).
+        self._pend(job, best + 1, when, kinds, chosen=chosen)
         # A sync boundary newer than the shards is still the resume point:
         # `/resume` serves the global weights there, and this file stands
         # behind them under its own step.
-        return step if best < step and self._sync_is(job, step) else best
+        return step if best + 1 < step and self._sync_is(job, step) else best + 1
 
     @guarded
     def _sync_is(self, job: Job, step: int) -> bool:
@@ -3602,6 +3612,7 @@ class JobQueue:
             frozen = self.freeze_checkpoint(job)
             if frozen >= 0:
                 return frozen
+            return at_step + 1     # the shard ran `at_step` (T18)
         return at_step
 
     @guarded

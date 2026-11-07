@@ -221,6 +221,11 @@ def shard(layers) -> bytes:
     ])
 
 
+# Where a job resumes from the fixture's shards at step 40: a shard is
+# written after its step ran, so a resume runs the next one (T18).
+RESUMES_AT = 41
+
+
 def running(
     spare: int = 1, checkpoint_at: int | None = 40, now: float = 300.0,
     tokens_per_step: int = 0, serve: bool = False,
@@ -312,6 +317,18 @@ def test_a_dead_trainer_under_a_live_machine_says_so():
     assert "every machine is answering" in job.reason
 
 
+def test_a_resume_from_a_shard_runs_the_step_after_it():
+    """T18. A shard is labelled with the step it ran, and a resume at that
+    label ran the step again: the same batch twice, and a stage paid for it
+    twice. Where a job resumes is the next step, as at a sync."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    silence(reg, ids, gone=nodes[0], upto=900.0)
+    d.tick(now=900.0)
+    assert job.resume_step == 41
+    blob, at = q.resume_checkpoint(job, at_most=job.resume_step)
+    assert blob and at == 41
+
+
 def test_a_lost_machine_restarts_the_job_from_its_checkpoint(client=None):
     """D13 puts recovery ahead of detection. A closed laptop lid should cost the
     steps since the last checkpoint, not the whole run."""
@@ -320,7 +337,7 @@ def test_a_lost_machine_restarts_the_job_from_its_checkpoint(client=None):
     report = d.tick(now=900.0)
     assert job.state is JobState.PLANNED
     assert job.restarts == 1
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
     assert report.recovered and report.recovered[0][0] == job.job_id
     assert nodes[0] not in job.progress.stages
 
@@ -409,7 +426,7 @@ def test_the_resume_point_is_the_lowest_step_every_stage_reached():
              for g in job.plan.groups for s in g.stages}
     q.record_adapter(job, nodes[1], shard(spans[nodes[1]]), rank=8, alpha=16,
                      targets="q_proj,v_proj", step=60, at=300.0)
-    assert q.checkpoint_step(job) == 40
+    assert q.checkpoint_step(job) == RESUMES_AT
 
 
 def test_with_nowhere_else_to_put_the_work_the_job_ends():
@@ -491,7 +508,7 @@ def test_the_replacement_is_told_where_to_pick_up():
     d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
     silence(reg, ids, gone=nodes[0], upto=900.0)
     d.tick(now=900.0)
-    assert all(a.resume_step == 40 for a in assignments_for_plan(job, reg))
+    assert all(a.resume_step == RESUMES_AT for a in assignments_for_plan(job, reg))
 
 
 def test_the_resume_point_is_set_before_the_job_becomes_assignable():
@@ -513,7 +530,7 @@ def test_the_resume_point_is_set_before_the_job_becomes_assignable():
 
     q.plan = watched  # type: ignore[method-assign]
     d.tick(now=900.0)
-    assert seen and all(v == 40 for v in seen), seen
+    assert seen and all(v == RESUMES_AT for v in seen), seen
 
 
 def test_the_checkpoint_is_frozen_before_the_stage_set_changes():
@@ -526,7 +543,7 @@ def test_the_checkpoint_is_frozen_before_the_stage_set_changes():
     d.tick(now=900.0)
 
     blob, step = q.resume_checkpoint(job)
-    assert step == 40
+    assert step == RESUMES_AT
     from daemon.models.adapter import read
     assert {t.layer for t in read(blob)[0]} == set(range(job.profile.num_layers))
     # And the shards are gone, so the new stage set cannot merge with a split
@@ -547,9 +564,9 @@ def test_a_replan_that_changes_nothing_leaves_the_job_recoverable():
     on the same machines had still destroyed the shards, so the next attempt
     found no checkpoint and the job could never be recovered at all."""
     d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
-    assert q.checkpoint_step(job) == 40
+    assert q.checkpoint_step(job) == RESUMES_AT
     q.freeze_checkpoint(job, at=300.0)
-    assert q.checkpoint_step(job) == 40, "freezing must not consume the shards"
+    assert q.checkpoint_step(job) == RESUMES_AT, "freezing must not consume the shards"
 
 
 def test_a_restored_job_is_not_failed_before_its_machines_can_re_register():
@@ -608,7 +625,7 @@ def test_a_stage_that_reports_an_error_is_recovered_not_buried():
     assert report.recovered, job.reason
     assert job.state is JobState.PLANNED
     assert job.restarts == 1
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
     assert "CUDA out of memory" in report.recovered[0][1]
 
 
@@ -974,8 +991,8 @@ def test_the_resume_point_is_frozen_before_the_job_sleeps():
     d, q, job, reg, ids, nodes = evening(checkpoint_at=40)
     d.tick(now=300.0 + d.stall_after_s + 1)
 
-    assert job.resume_step == 40
-    assert "hibernating at step 40" in job.reason
+    assert job.resume_step == RESUMES_AT
+    assert f"hibernating at step {RESUMES_AT}" in job.reason
 
 
 def test_a_job_sleeps_through_a_night_without_any_clock_firing():
@@ -1007,7 +1024,7 @@ def test_morning_wakes_the_job_where_it_left_off():
     report = d.tick(now=morning)
 
     assert job.state is JobState.PLANNED
-    assert job.resume_step == 40, "it must not start the night's work again"
+    assert job.resume_step == RESUMES_AT, "it must not start the night's work again"
     assert job.restarts == 0, "waking is not a recovery"
     assert [j for j, _ in report.woke] == [job.job_id]
 
@@ -1043,7 +1060,7 @@ def _woke_onto_a_broken_card(spare: int):
     d, q, job, reg, ids, nodes = evening(spare=spare)
     night = 300.0 + d.stall_after_s + 1
     d.tick(now=night)
-    assert job.state is JobState.HIBERNATING and job.resume_step == 40
+    assert job.state is JobState.HIBERNATING and job.resume_step == RESUMES_AT
 
     morning = night + 19 * 3600
     beat(reg, ids, upto=morning, start=morning - 300.0)
@@ -1070,7 +1087,7 @@ def test_a_broken_card_the_job_woke_onto_puts_it_back_to_sleep_not_to_failed():
 
     assert job.state is JobState.HIBERNATING, job.reason
     assert not report.failed, report.failed
-    assert job.resume_step == 40, "the night's checkpoint is still the one to resume"
+    assert job.resume_step == RESUMES_AT, "the night's checkpoint is still the one to resume"
     assert "CUDA" in job.reason and bad in job.reason
     assert not job.settled
 
@@ -1134,7 +1151,7 @@ def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
 
     assert job.state is JobState.HIBERNATING, job.reason
     assert not report.failed and not job.settled
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
     assert all(reg.held_out(n) for n in nodes)
     assert not {p.node_id for p in reg.dispatchable_peers(later)} & set(nodes)
 
@@ -1151,7 +1168,7 @@ def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
     beat(reg, ids, upto=later + 10, start=later)
     d.tick(now=later + 10)
     assert job.state is JobState.PLANNED, job.reason
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
 
 
 def test_a_silent_trainer_s_job_goes_on_without_its_machine_when_a_spare_can():
@@ -1200,7 +1217,7 @@ def test_a_broken_card_the_job_woke_onto_is_planned_around_when_a_spare_can():
     assert job.state is JobState.PLANNED, job.reason
     assert not report.failed, report.failed
     assert bad not in job.progress.stages
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
 
 
 def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off():
@@ -1209,11 +1226,11 @@ def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off
     is paid again, while what it trains after is paid at its end."""
     d, q, job, reg, ids, night = _rejected_by_an_empty_pool()
     paid = q.credit_entries(job.job_id)
-    assert paid and job.settled and job.resume_step == 40
+    assert paid and job.settled and job.resume_step == RESUMES_AT
 
     assert q.revive(job, "revived by the operator") is None
     assert job.state is JobState.HIBERNATING and not job.settled
-    assert "hibernating at step 40" in job.reason and not job.problem
+    assert f"hibernating at step {RESUMES_AT}" in job.reason and not job.problem
 
     # Each machine's agent was started again this morning with nothing
     # loaded, so it offers its whole card. A job that kept its plan is given
@@ -1225,7 +1242,7 @@ def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off
     report = d.tick(now=morning)
     assert job.state is JobState.PLANNED, job.reason
     assert [j for j, _ in report.woke] == [job.job_id]
-    assert job.resume_step == 40 and job.restarts == 0
+    assert job.resume_step == RESUMES_AT and job.restarts == 0
     assert q.credit_entries(job.job_id) == paid, "the rejection's pay is not paid again"
 
     for n in list(job.progress.stages):
@@ -1275,7 +1292,7 @@ def test_a_job_failed_by_its_start_clock_after_waking_is_revived_at_its_frozen_p
     assert q.revivable(job) is True
     assert q.revive(job, "its card was reset") is None
     assert job.state is JobState.HIBERNATING and not job.settled
-    assert job.resume_step == 40 and "hibernating at step 40" in job.reason
+    assert job.resume_step == RESUMES_AT and f"hibernating at step {RESUMES_AT}" in job.reason
 
 
 def test_a_job_says_whether_it_can_be_revived_before_anyone_tries():
@@ -1613,7 +1630,7 @@ def test_a_recovery_that_needs_another_job_s_machine_sleeps_until_it_is_free():
     q.record_progress(other, spare, [{"event": "step", "step": 2}], at=900.0)
     report = d.tick(now=900.0)
     assert job.state is JobState.HIBERNATING, job.reason
-    assert job.resume_step == 40
+    assert job.resume_step == RESUMES_AT
     assert spare in job.reason
     assert other.state is JobState.RUNNING
     assert [j for j, _ in report.hibernated] == [job.job_id]

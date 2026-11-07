@@ -568,12 +568,12 @@ def test_a_rollback_never_rewinds_forwards_into_the_spike(tmp_path):
         for peer in peers:
             q.record_adapter(job, peer, _blob(job, fill, peer), rank=8, alpha=16,
                              targets="q", step=step, at=300.0)
-    assert q.checkpoint_step(job) == 119
-    assert q.checkpoint_step(job, before=101) == 50
+    assert q.checkpoint_step(job) == 120
+    assert q.checkpoint_step(job, before=101) == 51
 
     _spike(q, job, node, 101)
     [done] = q.rollback_spiked_groups(job, skip_steps=200)
-    assert done["rewound_to"] == 50
+    assert done["rewound_to"] == 51
 
 
 def test_a_rollback_serves_the_weights_it_rewound_to(tmp_path):
@@ -593,8 +593,8 @@ def test_a_rollback_serves_the_weights_it_rewound_to(tmp_path):
     _spike(q, job, node, 101)
     q.rollback_spiked_groups(job)
 
-    blob, step = q.resume_checkpoint(job, at_most=50)
-    assert step == 50
+    blob, step = q.resume_checkpoint(job, at_most=51)
+    assert step == 51
     assert bytes([1]) * 16 in blob
     assert bytes([2]) * 16 not in blob, "served the weights from after the spike"
 
@@ -677,7 +677,7 @@ def test_a_spike_before_every_checkpoint_is_refused_rather_than_rewound_forwards
                          step=80, at=300.0)
 
     _spike(q, job, node, 40)
-    assert q.checkpoint_step(job) == 80
+    assert q.checkpoint_step(job) == 81
     assert q.rollback_spiked_groups(job) == []
     assert job.group_resume == {}
 
@@ -748,3 +748,25 @@ def test_a_leased_rollback_s_skip_goes_with_its_lease(monkeypatch):
     assert job.group_skip == {group: 50}
     q.release_lease(job, group)
     assert group not in job.group_skip
+
+
+def test_a_rollback_never_resumes_from_a_shard_taken_at_the_spike(tmp_path):
+    """T18. A shard is written after its step ran, so one at the spike's own
+    step already took the spiked update; the rewind goes to the one before,
+    and resumes at the step after it, not at a step it already ran."""
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _, peers = _group(job, node)
+    for step, fill in ((50, 1), (101, 2)):
+        for peer in peers:
+            q.record_adapter(job, peer, _blob(job, fill, peer), rank=8, alpha=16,
+                             targets="q", step=step, at=300.0)
+    assert q.checkpoint_step(job, before=101) == 51
+    _spike(q, job, node, 101)
+    [done] = q.rollback_spiked_groups(job, skip_steps=200)
+    assert done["rewound_to"] == 51
+    blob, step = q.resume_checkpoint(job, at_most=51)
+    assert step == 51 and bytes([1]) * 16 in blob

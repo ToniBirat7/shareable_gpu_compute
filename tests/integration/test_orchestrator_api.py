@@ -1380,19 +1380,19 @@ async def test_a_stage_asking_again_mid_run_resumes_at_its_group_checkpoint(clie
     # Its trainer dies. The supervisor asks again, and says nothing else.
     again = (await client.get(f"/api/v1/workers/{node}/assignment")).json()
     assert again["assigned"] is True
-    assert again["resume_step"] == 259, again
+    assert again["resume_step"] == 260, again
     # And the checkpoint it was promised is one it can fetch. It answered 409,
     # so the stage trained on from fresh weights while reporting step 259.
-    r = await client.get(f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 259})
+    r = await client.get(f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 260})
     assert r.status_code == 200, r.text
-    assert r.headers["x-dscp-step"] == "259"
+    assert r.headers["x-dscp-step"] == "260"
     # With its digest, and by range: a checkpoint is the whole model, and the
     # stage fetching it is one that has already lost a machine today.
     import hashlib
 
     assert r.headers["x-dscp-sha256"] == hashlib.sha256(r.content).hexdigest()
     rest = await client.get(
-        f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 259},
+        f"/api/v1/jobs/{job_id}/resume", params={"kind": "adapter", "step": 260},
         headers={"range": "bytes=10-"},
     )
     assert rest.status_code == 206 and rest.content == r.content[10:]
