@@ -1205,7 +1205,7 @@ fn is_wsl(osrelease: &str) -> bool {
     osrelease.to_ascii_lowercase().contains("microsoft")
 }
 
-fn on_wsl() -> bool {
+pub(crate) fn on_wsl() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| is_wsl(&r))
 }
 

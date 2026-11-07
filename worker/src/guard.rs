@@ -609,15 +609,92 @@ pub fn on_battery() -> Option<bool> {
         return on_battery_windows(st.ACLineStatus, st.BatteryFlag);
     }
     #[allow(unreachable_code)]
-    let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
     let mut supplies = Vec::new();
-    for entry in dir.flatten() {
-        let p = entry.path();
-        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
-        let online = std::fs::read_to_string(p.join("online")).unwrap_or_default();
-        supplies.push((kind.trim().to_string(), online.trim().to_string()));
+    if let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") {
+        for entry in dir.flatten() {
+            let p = entry.path();
+            let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+            let online = std::fs::read_to_string(p.join("online")).unwrap_or_default();
+            supplies.push((kind.trim().to_string(), online.trim().to_string()));
+        }
     }
-    on_battery_from(&supplies)
+    match on_battery_from(&supplies) {
+        None if crate::on_wsl() => on_battery_wsl(),
+        said => said,
+    }
+}
+
+/// How long Windows' answer stands under WSL: asking starts PowerShell,
+/// about a second, and the guard samples every two.
+const WSL_POWER_FRESH: Duration = Duration::from_secs(30);
+const WSL_POWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether a WSL machine is off the mains, from Windows (S9).
+///
+/// WSL's kernel shows no power supply, so the battery guard never fired there
+/// and a laptop on battery trained on. Windows knows: WMI's `BatteryStatus`
+/// says `PowerOnline` per battery, and a desktop has none. Through WSL's
+/// interop, cached for `WSL_POWER_FRESH`; anything that fails is "not known",
+/// which is what it was before.
+fn on_battery_wsl() -> Option<bool> {
+    static SEEN: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, said)) = *seen {
+        if at.elapsed() < WSL_POWER_FRESH {
+            return said;
+        }
+    }
+    let said = ask_windows_power();
+    *seen = Some((Instant::now(), said));
+    said
+}
+
+fn ask_windows_power() -> Option<bool> {
+    let script =
+        "(Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue).PowerOnline";
+    // On PATH when WSL appends Windows' (its default); a service's PATH may
+    // not have it, and the system copy is always at the same place.
+    for exe in ["powershell.exe", "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"] {
+        let Ok(mut child) = Command::new(exe)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let began = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if began.elapsed() < WSL_POWER_TIMEOUT => thread::sleep(Duration::from_millis(100)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let mut out = String::new();
+        use std::io::Read;
+        child.stdout.take()?.read_to_string(&mut out).ok()?;
+        return on_battery_power_online(&out);
+    }
+    None
+}
+
+/// WMI's `PowerOnline`, one line per battery: `True` on the mains. No line is
+/// a machine with no battery, which the guard does not apply to.
+pub fn on_battery_power_online(out: &str) -> Option<bool> {
+    let said: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if said.is_empty() {
+        return None;
+    }
+    if said.iter().any(|l| l.eq_ignore_ascii_case("true")) {
+        return Some(false);
+    }
+    said.iter().all(|l| l.eq_ignore_ascii_case("false")).then_some(true)
 }
 
 /// The decision, split from the sysfs read so it can be tested against a
@@ -1133,6 +1210,19 @@ mod tests {
     fn nvidia_smi_saying_nothing_is_not_a_reading_of_zero() {
         assert_eq!(gpu_from(""), None);
         assert_eq!(gpu_from("no devices were found"), None);
+    }
+
+    #[test]
+    fn a_wsl_machine_reads_its_power_from_windows() {
+        // S9. PowerShell's output for WMI's `BatteryStatus.PowerOnline`.
+        assert_eq!(on_battery_power_online("True\r\n"), Some(false), "on the mains");
+        assert_eq!(on_battery_power_online("False\r\n"), Some(true), "on battery");
+        // Two batteries: one charging means the mains are there.
+        assert_eq!(on_battery_power_online("False\r\nTrue\r\n"), Some(false));
+        // A desktop has no battery, and anything else is not an answer.
+        assert_eq!(on_battery_power_online(""), None);
+        assert_eq!(on_battery_power_online("\r\n"), None);
+        assert_eq!(on_battery_power_online("Get-CimInstance : Access denied"), None);
     }
 
     #[test]
