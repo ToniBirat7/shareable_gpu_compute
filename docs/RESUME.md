@@ -1,40 +1,28 @@
-# Where we stopped: 2026-11-05 evening
+# Where we stopped: 2026-11-07 evening
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
-## Next session, in this order (paused 2026-11-05 22:45 NPT on the owner's word)
+## Next session, in this order (2026-11-07)
 
-From 2026-11-07 the direction is real users, not the pilot alone: [`research/REAL_USERS_2026-11.md`](research/REAL_USERS_2026-11.md) orders the work after the items below and lists the owner's four decisions.
+The direction is real users (`research/REAL_USERS_2026-11.md`) on every OS with NVIDIA cards only (D40, `research/PLATFORMS_2026-11.md`), and the owner's next question is every other GPU (`research/HETEROGENEOUS_COMPUTE_2026-11.md`, a proposed D41).
+On 2026-11-07 round 7 passed on the GPU, six branches merged to master, 0.12.10 was cut and published at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp) (the public repository holds only the signed binaries, the installers and a README), CI ran green on the Windows and macOS runners at `c2d4b90a`, and the owner's Mac (M4, 16 GB, everything under `/Volumes/Mac/dscp`) installed, ran `doctor` (LENDS NO GPU), held a pool by hand and under launchd, and ran DSCP's stage code on MPS.
 
-The pilot week is over (not passed, 5/3/1, `spikes/PILOT_DRY_RUN_RESULTS.md`), its job cancelled and both pilot workers stopped.
-node-c's standing `dscp-worker.service` was started again at 11:59Z on the owner's word; the pilot workers stay stopped, and `dscp-pilot-coordinator` runs idle.
-Nothing of ours runs on the GPU; `nvidia-smi` showed only the owner's Blender job when we stopped.
+1. **The owner's decisions**: D41 (`research/HETEROGENEOUS_COMPUTE_2026-11.md`, section 9: one PyTorch on every backend it supports, a backend earns a role by measurement, no second engine); U28 (a `dscp pair` command or `/me` by identity), U20 (what the consent text promises about addresses), U35 (D15's cache cap default), I11 (a row reserved for newcomers).
+2. **`claude/uplink-placement`** (at `c3cfe06f`, master merged in): chaos 12 x3 and `--takeover` passed on the GPU; `netns_pilot` failed once on a harness artefact (VmRSS without swap, fixed in `6fa847ed`), its rerun was lost to a cleanup mistake (the run directory was deleted under it), and the second rerun is `dscp/uplink-pilot.sh` (summary in `dscp/tmp/uplink-pilot/summary.log`). When it passes, merge to master.
+3. **`claude/i22`** (at `cd0189dc`, pushed, CI dispatched): a job rejected after a stage's error records the error, not only the re-plan's reason (`JobQueue.explain`). A scheduler change: `netns_pilot` on its binary before the merge.
+4. **G6, a model no one card holds, across node-a and node-c** (`dscp/g6/g6_run.py`): Hermes-2-Pro-Mistral-7B was refused by I18 (sliding window), and is now refused at the submission (I21, `3327b2a8`); Qwen2.5-7B-Instruct (15.23 GB) was refused by the planner once a 2.3 GB process not ours took part of node-c's card (14.59 GB offered); Yi-1.5-6B-Chat (llama, 12.12 GB) is the model on both machines, and its run is queued behind the pilot. Done when tokens/s over Tailscale are in `research/REAL_USERS_2026-11.md`.
+5. **Phase 0 of the heterogeneous plan, if D41 is taken**: `--device mps` in the trainer by hand, a 7B middle stage on the Mac between node-c and node-a, `calibrate_tolerance.py` on the Mac; the measurements so far (1.13 TFLOPS bf16, 11.84 GB working set, stage code exact at float32) are in the research document, section 2.
+6. **A real Windows laptop with an NVIDIA card** (PLATFORMS step 8) and the desktop installers for Windows and macOS (a `.dmg` needs an Apple Developer ID).
+7. **Waiting for the owner**: D14 and `claude/d20`; `docker compose build test-torch`; a direct Tailscale path for node-a; the next dry run; node-c's idle `dscp-pilot-coordinator` and its 2.0 GB of shards from the cancelled week.
 
-1. **Round 7's GPU half for `claude/backlog-4`** (at `5176fb3`, pushed).
-   The first attempt (16:15Z) failed at once: chaos scenario 11 submitted its job before its worker registered, so the coordinator refused it three times ("no Tier 1 machine is online"); fixed in `5176fb3` (it waits, as 8 and 12 do), never run on the GPU yet.
-   The run was stopped there, and the owner's Blender job held the card (83% busy, 1.9 of 6 GB), which two 2.8 GB trainers do not fit beside.
-   To run it: `bash "/run/media/tonibirat/New Volume/dscp/round7-gpu.sh"` (background, about 3 to 4 h). It waits until no other process is on the GPU, then runs chaos 11 x3, `netns_pilot` and `--takeover`, `netns_pair` pipeline and reach, chaos 8 x5 and 4 x2 in the val worktree (`claude-wt/val`, detached at `5176fb3`) on the static build of `cf97489` (`dscp/val-target-3`; `5176fb3` changes only a script). Results: `dscp/tmp/round7/gpu-summary.log` and a log per run.
-   Round 7's half without the GPU passed at `cf97489` (see the 2026-11-05 entry below); nothing else changed since.
-2. **Merge `claude/backlog-4`** into master when every run passes: the usual merge commit naming the validation; then BACKLOG and this file.
-3. **Cut 0.12.10** (the owner's word 2026-11-05: after round 7, as 0.12.10): worker 0.12.10 and desktop 0.4.10 (both still 0.12.7 and 0.4.7 on master; tags v0.12.8 and v0.12.9 exist only locally, never pushed).
-   Notes drafted in full in `.convo/release-next-notes.md` (git-ignored, node-a only), from the 224 code commits since v0.12.7 and backlog-4's; recheck against `git log v0.12.7..master` after the merge.
-   The runtime pins did not move (torch 2.13.0, transformers 5.8.1), so no machine rebuilds its runtime on the upgrade.
-   Order: bump `worker/Cargo.toml` and its lock, `desktop/package.json`, `desktop/src-tauri/tauri.conf.json` and `Cargo.toml`; `./scripts/ops/release.sh v0.12.10`; the `.deb` (`reference/DEPLOYMENT.md`, *Building a release*, two passes); `./scripts/ops/verify.sh`; publish with gh-axi under ToniBirat7's token.
-   The cargo and desktop build caches were cleared on 2026-11-05 to free disk, so the first build is a full one (about 15 min each).
-4. **`claude/uplink-placement`** (at `ef74026`, backlog-4's `5176fb3` merged in, pushed, not merged to master): RELAYED_MACHINE 3.2, placement by the measured link to the coordinator, for pre-training only.
-   A machine whose share of a sync takes longer than D35 can cover (the other groups training on at up to `RATE_CAP` updates a step) is left out of new groups, its group dropped at a close while a group without one remains, and it raises `uplink-slow`; LoRA never judges; readings expire after six hours so a fixed link is tried again.
-   The design's rule (longer than the interval) was wrong and is corrected in the doc; see `reference/API.md`, *A machine's link to the coordinator*.
-   Checked: 10 unit tests, 2 API tests, 2 registry tests (the four that expect a refusal fail with the check removed), pytest 2373 through `test.sh`, ruff, mypy, clippy, cargo 262.
-   Left: on the GPU `netns_chaos.py --scenario 12` x3 (node-a's side shaped like the relay, a 135M pre-training job: its group dropped for its sync, not taken back, `uplink-slow` in its status, done on node-c) and `netns_pilot.py` and `--takeover` (a scheduler change), with `DSCP_WORKER` the static build at `dscp/uplink-target`; merge only after backlog-4. Not in 0.12.10.
-5. **Waiting for the owner**: D14 and `claude/d20`; `docker compose build test-torch` (accelerate); a direct Tailscale path for node-a (RELAYED_MACHINE 3.1: port mapping on the home router); the next dry run (`design/PILOT.md`, a corpus larger than the week, step 7); whether to stop the idle `dscp-pilot-coordinator` on node-c.
-6. **Disk, cleaned 2026-11-05 evening**: New Volume from 20 to 30 GB free.
-   Gone: the shared cargo target (`dscp/target`), the desktop's (`dscp/target-desktop`), `val-target` and `val-target-d20`, every chaos, pytest and round-7 run under `dscp/tmp`, backlog's `dashboard/.next`, the `claude-wt/d20` worktree (its branch is pushed at `40f84ae`), and unused uv cache entries (923 MB).
-   Kept for the next session: `dscp/val-target-3` (round 7's worker), `dscp/uplink-target` (scenario 12's), the val, backlog and uplink worktrees, `dscp/tmp/pilot-coordinator`, models, runtime and datasets.
-   node-a's root reads 5 to 7 GB free and moves on its own (something else writes there); none of ours is on it but the pilot home (468 MB).
-   node-c: 26 GB free; its pool's `data/shards` holds 2.0 GB from the cancelled week's job under the running pilot coordinator, left for the owner's word.
+How to check Windows and macOS code without a runner: `cargo-zigbuild clippy --target x86_64-pc-windows-gnu` from `dscp/rust` (`reference/DEPLOYMENT.md`, *Building for Windows and macOS*); the desktop also needs `llvm-windres` on PATH as `x86_64-w64-mingw32-windres`.
+CI on the runners: `gh workflow run ci.yml --ref <branch> -f platform=windows+macos`; release binaries for the five other platforms: `release-build.yml`, taken by `DSCP_RELEASE_RUN=<run id> ./scripts/ops/release.sh`, with nothing committed between the dispatch and the final pass.
 
+Disk: New Volume was full on 2026-11-07 afternoon (40 MB free); finished run folders under `dscp/tmp`, the merged branches' worktrees and their targets were removed (24 GB free in the evening).
+Before any removal under `dscp/tmp`, read the running workers' `DSCP_HOME` from `/proc`: a run directory a few minutes old is a running one, and `dscp/tmp/pilot-coordinator` is the pilot's coordinator and stays.
+The Mac keeps its own copies under `/Volumes/Mac/dscp` (`bin`, `binA`, `src`, `rust`, `mps-venv`, `models`); nothing of DSCP is on its internal disk.
 
 ## The plan, from 2026-10-29
 
