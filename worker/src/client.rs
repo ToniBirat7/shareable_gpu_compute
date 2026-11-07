@@ -54,6 +54,15 @@ const MAX_SHARED_CORPUS: u64 = 2 * 1024 * 1024 * 1024;
 const CORPUS_STALLS: u32 = 3;
 const CORPUS_RETRY: Duration = Duration::from_secs(2);
 
+/// An answer that is not the coordinator's word on the request: busy, between
+/// machines, or new and not yet knowing this machine's token ("register
+/// again", which the agent's next heartbeat does). Asked again, it changes.
+fn outage(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::UNAUTHORIZED
+}
+
 /// Why a transfer stopped: `Cut` is worth asking again, `Refused` is not.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Failed {
@@ -2107,9 +2116,7 @@ impl Client {
                         && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["detail"]["held"].is_u64());
                     if !misplaced {
                         let said = format!("{what} rejected with {status}: {text}");
-                        // A coordinator busy or between machines is not its answer.
-                        let outage = status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
-                        return Err(if outage { Failed::Cut(said) } else { Failed::Refused(said) });
+                        return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
                     }
                     "the orchestrator held another length than this try continued from".to_string()
                 }
@@ -2138,7 +2145,8 @@ impl Client {
                     // asked with no body, the answer arrives (W14).
                     let status = resp.status();
                     let text = resp.text().unwrap_or_default();
-                    return Err(Failed::Refused(format!("{what} rejected with {status}: {text}")));
+                    let said = format!("{what} rejected with {status}: {text}");
+                    return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
                 }
                 _ => 0,
             };
@@ -3840,6 +3848,39 @@ mod corpus_tests {
         assert!(matches!(&refused, Failed::Refused(e) if e.contains("not a stage")), "{refused:?}");
         let busy = c.upload_sync("j", 3, &path).unwrap_err();
         assert!(matches!(&busy, Failed::Cut(e) if e.contains("503")), "{busy:?}");
+        answered.join().unwrap();
+    }
+
+    #[test]
+    fn a_sync_upload_a_new_coordinator_does_not_know_the_token_of_is_tried_again() {
+        // A coordinator that took the pool back, or restarted, knows no token
+        // it did not issue, and says "register again", which the agent does on
+        // its next heartbeat. Taken as a refusal, the stage never sent that
+        // outer step again and the job waited on it for good (netns_chaos
+        // scenario 5, 2026-11-08).
+        let (_scratch, path) = scratch("upload-unknown-token");
+        let path = path.with_file_name("sync-unknown-token.safetensors");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![7u8; 4_000_000]).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "lab0", 1, 47600).unwrap();
+        let denied = br#"{"detail":"worker token is not valid; register again"}"#;
+        let answered = thread::spawn(move || {
+            // Before the body, and to the probe that follows the cut.
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 65536];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = sock.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                }
+                let said = reply("401 Unauthorized", "content-type: application/json\r\n", denied);
+                sock.write_all(&said).unwrap();
+            }
+        });
+        let again = c.upload_sync("j", 3, &path).unwrap_err();
+        assert!(matches!(&again, Failed::Cut(e) if e.contains("register again")), "{again:?}");
         answered.join().unwrap();
     }
 

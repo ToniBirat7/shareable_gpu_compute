@@ -5229,13 +5229,16 @@ class JobQueue:
         # Any positions returned to free above are re-issued to completed groups first before cursor moves.
         self.renew_leases_for_completed_groups(job, sorted(complete), at=now)
 
-        # Drop groups that have missed N consecutive outer steps (Sprint D).
+        # A group whose machine's share of the sync outlasts the interval,
+        # before admission, which then leaves that machine out. Before the
+        # misses: a slow machine misses because it is slow, and its last miss
+        # and its timing come together; dropped for the misses, the job said
+        # so where it could name the link (netns_chaos 12, 2026-11-08).
+        self._drop_slow_groups(job)
+        # Then groups that have missed N consecutive outer steps (Sprint D).
         for gid in dropped:
             if job.group_missed_syncs.get(gid, 0) >= job.max_missed_syncs:
                 self.drop_group(job, gid)
-        # And one whose machine's share of the sync outlasts the interval,
-        # before admission, which then leaves that machine out.
-        self._drop_slow_groups(job)
 
         # Elastic group admission at the sync boundary (D17).
         #

@@ -196,6 +196,29 @@ def test_a_group_whose_sync_the_others_cannot_cover_is_dropped_at_the_close(tmp_
     assert q.try_admit_group(job, now=CLOCK + 120.0)[0] is False
 
 
+def test_a_slow_group_on_its_last_miss_is_dropped_for_its_link(tmp_path, caplog):
+    """A relayed machine misses syncs because it is slow, so its second miss
+    and its timing come together. The close dropped it for the misses first,
+    and the job said "it missed consecutive outer syncs" where it could have
+    named the link and its speed (netns_chaos scenario 12, 2026-11-08)."""
+    import logging
+
+    q, job, reg = running(tmp_path)
+    timed(reg, "lab1", SLOW_MB_S)
+    gid = q.group_of(job, "lab1")
+    q.excuse_group(job, gid, why="lab1 sends slowly")
+    job.group_missed_syncs[gid] = job.max_missed_syncs - 1
+    lab0 = q.stage_held(job, "lab0")
+    with caplog.at_level(logging.INFO, logger="dscp.audit"):
+        accept_sync(q, job, "lab0", weights(range(lab0.layer_start, lab0.layer_end)), 0,
+                    at=CLOCK + 120.0)
+
+    assert nodes(job) == {"lab0"}
+    why = [r.dscp_fields["why"] for r in caplog.records if r.getMessage() == "group dropped"]
+    assert len(why) == 1, why
+    assert why[0].startswith("lab1 sends the coordinator") and "MB/s" in why[0], why
+
+
 def test_groups_that_are_all_slow_keep_each_other(tmp_path):
     """Each sends over its own link at once: nobody waits on anybody."""
     q, job, reg = running(tmp_path)
