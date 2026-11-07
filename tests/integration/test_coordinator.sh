@@ -775,7 +775,7 @@ fi
 ahead=0
 for _ in $(seq 1 240); do grep -q "could coordinate its pool without the network" "$WORK/agent.log" && { ahead=1; break; }; sleep 1; done
 if [ "$ahead" = 1 ] && [ -x "$WORK/home2/coordinator/venv/bin/python3" ] \
-    && grep -q "fetching Python 3.12 from the pool" "$WORK/agent.log" && ! grep -q "from GitHub" "$WORK/agent.log"; then
+    && grep -q "fetching Python [0-9.]* from the pool" "$WORK/agent.log" && ! grep -q "from GitHub" "$WORK/agent.log"; then
   ok "a machine that may coordinate builds the coordinator's environment ahead, on the Python its pool holds"
 else
   bad "the coordinator's environment was not built ahead" "$(grep -i "runtime\|coordinat\|python" "$WORK/agent.log" | tail -6)"

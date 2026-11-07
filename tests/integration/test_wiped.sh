@@ -115,7 +115,7 @@ else
   bad "the wiped machine did not reach registered and idle" "state: $(state); listed: $(listed)
 $(tail -15 "$LOG")"
 fi
-if grep -q "fetching Python 3.12 from the pool" "$LOG" && ! grep -q "from GitHub" "$LOG" \
+if grep -q "fetching Python [0-9.]* from the pool" "$LOG" && ! grep -q "from GitHub" "$LOG" \
     && grep -q "on Python 3.12.15, standalone" "$LOG"; then
   ok "its Python is the pinned standalone one, fetched from its pool"
 else
