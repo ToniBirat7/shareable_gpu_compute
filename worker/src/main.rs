@@ -6307,18 +6307,20 @@ mod tests {
         // in `provision` could catch it. This is the test that pins the filter.
         let root = std::env::temp_dir().join(format!("dscp-pp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(".staging-1234/bin")).unwrap();
-        std::fs::write(root.join(".staging-1234/bin/python3"), b"half").unwrap();
-        std::fs::create_dir_all(root.join("py312/bin")).unwrap();
-        std::fs::write(root.join("py312/bin/python3"), b"real").unwrap();
+        // Where each platform keeps its interpreter (`python_in`).
+        let at = |dir: &str| python_in(&root.join(dir));
+        for (dir, said) in [(".staging-1234", b"half"), ("py312", b"real")] {
+            std::fs::create_dir_all(at(dir).parent().unwrap()).unwrap();
+            std::fs::write(at(dir), said).unwrap();
+        }
 
-        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+        assert_eq!(python_path_in(&root), at("py312"));
 
         // And with only a staging directory present, provisioning has not
         // happened: the answer is where a runtime *will* go, not a path into
         // something unfinished.
         std::fs::remove_dir_all(root.join("py312")).unwrap();
-        assert_eq!(python_path_in(&root), root.join("py312/bin/python3"));
+        assert_eq!(python_path_in(&root), at("py312"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

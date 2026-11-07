@@ -780,6 +780,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(dir) => {
             println!("  release  : {} held for machines on another version", env!("CARGO_PKG_VERSION"));
             cmd.env("DSCP_RELEASE_DIR", dir);
+            // Another platform's build, fetched the first time one asks.
+            cmd.env("DSCP_RELEASE_UPSTREAM", crate::release::upstream());
         }
         None => println!(
             "  release  : not held (no signed list names this binary); a machine on another \

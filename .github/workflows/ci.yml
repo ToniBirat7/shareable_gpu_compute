@@ -219,8 +219,13 @@ jobs:
         env:
           DSCP_HOME: ${{ runner.temp }}/dscp-home
         run: |
-          "$CARGO_TARGET_DIR/release/dscp-worker.exe" provision
-          "$CARGO_TARGET_DIR/release/dscp-worker.exe" doctor
+          exe="$CARGO_TARGET_DIR/release/dscp-worker.exe"
+          "$exe" provision
+          # doctor's verdict is about the card, which a runner has none of; the
+          # runtime it reports is what this step is for.
+          said=$("$exe" doctor || true)
+          echo "$said"
+          echo "$said" | grep -q "torch            : 2.13.0"
 
   # A Mac lends no GPU (no NVIDIA card), and still installs, coordinates a
   # pool and runs the app. By hand only: a macOS minute costs about six Linux
