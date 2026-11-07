@@ -269,6 +269,54 @@ jobs:
           & (Join-Path $env:DSCP_BIN 'dscp.exe') version
           if ($LASTEXITCODE -ne 0) { throw "the installed dscp does not start" }
 
+  # The desktop app on Windows and macOS (D40): its pages, its worker
+  # sidecar built for the runner's platform, and the app compiled and tested
+  # there, where code under cfg(windows) and cfg(target_os = "macos") is the
+  # code that runs. By hand, with the platform it names.
+  desktop-other:
+    if: ${{ inputs.platform == 'windows' || inputs.platform == 'macos' || inputs.platform == 'windows+macos' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-2025"]' || inputs.platform == 'macos' && '["macos-15"]' || '["windows-2025", "macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dashboard/package-lock.json
+            desktop/package-lock.json
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('worker/Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-
+      - name: pages and sidecar
+        run: |
+          npm ci --prefix dashboard
+          npm ci --prefix desktop
+          npx --prefix desktop tsc --noEmit --project desktop
+          npm --prefix desktop run build
+          ./desktop/scripts/sidecar.sh
+      - name: cargo clippy
+        run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
   # A Mac lends no GPU (no NVIDIA card), and still installs, coordinates a
   # pool and runs the app. By hand only: a macOS minute costs about six Linux
   # ones on a private repository.
