@@ -113,15 +113,43 @@ fn save_settings_at(path: &Path, s: &Settings) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Whether `pid` runs, as the worker's `release::alive` asks it.
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
+    // A pid past i32 is no process; 0 or a negative number would name a
+    // process group, which always "exists".
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
     // Signal 0 checks without sending. EPERM means it exists and is not ours,
     // which for an agent run as a service is exactly the case to allow.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+/// On Windows the process's exit code, where every agent used to read as
+/// running: a crashed one showed as sharing for 75 s (U41).
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once; `code` is a
+    // local the call writes one u32 to.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Denied: it runs, as somebody else. Anything else: no such process.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let asked = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        !asked || code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn alive(_pid: u32) -> bool {
     true
 }
@@ -964,6 +992,22 @@ mod tests {
         assert!(!fresh(&old));
         let stopped = serde_json::json!({"updated_at": now(), "pid": me, "stopped": true});
         assert!(!fresh(&stopped));
+    }
+
+    #[test]
+    fn a_status_from_an_agent_that_crashed_a_moment_ago_is_not_fresh() {
+        // On Windows every pid read as running, so a crash showed as sharing
+        // for 75 s (U41); pid 0 named the process group on Unix.
+        let mut gone = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit"]).spawn().unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = gone.id() as u64;
+        gone.wait().unwrap();
+        for pid in [pid, 0] {
+            assert!(!fresh(&serde_json::json!({"updated_at": now(), "pid": pid, "stopped": false})), "{pid}");
+        }
     }
 
     #[test]
