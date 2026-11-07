@@ -210,6 +210,11 @@
     "sentence": "This desktop does not say which window is full screen, so sharing does not stop by itself for a game or a video.",
     "remedy": "Pause sharing before you play or watch full screen."
   },
+  "job-measures-links": {
+    "kind": "fixing-itself",
+    "sentence": "This job waits while its machines measure the links between {pairs}, at most two minutes. It is placed by itself after.",
+    "remedy": ""
+  },
   "job-waits-for-machines": {
     "kind": "fixing-itself",
     "sentence": "This job waits for {machines}, which another job holds. It is placed by itself when they are free.",

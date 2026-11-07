@@ -246,6 +246,26 @@ The reset arm reproduces O1's `mu = 0` run of 2026-09-09 (6.5172) to within the 
 `keep` stays the default; re-seeding still resets.
 Measured on one model size and one run length; a larger model or `sync_every` is where it could still differ.
 
+### Answered 2026-11-08 for a returning device: give it back its last moments
+
+| Adam state at the rejoin | first 5 steps | worst of first 10 | held-out after 40 | sat out |
+|---|---|---|---|---|
+| zero (every rejoin of a sync job before D31) | 1.7881 | 1.8448 | 1.7426 | 60 steps |
+| **stale**, the stage's own from when it left | **1.7307** | **1.7835** | **1.7319** | 60 steps |
+| fresh, an oracle no departed stage has | 1.7357 | 1.7881 | 1.7332 | 60 steps |
+| zero | 1.7944 | 1.8658 | 1.7467 | 200 steps |
+| **stale** | **1.7384** | **1.8023** | **1.7290** | 200 steps |
+| fresh | 1.7429 | 1.8054 | 1.7366 | 200 steps |
+
+Held-out before the rejoin: 1.7407 and 1.7332.
+`scripts/ops/moments_rejoin.py` (a small causal transformer on a noisy Markov chain, AdamW, five seeds, CPU in the torch test image): the same weights and the same next batches in every arm, only the Adam state differs.
+Raw record in [`o4-rejoin-2026-11-08.json`](o4-rejoin-2026-11-08.json).
+Zeros spike (the first five steps 0.05 above where the run stood) and are still worse forty steps on; moments from 200 steps before are as good as the oracle's.
+The second moment, which sets each step's size, is what carries over, and it moves slowly.
+Why it mattered: `netns_pilot` showed every rejoin of a sync job (each wake, each stand-aside, each group replaced) starting Adam at zero, since a clear dropped the leaving machine's shards and the global weights carry none (D31).
+A clear now keeps each machine's newest moments, and a rejoin takes them however old.
+Not measured: a model the size of a pilot job, or a rejoin onto weights far from the stage's own.
+
 ### O5. What is a device fingerprint made of, in practice?
 
 **Blocks:** enrolment, and therefore all of the participant service.

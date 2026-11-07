@@ -15,9 +15,18 @@ from __future__ import annotations
 
 import pytest
 
-from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.node.workers import PROBING_S, WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import JobQueue, JobState, assignments_for_plan, problem_now
+from daemon.scheduler.jobs import (
+    LINK_WAIT_S,
+    MAX_CHECKPOINT_DOUBLINGS,
+    JobQueue,
+    JobState,
+    assignments_for_plan,
+    checkpoint_interval,
+    group_mtbf_s,
+    problem_now,
+)
 from daemon.scheduler.topology import ModelProfile
 
 GB = 1_000_000_000
@@ -623,6 +632,136 @@ def test_the_planned_dtype_reaches_every_worker():
     assert {a.dtype for a in assignments_for_plan(job, reg)} == {"bfloat16"}
 
 
+def test_a_group_keeps_its_machines_as_long_as_its_departure_rates_allow():
+    """T14b. Any machine leaving costs the group its progress since the last
+    checkpoint, so the rates add: two laptops are half of one."""
+    hour = 3600.0
+    assert group_mtbf_s([2]) == pytest.approx(3 * hour)
+    assert group_mtbf_s([2, 2]) == pytest.approx(1.5 * hour)
+    assert group_mtbf_s([1, 2]) == pytest.approx(2.4 * hour)
+    assert group_mtbf_s([1, 1, 1]) == pytest.approx(4 * hour)
+
+
+def test_a_checkpoint_interval_is_daly_s_on_doublings_of_twenty():
+    """T14b. Twenty steps for every job wrote a 1-2B stage's weights and moments,
+    gigabytes, faster than Wi-Fi could send them. Daly: sqrt(2 x cost x MTBF)."""
+    hour = 3600.0
+    # A 2 MB adapter sent in 0.02 s on a 1 s step: about 21 steps; stays 20.
+    assert checkpoint_interval(20, 1.0, 0.02, 3 * hour) == 20
+    assert checkpoint_interval(20, 1.0, 0.1, 3 * hour) == 40
+    # A 1B pre-train stage: 5 GB at 25 MB/s, a 5 s step, two laptops (1.5 h).
+    assert checkpoint_interval(20, 5.0, 205.0, 1.5 * hour) == 320
+    # Unmeasured: the interval it starts with.
+    assert checkpoint_interval(20, 0.0, 205.0, hour) == 20
+    assert checkpoint_interval(20, 5.0, 0.0, hour) == 20
+    assert checkpoint_interval(20, 5.0, 205.0, 0.0) == 20
+    assert checkpoint_interval(20, 1e-3, 1e6, 1e9) == 20 * 2 ** MAX_CHECKPOINT_DOUBLINGS
+
+
+def test_a_launch_s_readings_are_its_step_time_and_checkpoint_size(tmp_path):
+    """T14b. What the next launch is sized from: the slowest group's step, and
+    weights plus moments per layer from the shards the stages last sent."""
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8), mode="pretrain"), now=t)
+    assert job.state is JobState.PLANNED and job.checkpoint_every == 20, "a first launch"
+    assert q._checkpoint_readings(job) == (0.0, 0.0)  # noqa: SLF001
+    stages = {s.node_id: s for g in job.plan.groups for s in g.stages}
+    for n in stages:
+        q.record_progress(job, n, [{"event": "step", "step": 3, "ms": 5000.0}])
+        for kind in ("adapter", "optimizer"):
+            q.store.put_adapter(job.job_id, n, b"x" * (100 * stages[n].num_layers),
+                                tensors=1, rank=0, alpha=0, targets="", step=3, kind=kind,
+                                at=t)
+    step_s, per_layer = q._checkpoint_readings(job)  # noqa: SLF001
+    assert step_s == pytest.approx(5.0)
+    assert per_layer == pytest.approx(200.0)
+
+
+def test_every_stage_of_a_launch_is_sized_alike_from_the_last(tmp_path, monkeypatch):
+    """T14b. One interval for the whole launch, in every assignment: stages that
+    chose their own could hold no step in common among the two shards the
+    store keeps of each, and a group is recoverable only at one."""
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8), mode="pretrain"), now=t)
+    assert job.sync_every == 0
+    # 250 MB a layer over 2.5 MB/s, a 5 s step, two lab machines (6 h).
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    for n in ("lab0", "lab1"):
+        reg.record_upload(n, 10_000_000, 4.0)
+    job = q.plan(job, now=t)
+    assert job.checkpoint_every > 20
+    every = {a.checkpoint_every for a in assignments_for_plan(job, reg)}
+    assert every == {job.checkpoint_every}
+    # A job that syncs keeps one per sync interval, whatever was measured.
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "p.db")))
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    for n in ("lab0", "lab1"):
+        reg.record_upload(n, 10_000_000, 4.0)
+    lora = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    lora = q.plan(lora, now=t)
+    assert lora.sync_every > 0 and lora.checkpoint_every == 20
+
+
+def _two_labs_one_pipeline() -> tuple[WorkerRegistry, JobQueue, float]:
+    """Two lab machines that hold the model only as two stages of one group."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    return reg, JobQueue(reg), t
+
+
+def test_a_first_plan_waits_for_a_probing_machine_to_measure_its_boundary():
+    """S11. A job submitted as its machines join was planned before either had
+    probed the other, and two laptops on Wi-Fi with client isolation got a
+    boundary that could never connect. It waits while the link is measured."""
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab0", now=t)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.ADMITTED, job.reason
+    assert job.problem["code"] == "job-measures-links"
+    assert "lab0 and lab1" in job.reason
+    # Asked again on the next tick, with the link measured: placed.
+    reg.record_link("lab0", "lab1", 25.0)
+    job = q.plan(job, now=t)
+    assert job.state is JobState.PLANNED
+    assert job.problem == {} and not job.plan.has_unmeasured_links
+
+
+def test_a_first_plan_waits_two_minutes_at_most():
+    """S11. After `LINK_WAIT_S` it is placed on what is known, with the warning,
+    as every job was before."""
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab0", now=t)
+    job = q.submit("m", model(layers=16, layer_gb=0.8))
+    job.submitted_at -= LINK_WAIT_S
+    job = q.plan(job, now=t)
+    assert job.state is JobState.PLANNED
+    assert any("never been measured" in w for w in job.warnings)
+
+
+def test_no_job_waits_for_a_measurement_nobody_will_take():
+    """S11. A machine that has not asked for its probe targets lately (an
+    older worker, or none of the pool probing) sends no measurement, and a
+    job held for one would wait two minutes for nothing."""
+    reg, q, t = _two_labs_one_pipeline()
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.PLANNED
+    # One that probed, but not within `PROBING_S`: gone quiet, not measuring.
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab1", now=t - PROBING_S - 1)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.PLANNED
+
+
 def test_the_default_precision_is_the_one_d2_asks_for():
     """D2 makes QLoRA the default, so an unqualified job is planned at nf4."""
     reg = WorkerRegistry()
@@ -869,10 +1008,10 @@ def test_a_two_group_job_can_be_recovered(tmp_path):
             queue.record_adapter(job, f"g{g}s{i}", shard(layers),
                                  rank=8, alpha=16, targets="q", step=7)
 
-    assert queue.checkpoint_step(job) == 7
-    assert queue.freeze_checkpoint(job) == 7
+    assert queue.checkpoint_step(job) == 8
+    assert queue.freeze_checkpoint(job) == 8
     blob, step = queue.resume_checkpoint(job)
-    assert blob and step == 7
+    assert blob and step == 8
 
 
 def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_path):
@@ -895,10 +1034,10 @@ def test_a_frozen_checkpoint_keeps_one_group_s_moments_and_not_all_of_them(tmp_p
             queue.record_adapter(job, node, shard(layers), rank=8, alpha=16,
                                  targets="q", step=7, kind="optimizer")
 
-    assert queue.freeze_checkpoint(job) == 7
+    assert queue.freeze_checkpoint(job) == 8
     blob, step = queue.resume_checkpoint(job, kind="optimizer")
     assert blob, "a multi-group job froze no moments at all"
-    assert step == 7
+    assert step == 8
 
 
 def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path):
@@ -919,10 +1058,77 @@ def test_a_resume_from_the_sync_weights_gets_the_stage_its_own_moments(tmp_path)
 
     own = queue.own_moments_path(job, "g1s0", 60)
     assert own is not None and own[1] == 60 and own[0].exists()
-    # Not another interval's moments, and not where the weights are not the sync's.
-    assert queue.own_moments_path(job, "g0s1", 60) is None
+    # Not moments from after the weights, and not where the weights are not the sync's.
     assert queue.own_moments_path(job, "g1s0", 40) is None
     assert queue.own_moments_path(job, "nobody", 60) is None
+
+
+def test_a_stage_resumed_after_sitting_out_gets_its_last_moments(tmp_path):
+    """With a sync every 10 and a checkpoint every 20 the trainer writes one
+    every other boundary, and a stage that sat out intervals resumes after
+    them: either way it held no moments from the step before the boundary,
+    and Adam restarted at zero, at eleven resumes of twelve in one
+    `netns_pilot` run (2026-11-08). Its newest moments are what it would
+    have carried on from, however old; a stage with none starts at zero."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every, job.checkpoint_every = 10, 20
+    queue.store.put_sync(job.job_id, outer_step=13, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    for node, layers, steps in (("g1s0", [0, 1], (99, 119)), ("g0s1", [2, 3], (39,))):
+        for step in steps:
+            f = tmp_path / f"{node}-{step}.optim.safetensors"
+            f.write_bytes(shard(layers))
+            queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                                 kind="optimizer", path=str(f), size=f.stat().st_size)
+
+    own = queue.own_moments_path(job, "g1s0", 130)
+    assert own is not None and own[1] == 130 and own[0].name == "g1s0-119.optim.safetensors"
+    stale = queue.own_moments_path(job, "g0s1", 130)
+    assert stale is not None and stale[0].name == "g0s1-39.optim.safetensors"
+    assert queue.own_moments_path(job, "g1s1", 130) is None
+
+
+def test_a_stage_that_left_gets_its_moments_back_when_it_returns(tmp_path):
+    """A group replaced, or a job re-planned (each night's wake, each stand-
+    aside), dropped every leaving machine's shards, and a sync job resumes
+    from the global weights, so nothing froze its moments: the stage came
+    back with Adam at zero, at eight resumes of ten in a `netns_pilot` run
+    (2026-11-08). A machine's newest moments outlive the clear, one file a
+    machine, where no merge reads them."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 20
+    queue.store.put_sync(job.job_id, outer_step=4, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    for node, layers in (("g1s0", [0, 1]), ("g0s1", [2, 3])):
+        for step in (39, 59):
+            f = tmp_path / f"{node}-{step}.optim.safetensors"
+            f.write_bytes(shard(layers))
+            queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                                 kind="optimizer", path=str(f), size=f.stat().st_size)
+
+    queue.clear_group_shards(job, {"g1s0"})
+    assert "g1s0" not in queue.store.adapter_history(job.job_id, "optimizer")
+    own = queue.own_moments_path(job, "g1s0", 80)
+    assert own is not None and own[0] == tmp_path / "g1s0-59.optim.safetensors" and own[0].exists()
+    assert not (tmp_path / "g1s0-39.optim.safetensors").exists()
+
+    queue.clear_shards(job)
+    assert queue.store.adapter_history(job.job_id, "optimizer") == {}
+    own = queue.own_moments_path(job, "g0s1", 80)
+    assert own is not None and own[0] == tmp_path / "g0s1-59.optim.safetensors"
+    assert queue.own_moments_path(job, "g1s0", 80) is not None
+
+    # Back, it trains and checkpoints, leaves again: one kept file, the newest.
+    f = tmp_path / "g1s0-99.optim.safetensors"
+    f.write_bytes(shard([0, 1]))
+    queue.record_adapter(job, "g1s0", rank=8, alpha=16, targets="q", step=99,
+                         kind="optimizer", path=str(f), size=f.stat().st_size)
+    queue.clear_group_shards(job, {"g1s0"})
+    queue.store.put_sync(job.job_id, outer_step=6, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    own = queue.own_moments_path(job, "g1s0", 120)
+    assert own is not None and own[0] == f
+    assert not (tmp_path / "g1s0-59.optim.safetensors").exists()
 
 
 def test_one_group_still_needs_every_stage(tmp_path):

@@ -620,10 +620,16 @@ at step 400 retrained the first 400 steps' data - not a resume, an epoch nobody
 asked for. Invisible against the hardcoded corpus, which is why it survived
 until there was a real one.
 
-**Checkpointing costs a write every 20 steps** on each stage. That interval is a
-trade rather than a measurement: longer and a lost machine costs more, shorter
-and every stage stops to write a file. Twenty steps is seconds of work on any
-model this pool can hold.
+**Checkpointing costs a write every N steps** on each stage. Longer and a lost
+machine costs more, shorter and every stage stops to upload a file. N is 20 on a
+first launch and for any job with an outer sync (its checkpoint rides the sync).
+A job without one is sized when it is planned again (T14b): Daly's
+`sqrt(2 x cost x MTBF)`, the cost being the slowest stage's checkpoint over its
+measured uplink and the MTBF the group's expected time between departures by
+tier, rounded to 20 x 2^k steps. The coordinator chooses one N per launch and
+sends it in every assignment, because the store keeps only two shards a stage:
+stages on different intervals could hold no step in common. A shard written
+after step s resumes at s + 1 (T18).
 
 ## Loading the artefact
 

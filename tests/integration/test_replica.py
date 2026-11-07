@@ -233,6 +233,64 @@ async def test_a_job_that_is_over_and_a_job_too_large_to_hold_are_not_sent(clien
     assert gone.status_code == 404
 
 
+async def test_a_file_the_pool_replaces_while_it_is_listed_is_left_out_not_an_error(
+    client, tmp_path, monkeypatch,
+):
+    """The store keeps two shards a stage and deletes the older when a newer
+    lands. A listing that read the folder just before was answered 500 for
+    every file, and the standby held nothing that round (netns_pilot,
+    2026-11-08: `optimizer-pilot-a-179` went as 219 was stored)."""
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    a_job(monkeypatch)
+    kept = store.scratch("j1", "optimizer-a-219.safetensors")
+    kept.write_bytes(b"the newer shard")
+    rotated = store.scratch("j1", "optimizer-a-179.safetensors")
+    rotated.write_bytes(b"the older shard")
+    listing = orchestrator._job_files
+
+    def rotating(store, job_id):
+        found = listing(store, job_id)
+        rotated.unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(orchestrator, "_job_files", rotating)
+    ask = {"node_id": "lab-pc"}
+    got = await client.get("/api/v1/replica/files", params=ask)
+    assert got.status_code == 200
+    assert [f["path"] for f in got.json()["files"]] == ["shards/j1/optimizer-a-219.safetensors"]
+
+    rotated.write_bytes(b"the older shard")
+    gone = await client.get("/api/v1/replica/files/j1/optimizer-a-179.safetensors", params=ask)
+    assert gone.status_code == 404
+
+
+def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, monkeypatch):
+    """The same rotation under `_hand_files`: one vanished file stopped the
+    whole handover."""
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    a_job(monkeypatch, state="running")
+    store.scratch("j1", "optimizer-a-219.safetensors").write_bytes(b"the newer shard")
+    rotated = store.scratch("j1", "optimizer-a-179.safetensors")
+    rotated.write_bytes(b"the older shard")
+    listing = orchestrator._job_files
+
+    def rotating(store, job_id):
+        found = listing(store, job_id)
+        rotated.unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(orchestrator, "_job_files", rotating)
+    running, files = orchestrator._hand_files(store, tmp_path / "handover")
+    assert running == ["j1"]
+    assert sorted(n for _, n in files) == ["optimizer-a-219.safetensors"]
+
+
 async def test_a_name_is_never_a_path_out_of_the_jobs_folder(client, tmp_path, monkeypatch):
     from daemon.api import orchestrator
 

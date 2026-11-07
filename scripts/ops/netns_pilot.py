@@ -296,6 +296,9 @@ def rehearse(args: argparse.Namespace) -> int:
         checks["every machine that stood aside was seen to, and seen back"] = (
             everything.count("worker yielded") >= 3 * args.days
             and everything.count("worker released") >= 3 * args.days)
+        resumed, missed = moments_missed(everything)
+        checks["every stage that resumed had its moments back"] = not missed
+        checks["no request answered with a server error"] = not SERVER_ERROR.search(everything)
         checks["it trained: held-out below its first value"] = (
             len(curve) >= 2 and min(curve[len(curve) // 2:]) < curve[0])
         sizes = [s["shards_mb"] for s in samples[1:]]
@@ -316,6 +319,7 @@ def rehearse(args: argparse.Namespace) -> int:
 
         result = {"job_id": jid, "checks": checks, "samples": samples, "nights": nights,
                   "wakes": wakes, "eval_points": len(curve),
+                  "moment_resumes": resumed, "moments_missed": missed,
                   "eval_first_last": [curve[0], curve[-1]] if curve else None}
         (run / "result.json").write_text(json.dumps(result, indent=1))
         print("\nchecks:")
@@ -459,6 +463,29 @@ class Pooled(Pool):
             return False
         mine = [e for e in held.get("roster", []) if e.get("node_id") == f"pilot-{name}"]
         return bool(mine) and "may_coordinate" in mine[0] and (self.home(name) / "data/replica/replica.json").exists()
+
+
+RESUMED = re.compile(r'GET /api/v1/jobs/\S+/resume\?node_id=([^&\s]+)&kind=optimizer&step=(\d+) HTTP/1\.1" (\d+)')
+STORED = re.compile(r"shard stored .*node_id=(\S+) kind=optimizer .*step=(\d+)")
+SERVER_ERROR = re.compile(r'HTTP/1\.1" 5\d\d ')
+
+
+def moments_missed(log: str) -> tuple[int, list[str]]:
+    """Optimizer resumes by a machine that had uploaded moments from before
+    the step it resumes at: how many, and those answered without them.
+
+    Every one of them restarted Adam at zero before D31, and the verdict said
+    nothing; only reading the log showed it (2026-11-08)."""
+    held: dict[str, list[int]] = {}
+    asked, missed = 0, []
+    for line in log.splitlines():
+        if m := STORED.search(line):
+            held.setdefault(m.group(1), []).append(int(m.group(2)))
+        elif (m := RESUMED.search(line)) and any(s < int(m.group(2)) for s in held.get(m.group(1), [])):
+            asked += 1
+            if m.group(3) != "200":
+                missed.append(f"{m.group(1)} at {m.group(2)}")
+    return asked, missed
 
 
 def logs(run: Path) -> str:

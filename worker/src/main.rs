@@ -1205,7 +1205,7 @@ fn is_wsl(osrelease: &str) -> bool {
     osrelease.to_ascii_lowercase().contains("microsoft")
 }
 
-fn on_wsl() -> bool {
+pub(crate) fn on_wsl() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| is_wsl(&r))
 }
 
@@ -2997,6 +2997,11 @@ fn agent() -> Result<(), String> {
                         "\n  {job} stopped: this machine yielded ({})\n                           waiting until the guards clear ({e})",
                         guards.verdict().map(|v| v.reason).unwrap_or_default(),
                     ),
+                    // Stopped with the agent, as an evaluation is: the trainer
+                    // exits on the signal it was sent, and the pool resumes
+                    // the stage elsewhere (netns_pilot 2026-11-08 logged each
+                    // planned shutdown as "failed").
+                    Err(e) if shutting_down() => println!("\n  {job} stopped with the agent ({e})"),
                     Err(e) => {
                         error!("\n  {job} failed: {e}\n  waiting for the next");
                         if e.contains("No space left on device") || e.contains("os error 28") {
@@ -4026,9 +4031,11 @@ fn trainer_command(
     // Checkpoint during the run, not only at the end, because the end is
     // exactly what a machine that goes away never reaches. The interval is a
     // trade: too long and a lost node costs more, too short and every stage
-    // stops to write a file. Twenty steps is seconds of work on any model
-    // this pool can hold.
-    cmd.arg("--checkpoint-every").arg("20");
+    // stops to write a file and the link carries little else. The
+    // orchestrator sizes it (T14b), one number for every stage of a launch,
+    // since a group is recoverable only at a step all its stages hold.
+    let every = if a.checkpoint_every > 0 { a.checkpoint_every } else { 20 };
+    cmd.arg("--checkpoint-every").arg(every.to_string());
 
     // Resuming. The merged adapter is the whole model's, because a re-plan
     // moves layers between machines and this stage may now hold a range that

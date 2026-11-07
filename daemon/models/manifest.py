@@ -5,7 +5,8 @@ merged optimiser file. Everything a stage needs in order to *read* those is
 already in their headers: names, dtypes, shapes, byte ranges. So this does not
 restate them for their own sake.
 
-**It records what the files cannot say about themselves**: which step they are,
+**It records what the files cannot say about themselves**: which step they are
+(the step a resume from them runs first, T18),
 which plan produced them, which machine contributed each layer, and whether the
 optimiser half exists at all. That is the difference between a directory of
 tensors and a checkpoint - and it is exactly what a stage needs on a morning

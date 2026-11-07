@@ -39,6 +39,9 @@ from daemon.utils.logging import get_logger
 
 # The shard kinds a stage keeps its previous checkpoint of, as `<kind>-prev`.
 HISTORY_KINDS = ("adapter", "optimizer")
+# A machine's newest moments, kept when its shards are cleared (D31): a sync
+# job resumes from the global weights, which carry none. No merge reads it.
+KEPT_MOMENTS = "moments"
 PREV = "-prev"
 
 log = get_logger(__name__)
@@ -78,6 +81,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- is the default: a job planned before this existed must keep running
     -- exactly as it did rather than acquiring a barrier nothing will meet.
     sync_every INTEGER NOT NULL DEFAULT 0,
+    -- Steps between checkpoints, sized at each launch (T14b).
+    checkpoint_every INTEGER NOT NULL DEFAULT 20,
     lr_schedule TEXT NOT NULL DEFAULT 'wsd',
     decay_steps INTEGER NOT NULL DEFAULT 0,
     outer_momentum REAL NOT NULL DEFAULT 0.0,
@@ -791,6 +796,7 @@ class Store:
         ("jobs", "init", "TEXT NOT NULL DEFAULT 'pretrained'"),
         ("jobs", "optimizer", "TEXT NOT NULL DEFAULT 'adamw'"),
         ("jobs", "sync_every", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "checkpoint_every", "INTEGER NOT NULL DEFAULT 20"),
         ("jobs", "lr_schedule", "TEXT NOT NULL DEFAULT 'wsd'"),
         ("jobs", "decay_steps", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "outer_momentum", "REAL NOT NULL DEFAULT 0.0"),
@@ -1060,7 +1066,7 @@ class Store:
                                   dataset, generate, eval_every, eval_batches,
                                   recompute, loss_chunk, boundary_codec, inner_moments, sync_codec,
                                   sync_path, adapt_rates, model_config,
-                                  mode, init, optimizer, sync_every,
+                                  mode, init, optimizer, sync_every, checkpoint_every,
                                   lr_schedule, decay_steps, outer_momentum,
                                   warmup_steps, lr, weight_decay, lora_rank, lora_alpha, lora_dropout,
                                   group_resume, group_restarts,
@@ -1074,13 +1080,14 @@ class Store:
                                   evaluator, evaluator_assigned_at, eval_deadline, eval_candidates,
                                   state, reason, reason_at, problem, warnings, profile, plan,
                                   created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason, reason_at=excluded.reason_at,
                     problem=excluded.problem,
                     warnings=excluded.warnings, plan=excluded.plan,
                     -- The planner's, set after the row is first written.
                     sync_every=excluded.sync_every,
+                    checkpoint_every=excluded.checkpoint_every,
                     group_resume=excluded.group_resume,
                     group_restarts=excluded.group_restarts,
                     group_skip=excluded.group_skip,
@@ -1121,6 +1128,7 @@ class Store:
                     int(getattr(job, "adapt_rates", True)),
                     getattr(job, "model_config", ""),
                     job.mode, job.init, job.optimizer, job.sync_every,
+                    int(getattr(job, "checkpoint_every", 20)),
                     job.lr_schedule, job.decay_steps, job.outer_momentum,
                     job.warmup_steps, job.lr, job.weight_decay, job.lora_rank, job.lora_alpha,
                     job.lora_dropout,
@@ -2333,9 +2341,11 @@ class Store:
         exactly what lets an outer sync still happen while one group is being
         put back together.
         """
-        where = "job_id = ? AND node_id = ?" + (" AND kind = ?" if kind is not None else "")
-        args = (job_id, node_id) if kind is None else (job_id, node_id, kind)
+        where = "job_id = ? AND node_id = ? AND kind " + ("= ?" if kind is not None else "!= ?")
+        args = (job_id, node_id, KEPT_MOMENTS if kind is None else kind)
         with self._lock:
+            if kind is None:
+                self._keep_moments(job_id, [node_id])
             paths = [r["path"] for r in self._db.execute(
                 f"SELECT path FROM adapters WHERE {where}", args).fetchall()]  # noqa: S608
             self._db.execute(f"DELETE FROM adapters WHERE {where}", args)  # noqa: S608
@@ -2415,12 +2425,47 @@ class Store:
         merge where two shards claim the same layer because the split moved.
         """
         with self._lock:
+            nodes = [r["node_id"] for r in self._db.execute(
+                "SELECT DISTINCT node_id FROM adapters WHERE job_id = ? AND kind = 'optimizer'",
+                (job_id,)).fetchall()]
+            self._keep_moments(job_id, nodes)
             paths = [r["path"] for r in self._db.execute(
-                "SELECT path FROM adapters WHERE job_id = ?", (job_id,)).fetchall()]
-            self._db.execute("DELETE FROM adapters WHERE job_id = ?", (job_id,))
+                "SELECT path FROM adapters WHERE job_id = ? AND kind != ?",
+                (job_id, KEPT_MOMENTS)).fetchall()]
+            self._db.execute("DELETE FROM adapters WHERE job_id = ? AND kind != ?",
+                             (job_id, KEPT_MOMENTS))
             self._db.commit()
         for path in paths:
             self._unlink_unless(path)
+
+    def _keep_moments(self, job_id: str, nodes: list[str]) -> None:
+        """Each machine's newest moments become its kept ones, replacing the
+        last it had. Under the lock, before a clear deletes the rest."""
+        for node in nodes:
+            cur = self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
+                (job_id, node)).fetchone()
+            if cur is None or not cur["path"]:
+                continue
+            old = self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node, KEPT_MOMENTS)).fetchone()
+            if old is not None:
+                self._unlink_unless(old["path"], cur["path"])
+            self._db.execute(
+                "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node, KEPT_MOMENTS))
+            self._db.execute(
+                "UPDATE adapters SET kind = ? WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
+                (KEPT_MOMENTS, job_id, node))
+
+    def kept_moments(self, job_id: str, node_id: str) -> dict[str, Any] | None:
+        """The moments a machine's last clear kept (`_keep_moments`): `step`, `path`."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT step, path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node_id, KEPT_MOMENTS)).fetchone()
+        return dict(row) if row is not None else None
 
     def delete_stages(self, job_id: str, nodes: list[str]) -> None:
         """Forget stages that left the job. A row kept after its stage was
