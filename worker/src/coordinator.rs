@@ -708,6 +708,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(what @ ("backup" | "snapshot")) => return housekeeping(&home, what),
         Some("takeover") => return crate::takeover::run(&home, &args[1..]),
         Some("upgrade") => return upgrade(&home, args.get(1).map(String::as_str)),
+        // Kept running on Windows (`login.rs`): detached by its Run value, then kept.
+        Some("keep") if args.get(1).map(String::as_str) == Some("--detach") => {
+            return crate::login::detach_from(&["coordinator", "keep"], &args[2..], "coordinator.log")
+        }
+        Some("keep") => return crate::login::keep(),
         _ => {}
     }
     // The machine that made the pool, taking it back from a stand-in (D37):

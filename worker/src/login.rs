@@ -145,10 +145,16 @@ fn mac_uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// The Run value: the binary, started detached, so a login opens no window.
-fn run_value(exe: &Path) -> String {
-    format!("\"{}\" agent --detach", exe.to_string_lossy())
+/// The Run value: the binary, started detached, so a login opens no window,
+/// with the home it was installed for (a Run value carries no environment).
+fn run_value(exe: &Path, what: &[&str], home: &Path) -> String {
+    format!("\"{}\" {} --detach --home \"{}\"", exe.to_string_lossy(), what.join(" "), home.to_string_lossy())
 }
+
+/// The Run value's name for the agent, and for the coordinator's keeper.
+const COORDINATOR_RUN_NAME: &str = "DSCP coordinator";
+/// The keeper's pid, so `service uninstall --coordinator` stops it.
+const KEEPER_PID: &str = "coordinator-keeper.pid";
 
 fn reg(args: &[&str]) -> Result<String, String> {
     let out = Command::new("reg").args(args).output().map_err(|e| format!("cannot run reg: {e}"))?;
@@ -159,6 +165,12 @@ fn reg(args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn set_run_value(name: &str, value: &str) -> Result<(), String> {
+    reg(&["add", RUN_KEY, "/v", name, "/t", "REG_SZ", "/d", value, "/f"])
+        .map(|_| ())
+        .map_err(|e| format!("cannot write {RUN_KEY}\\{name}: {e}"))
+}
+
 fn windows_install(start: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let home = crate::home();
@@ -167,12 +179,11 @@ fn windows_install(start: bool) -> Result<(), String> {
                     then: dscp join <link>"
             .into());
     }
-    reg(&["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", &run_value(&exe), "/f"])
-        .map_err(|e| format!("cannot write {RUN_KEY}\\{RUN_NAME}: {e}"))?;
+    set_run_value(RUN_NAME, &run_value(&exe, &["agent"], &home))?;
     println!("  it starts at every login: {RUN_KEY}\\{RUN_NAME}");
     println!("  it runs {} agent with DSCP_HOME={}", exe.display(), home.display());
     if start {
-        detach(&exe)?;
+        detach(&exe, &["agent"], &home, "agent.log")?;
         println!("  started");
     }
     println!("  what it is doing: dscp status");
@@ -190,12 +201,114 @@ fn windows_uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// Start `exe agent` with no console window, and return. What the Run value
-/// starts: a program run at login with a console opens one, and an agent in
-/// it would stop when a person closed it.
-pub fn detach(exe: &Path) -> Result<(), String> {
+/// The coordinator kept on Windows: its keeper (`keep`) at every login, as
+/// systemd and launchd keep it elsewhere.
+fn windows_install_coordinator(start: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
+    let home = crate::home();
+    set_run_value(COORDINATOR_RUN_NAME, &run_value(&exe, &["coordinator", "keep"], &home))?;
+    println!("  it starts at every login: {RUN_KEY}\\{COORDINATOR_RUN_NAME}");
+    println!("  it runs {} coordinator with DSCP_HOME={}", exe.display(), home.display());
+    println!("  a snapshot of every unfinished job each hour, and a copy of its database each day");
+    if !start {
+        println!("  not started (--no-start); it starts at your next login");
+        return Ok(());
+    }
+    stop_keeper(&home);
+    detach(&exe, &["coordinator", "keep"], &home, "coordinator.log")?;
+    println!("  waiting for it to answer (a first start builds its runtime: a minute or two)");
+    if !crate::coordinator::answers_within(&home, std::time::Duration::from_secs(300)) {
+        println!("  it has not answered in 5 minutes; what it is doing: {}", home.join("logs").display());
+        return Ok(());
+    }
+    println!("  it answers");
+    println!("  other machines reach it only through Windows Firewall: when Windows asks, allow");
+    println!("  dscp-worker on private networks (it needs an administrator's yes once)");
+    println!("  the web page's owner link: `dscp coordinator link`");
+    println!("  to let a machine join: `dscp coordinator invite`");
+    Ok(())
+}
+
+fn windows_uninstall_coordinator() -> Result<(), String> {
+    let home = crate::home();
+    if reg(&["query", RUN_KEY, "/v", COORDINATOR_RUN_NAME]).is_ok() {
+        reg(&["delete", RUN_KEY, "/v", COORDINATOR_RUN_NAME, "/f"]).map_err(|e| format!("cannot remove it: {e}"))?;
+    }
+    stop_keeper(&home);
+    println!("  stopped, and it no longer starts at login");
+    println!("  the pool's database, secrets and backups are untouched in {}", home.display());
+    Ok(())
+}
+
+/// Stop a keeper this home recorded, and with it its coordinator (it is in
+/// the keeper's job, `lifetime.rs`).
+fn stop_keeper(home: &Path) {
+    let file = home.join(KEEPER_PID);
+    let pid = std::fs::read_to_string(&file).ok().and_then(|p| p.trim().parse::<u32>().ok());
+    if let Some(pid) = pid.filter(|p| crate::release::alive(*p)) {
+        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+        println!("  stopped the coordinator that was running (pid {pid})");
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+/// `coordinator keep`: what a service manager does for the coordinator, on a
+/// machine with none a person can use without an administrator (Windows).
+/// Runs `coordinator`, starts it again 10 s after it stops unless it stood
+/// aside for another (exit 3, as `RestartPreventExitStatus=3`), takes a
+/// snapshot every hour and a copy of the database every day, the first of
+/// each an hour after it starts.
+pub fn keep() -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
+    let home = crate::home();
+    // What this starts ends with it; `stop_keeper` ends both by ending this.
+    crate::lifetime::hold_children();
+    std::fs::write(home.join(KEEPER_PID), std::process::id().to_string())
+        .map_err(|e| format!("cannot record this keeper: {e}"))?;
+    let hour = Duration::from_secs(3600);
+    let (mut snapshot_at, mut backup_at) = (Instant::now() + hour, Instant::now() + hour);
+    let chore = |what: &str| match Command::new(&exe).args(["coordinator", what]).status() {
+        Ok(s) if s.success() => println!("keeper: {what} done"),
+        Ok(s) => println!("keeper: {what} exited with {s}"),
+        Err(e) => println!("keeper: {what} could not start: {e}"),
+    };
+    loop {
+        let mut coordinator = Command::new(&exe)
+            .arg("coordinator")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start the coordinator: {e}"))?;
+        let ended = loop {
+            if let Some(status) = coordinator.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            if Instant::now() >= snapshot_at {
+                chore("snapshot");
+                snapshot_at = Instant::now() + hour;
+            }
+            if Instant::now() >= backup_at {
+                chore("backup");
+                backup_at = Instant::now() + 24 * hour;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        };
+        if ended.code() == Some(3) {
+            println!("keeper: the coordinator stood aside for another; not started again");
+            return Ok(());
+        }
+        println!("keeper: the coordinator stopped ({ended}); starting it again in 10 s");
+        std::thread::sleep(Duration::from_secs(10));
+    }
+}
+
+/// `<what> --detach [--home <dir>]`: start `exe what` for `home` with no
+/// console window, its output appended to `logs/<log>`, and return. What a
+/// Run value starts: a program run at login with a console opens one, and
+/// whatever ran in it would stop when a person closed it.
+pub fn detach(exe: &Path, what: &[&str], home: &Path, log: &str) -> Result<(), String> {
     let mut cmd = Command::new(exe);
-    cmd.arg("agent").stdin(std::process::Stdio::null());
+    cmd.args(what).env("DSCP_HOME", home).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -205,16 +318,26 @@ pub fn detach(exe: &Path) -> Result<(), String> {
         // agent with no console at all opens a new window for each of those.
         cmd.creation_flags(0x0800_0000 | 0x0000_0200);
     }
-    let logs = crate::home().join("logs");
+    let logs = home.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| format!("cannot create {}: {e}", logs.display()))?;
-    let log = std::fs::OpenOptions::new()
+    let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(logs.join("agent.log"))
+        .open(logs.join(log))
         .map_err(|e| format!("cannot open its log: {e}"))?;
-    let err = log.try_clone().map_err(|e| e.to_string())?;
-    cmd.stdout(log).stderr(err);
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    cmd.stdout(out).stderr(err);
     cmd.spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
+}
+
+/// `dscp <what> --detach [--home <dir>]`, from the arguments after `what`.
+pub fn detach_from(what: &[&str], rest: &[String], log: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
+    let home = match rest.iter().position(|a| a == "--home") {
+        Some(i) => PathBuf::from(rest.get(i + 1).ok_or("--home names no folder")?),
+        None => crate::home(),
+    };
+    detach(&exe, what, &home, log)
 }
 
 /// `service` off Linux, or None on Linux, where `service.rs` answers.
@@ -234,10 +357,9 @@ pub fn run(args: &[String]) -> Option<Result<(), String>> {
         return Some(match (verb, has("--coordinator")) {
             (Some("install"), false) => windows_install(start),
             (Some("uninstall"), false) => windows_uninstall(),
-            (_, true) => Err("keeping a coordinator running is not built for Windows yet; \
-                              `dscp coordinator` runs it while its terminal is open"
-                .into()),
-            _ => Err("usage: service <install|uninstall>".into()),
+            (Some("install"), true) => windows_install_coordinator(start),
+            (Some("uninstall"), true) => windows_uninstall_coordinator(),
+            _ => Err("usage: service <install|uninstall> [--coordinator] [--no-start]".into()),
         });
     }
     None
@@ -266,9 +388,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_starts_the_agent_detached_at_login() {
+    fn windows_starts_the_agent_and_the_coordinator_detached_at_login() {
         let exe = Path::new(r"C:\Users\a b\AppData\Local\Programs\dscp\dscp-worker.exe");
-        assert_eq!(run_value(exe), r#""C:\Users\a b\AppData\Local\Programs\dscp\dscp-worker.exe" agent --detach"#);
+        let home = Path::new(r"C:\Users\a b\.dscp");
+        assert_eq!(
+            run_value(exe, &["agent"], home),
+            r#""C:\Users\a b\AppData\Local\Programs\dscp\dscp-worker.exe" agent --detach --home "C:\Users\a b\.dscp""#
+        );
+        assert!(run_value(exe, &["coordinator", "keep"], home).contains(" coordinator keep --detach --home "));
     }
 
     #[test]

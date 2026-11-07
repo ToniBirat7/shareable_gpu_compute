@@ -73,7 +73,7 @@ Each is done when it runs on the platform itself: a CI runner for Windows and ma
 5. **Start at login without an administrator** (done, `worker/src/login.rs`): on macOS three LaunchAgents keep the coordinator and its nightly copy and hourly snapshot (`launchctl bootstrap gui/<uid>`), and a worker install is refused with `no-nvidia-here`; on Windows a value under the user's own `HKCU\...\CurrentVersion\Run` starts `dscp agent --detach`, which starts the agent again with no console window.
    A Run value rather than a logon task: `schtasks /SC ONLOGON` can need an administrator, the Run key never does.
    Systemd as today on Linux; never at boot on node-a (owner rule).
-   Not yet: a coordinator kept running on Windows.
+   A coordinator on Windows is kept by `coordinator keep` (started again 10 s after it stops, an hourly snapshot, a daily copy), from a second Run value; other machines reach it once Windows Firewall is told yes, which needs an administrator once.
 6. **The desktop app on Windows and macOS**: a sidecar per OS built in CI (not yet); `CREATE_NO_WINDOW` on every spawn and the share controls hidden behind `no-nvidia-here`, with a `no-gpu` row in the states table the window and the tray read (done 2026-11-07).
 7. **Guards off Linux** (done for Windows 2026-11-07; a Mac never trains, so it needs none): battery from `GetSystemPowerStatus`, full screen from `SHQueryUserNotificationState`, and a job object that ends every process the agent started when the agent ends (`worker/src/lifetime.rs`).
    A release the agent aligns to now starts beside it on Windows, where there is no exec, instead of asking the person to start the agent again.

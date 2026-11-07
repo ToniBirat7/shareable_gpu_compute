@@ -5346,7 +5346,7 @@ fn main() {
         // `--detach`: start it again with no window, and return (what a
         // Windows login starts, `login.rs`).
         "agent" if std::env::args().nth(2).as_deref() == Some("--detach") => {
-            std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| login::detach(&exe))
+            login::detach_from(&["agent"], &std::env::args().skip(3).collect::<Vec<_>>(), "agent.log")
         }
         "agent" => agent(),
         // Join a pool from the link or code its owner handed over (D36).
