@@ -12,7 +12,7 @@
 
 [Unit]
 Description=DSCP worker (Tier 2, volunteer)
-Documentation=https://github.com/ToniBirat7/shareable_gpu_compute
+Documentation=https://github.com/ToniBirat7/dscp
 After=network-online.target
 
 [Service]

@@ -227,16 +227,20 @@ if [ -n "$VERSION" ]; then
     echo "  ./scripts/ops/release.sh keygen" >&2
     exit 1
   fi
+  # Every file the signed list names, so nothing is published unsigned and
+  # nothing signed is left out (install.sh among them: the install command
+  # below fetches it from the release, and the public repository holds no source).
+  ASSETS=$(awk '{printf "%s ", $2}' "$DIST/SHA256SUMS")
   cat <<NEXT
 
 Ready. To publish, run this yourself:
 
-  gh release create $VERSION $DIST/$ASSET $DIST/SHA256SUMS $DIST/SHA256SUMS.sig \\
-     --repo ToniBirat7/shareable_gpu_compute \\
+  cd "$DIST" && gh release create $VERSION $ASSETS SHA256SUMS SHA256SUMS.sig \\
+     --repo ToniBirat7/dscp \\
      --title "$VERSION" --notes "dscp-worker $VERSION"
 
 Then a student installs with:
 
-  curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+  curl -fsSL https://github.com/ToniBirat7/dscp/releases/latest/download/install.sh | sh
 NEXT
 fi

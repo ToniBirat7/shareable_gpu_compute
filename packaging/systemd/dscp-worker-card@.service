@@ -15,7 +15,7 @@
 
 [Unit]
 Description=DSCP worker (Tier 1, card %i)
-Documentation=https://github.com/ToniBirat7/shareable_gpu_compute
+Documentation=https://github.com/ToniBirat7/dscp
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600

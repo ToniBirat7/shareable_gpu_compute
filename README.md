@@ -99,10 +99,12 @@ Chosen because it is what the surrounding ecosystem uses - PyTorch, vLLM, Huggin
 Ollama - and because its explicit patent grant is what lets a university department adopt
 something without asking its legal office first.
 
-**The repository is private today**, so the one-line installer and the release assets it fetches
-are unreachable to anyone without access. The offline route works and is the supported one:
+**The source is private today; the releases are public.** The signed binaries, the desktop
+package and the installer are published at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp)
+(the owner, 2026-11-07), so the one-line installer works for anyone. A closed network installs
+offline from the same files:
 
-    DSCP_DIST=/path/to/dist sh scripts/install.sh
+    DSCP_DIST=/path/to/dist sh install.sh
 
 See [`docs/reference/DEPLOYMENT.md`](docs/reference/DEPLOYMENT.md).
 
@@ -138,12 +140,12 @@ To pick up where work stopped, read [`docs/RESUME.md`](docs/RESUME.md).
 
 Needs a Linux machine with an Nvidia card for each machine that trains, and one machine to hold the pool.
 No Python, Docker, Node or checkout on any of them.
-Until the repository is public the one-line installer cannot reach its release; use the offline route under *Licence* above.
+The releases and the installer are public at [ToniBirat7/dscp](https://github.com/ToniBirat7/dscp); the source opens later (D36).
 
 On the machine that will hold the pool:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ToniBirat7/shareable_gpu_compute/master/scripts/install.sh | sh
+curl -fsSL https://github.com/ToniBirat7/dscp/releases/latest/download/install.sh | sh
 dscp service install --coordinator   # keeps the pool running, with a nightly backup
 dscp coordinator link                # prints a link that signs your browser in as the pool's owner
 dscp coordinator invite              # prints a link for each machine that will join
