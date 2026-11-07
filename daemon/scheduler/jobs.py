@@ -31,7 +31,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -226,6 +226,32 @@ SYNC_DEADLINE_S = 300.0
 # thing #31 exists to stop. The traffic argument that motivates a large H does
 # not bind either - the payload is one LoRA adapter, about 1.86 MB, not a model.
 DEFAULT_SYNC_EVERY = 20
+
+# A stage's share of an outer sync crosses its link to the coordinator twice:
+# its weights up, the average back. A relay is near symmetric
+# (`docs/research/RELAYED_MACHINE.md`), so the measured uplink times both.
+SYNC_CROSSINGS = 2
+
+
+@dataclass(frozen=True)
+class SlowSync:
+    """A machine whose share of a pre-training sync the other groups cannot cover.
+
+    From the uplink the coordinator timed on the machine's own uploads, and
+    the per-update times the job's groups measured, so nothing here is an
+    estimate of a link or a card nobody has used (RELAYED_MACHINE 3.2).
+    """
+
+    mb_s: float
+    sync_s: float
+    covered_s: float
+
+    def said(self, node_id: str) -> str:
+        return (
+            f"{node_id} sends the coordinator {self.mb_s:.2f} MB/s, so its share of a sync "
+            f"takes about {self.sync_s:.0f} s up and back, and the other groups can keep "
+            f"training for {self.covered_s:.0f} s while they wait for it"
+        )
 
 
 @dataclass
@@ -610,6 +636,10 @@ class JobQueue:
         # Why a job took nobody on at its last boundary, so the reason is logged
         # when it changes rather than on every outer step.
         self._no_admission: dict[str, str] = {}
+        # Each job's latest sync upload from each stage, in bytes: what a
+        # stage's share of a sync weighs, for `_too_slow_to_sync`. In memory,
+        # because an unknown size refuses nobody.
+        self._sync_sizes: dict[str, dict[str, int]] = {}
         # Held in memory as well as in the store, so the credit surface works
         # identically with and without persistence. The store is for surviving a
         # restart, not for being the only copy.
@@ -1292,7 +1322,9 @@ class JobQueue:
             if p.node_id not in avoid and p.node_id not in held
         ]
         try:
-            plan = self._solve(job, peers)
+            plan, slow = self._fast_enough(
+                job, peers, lambda some: self._solve(job, some), keep_slow=True,
+            )
         except TopologyError as exc:
             # Admission proved Tier 1 alone worked *when it ran*, so a failure
             # here is usually about the wider pool. Usually: a job being
@@ -1360,6 +1392,7 @@ class JobQueue:
                 "some links between assigned peers have never been measured; "
                 "the boundary time for this plan is unknown, not zero"
             )
+        warnings.extend(f"left out: {s.said(n)}" for n, s in sorted(slow.items()))
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)
@@ -2741,6 +2774,168 @@ class JobQueue:
         """Optimizer updates per step for this group (D35)."""
         return job.group_rates.get(group_id, 1.0)
 
+    # ── A machine whose sync the other groups cannot cover (RELAYED_MACHINE 3.2) ──
+    #
+    # Every outer sync crosses each stage's link to the coordinator, and the
+    # planner weighs only the links inside a group. On the pilot node-a reached
+    # the coordinator through a relay at about 0.27 MB/s: a LoRA adapter's
+    # share is seconds there, and a pre-training share is minutes to an hour.
+    # D35 hides a group's slow sync by giving the others more updates a step
+    # while they wait, up to `rates.RATE_CAP`; past that they stand idle at
+    # every barrier. So for a pre-training job only, a machine whose measured
+    # share outlasts what D35 can cover is left out of new groups, and its
+    # group is dropped while a group without one remains. Unknown is not slow:
+    # a machine that never sent a sync, or a job whose groups have not
+    # stepped, is judged by nothing and refused nothing.
+
+    @guarded
+    def _group_update_ms(self, job: Job) -> dict[int, float]:
+        """Each group's time per update, as its slowest stage's median (D35)."""
+        pace: dict[int, float] = {}
+        for gid, nodes in self.groups(job).items():
+            timed = [
+                sorted(sp.update_ms)[len(sp.update_ms) // 2]
+                for n in nodes
+                if (sp := job.progress.stages.get(n)) is not None and sp.update_ms
+            ]
+            if timed:
+                pace[gid] = max(timed)
+        return pace
+
+    @guarded
+    def _sync_bytes_per_layer(self, job: Job) -> float | None:
+        """The job's measured sync bytes spread over the layers that sent them."""
+        sizes = self._sync_sizes.get(job.job_id) or {}
+        if job.plan is None or not sizes:
+            return None
+        layers = {s.node_id: s.num_layers for g in job.plan.groups for s in g.stages}
+        sent = [(sizes[n], layers[n]) for n in sizes if layers.get(n, 0) > 0]
+        if not sent:
+            return None
+        return sum(b for b, _ in sent) / sum(n for _, n in sent)
+
+    @guarded
+    def _sync_reading(self, job: Job, stage: Stage) -> SlowSync | None:
+        """This stage's share of a sync against what the other groups can cover.
+
+        While a group syncs, the others take more updates a step, and the
+        first to reach `RATE_CAP` is the fastest: it can stretch an interval to
+        `RATE_CAP x sync_every` of its updates, of which the stage's own group
+        spends `sync_every` of its own. A stage not yet in a group is taken to
+        be as slow as the slowest. None when there is nothing to judge by, or
+        when compute alone already uses the slack, which is not the link's to
+        answer for.
+        """
+        if job.mode != "pretrain" or job.sync_every <= 0:
+            return None
+        pace = self._group_update_ms(job)
+        gid = self.group_of(job, stage.node_id)
+        others = [ms for g, ms in pace.items() if g != gid]
+        per_layer = self._sync_bytes_per_layer(job)
+        mb_s = self.registry.uplink_of(stage.node_id)
+        if not others or per_layer is None or mb_s is None or mb_s <= 0:
+            return None
+        own = pace[gid] if gid in pace else max(pace.values())
+        covered_s = job.sync_every * (rates.RATE_CAP * min(others) - own) / 1000.0
+        if covered_s <= 0:
+            return None
+        sync_s = SYNC_CROSSINGS * per_layer * stage.num_layers / (mb_s * 1e6)
+        return SlowSync(mb_s=mb_s, sync_s=sync_s, covered_s=covered_s)
+
+    @guarded
+    def _too_slow_to_sync(self, job: Job, plan: Plan) -> dict[str, SlowSync]:
+        """The machines of `plan` whose share of a sync the other groups cannot cover."""
+        slow: dict[str, SlowSync] = {}
+        for group in plan.groups:
+            for stage in group.stages:
+                reading = self._sync_reading(job, stage)
+                if reading is not None and reading.sync_s > reading.covered_s:
+                    slow[stage.node_id] = reading
+        return slow
+
+    @guarded
+    def _fast_enough(
+        self, job: Job, peers: list[Peer], solve_with: Callable[[list[Peer]], Plan],
+        *, keep_slow: bool,
+    ) -> tuple[Plan, dict[str, SlowSync]]:
+        """Solve on `peers`, then again without any machine too slow to sync.
+
+        Returns the plan and who was left out. When nothing fits without them,
+        `keep_slow` returns the plan that held them, because a job that syncs
+        slowly is better than none; otherwise the refusal names them.
+        """
+        plan = solve_with(peers)
+        left_out: dict[str, SlowSync] = {}
+        while slow := self._too_slow_to_sync(job, plan):
+            left_out.update(slow)
+            fewer = [p for p in peers if p.node_id not in left_out]
+            try:
+                plan = solve_with(fewer)
+            except TopologyError:
+                if keep_slow:
+                    held = {s.node_id for g in plan.groups for s in g.stages}
+                    return plan, {n: s for n, s in left_out.items() if n not in held}
+                raise TopologyError("; ".join(
+                    s.said(n) for n, s in sorted(left_out.items())
+                )) from None
+            peers = fewer
+        if left_out:
+            log.info(
+                "left out of a pre-training plan for a slow sync", job_id=job.job_id,
+                nodes={n: round(s.sync_s) for n, s in left_out.items()},
+            )
+        return plan, left_out
+
+    @guarded
+    def stage_held(self, job: Job, node_id: str) -> Stage | None:
+        """The stage this machine holds in the job's plan, if any."""
+        if job.plan is None:
+            return None
+        return next(
+            (s for g in job.plan.groups for s in g.stages if s.node_id == node_id), None,
+        )
+
+    @guarded
+    def sync_reading(self, job: Job, stage: Stage | None) -> dict[str, Any] | None:
+        """What a sync reply tells a stage about its link, for `uplink-slow`.
+
+        The stage as it was when the upload came in: the close that upload
+        made may have dropped its group for exactly this reading.
+        """
+        reading = None if stage is None else self._sync_reading(job, stage)
+        if reading is None:
+            return None
+        return {
+            "mb_s": round(reading.mb_s, 3), "sync_s": round(reading.sync_s, 1),
+            "covered_s": round(reading.covered_s, 1),
+            "slow": reading.sync_s > reading.covered_s,
+        }
+
+    @guarded
+    def _drop_slow_groups(self, job: Job) -> None:
+        """Drop each group holding a stage too slow to sync, while a group without one remains.
+
+        At a close, where the measurement is new and a group leaves at a
+        boundary as a missed sync's would. The machines go back to the pool,
+        and `_fast_enough` keeps them out of the admission that follows. Only
+        while a group with no slow stage remains: groups that are all slow
+        send their shares at once, each over its own link, and hold nobody up.
+        """
+        if job.plan is None:
+            return
+        slow = self._too_slow_to_sync(job, job.plan)
+        by_group = self.groups(job)
+        if not slow or all(any(n in slow for n in nodes) for nodes in by_group.values()):
+            return
+        for gid, nodes in by_group.items():
+            held = [n for n in nodes if n in slow]
+            if not held:
+                continue
+            why = "; ".join(slow[n].said(n) for n in held)
+            audit().warning("group dropped for a slow sync", job_id=job.job_id,
+                            group_id=gid, why=why)
+            self.drop_group(job, gid, why=why)
+
     @guarded
     def _stage_node(self, job: Job, group_id: int) -> str:
         """The first stage of a group, by name, or `""` if it has none left."""
@@ -3817,8 +4012,8 @@ class JobQueue:
             return False, "nothing is left that is not already in this job"
 
         try:
-            one = solve(
-                candidates,
+            one, _ = self._fast_enough(job, candidates, lambda some: solve(
+                some,
                 self.registry.links(),
                 job.profile,
                 seq_len=job.seq_len,
@@ -3836,7 +4031,7 @@ class JobQueue:
                 # undercount, on the one branch least able to absorb it.
                 mode=job.mode,
                 optimizer=job.optimizer,
-            )
+            ), keep_slow=False)
         except TopologyError as exc:
             return False, f"no replacement group fits: {exc}"
         if not one.groups:
@@ -3946,8 +4141,8 @@ class JobQueue:
             return False, "no spare machines"
 
         try:
-            one = solve(
-                candidates,
+            one, _ = self._fast_enough(job, candidates, lambda some: solve(
+                some,
                 self.registry.links(),
                 job.profile,
                 seq_len=job.seq_len,
@@ -3959,7 +4154,7 @@ class JobQueue:
                 tier1_only=job.tier1_only,
                 mode=job.mode,
                 optimizer=job.optimizer,
-            )
+            ), keep_slow=False)
         except TopologyError as exc:
             return False, f"no new group fits: {exc}"
 
@@ -4028,7 +4223,7 @@ class JobQueue:
         gone = sorted(g for g in job.excused_groups
                       if any(s.group_id == g for s in job.progress.stages.values()))
         for g in gone:
-            self.drop_group(job, g)
+            self.drop_group(job, g, why="it was excused and the job finished without it")
         job.state = JobState.DONE
         job.reason = "every stage reported done" + (
             f"; {listed('group', gone)} left before the end" if gone else "")
@@ -4082,8 +4277,12 @@ class JobQueue:
         return True
 
     @guarded
-    def drop_group(self, job: Job, group_id: int) -> bool:
-        """Drop a group permanently from the job after N consecutive missed syncs (Sprint D).
+    def drop_group(
+        self, job: Job, group_id: int, why: str = "it missed consecutive outer syncs",
+    ) -> bool:
+        """Drop a group permanently from the job: after N consecutive missed syncs
+        (Sprint D), when an excused one is left at the end, or when it is too
+        slow to sync (RELAYED_MACHINE 3.2). `why` says which, in the log.
 
         Removes the group from job.plan.groups without disturbing surviving groups.
         G drops by 1. Zero restarts on surviving stages.
@@ -4127,14 +4326,14 @@ class JobQueue:
 
         self._persist(job, progress=True)
         log.warning(
-            "dropped group from job after consecutive missed syncs",
-            job_id=job.job_id, group_id=group_id,
+            "dropped group from job",
+            job_id=job.job_id, group_id=group_id, why=why,
             remaining_groups=len(job.plan.groups),
             dropped_nodes=dropped_nodes,
         )
         audit().info(
             "group dropped",
-            job_id=job.job_id, group_id=group_id,
+            job_id=job.job_id, group_id=group_id, why=why,
             remaining_groups=len(job.plan.groups),
             dropped_stages=dropped_nodes,
         )
@@ -4213,6 +4412,9 @@ class JobQueue:
         )
         if outer_step == current:
             job.sync_arrived[node_id] = now
+        weighs = size if size >= 0 else len(blob)
+        if weighs > 0:
+            self._sync_sizes.setdefault(job.job_id, {})[node_id] = weighs
         return None
 
     # ── Late groups (D33) ──
@@ -4861,6 +5063,9 @@ class JobQueue:
         for gid in dropped:
             if job.group_missed_syncs.get(gid, 0) >= job.max_missed_syncs:
                 self.drop_group(job, gid)
+        # And one whose machine's share of the sync outlasts the interval,
+        # before admission, which then leaves that machine out.
+        self._drop_slow_groups(job)
 
         # Elastic group admission at the sync boundary (D17).
         #

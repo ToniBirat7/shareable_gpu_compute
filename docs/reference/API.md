@@ -247,11 +247,21 @@ Nothing is counted on an open pool, which has no tokens to count against.
 
 ### A machine's link to the coordinator (O16)
 
-    GET  /api/v1/workers                  workers[i].uplink_mb_s   MB/s, or null until it has sent a sync
+    GET  /api/v1/workers                  workers[i].uplink_mb_s   MB/s, or null until it has sent a sync, or none in six hours
 
 Timed from the machine's own sync uploads, as the coordinator reads the body: the one link every outer step crosses, and the one no probe measures.
 The median of its last five uploads of a megabyte or more, because a smaller one is mostly round trips and a checkpoint sharing the link slows one upload, not the next.
 Kept in memory, like the probes: a coordinator that restarts knows it again from the next sync.
+And for six hours (`UPLINK_FRESH_S`): a laptop's link is the network it is on now, so an older reading is null, and a machine left out for one is tried again.
+
+    POST /api/v1/jobs/{id}/sync/{n}       -> {..., "uplink": {"mb_s", "sync_s", "covered_s", "slow"}}   pre-training only
+
+What the planner does with it, for a pre-training job (`../research/RELAYED_MACHINE.md` 3.2).
+A stage's share of a sync is the job's measured sync bytes per layer times its layers, up and back at its `uplink_mb_s`: `sync_s`.
+While it syncs, D35 gives the other groups more updates a step, up to `RATE_CAP` (8); the fastest reaches it first, so they can cover `covered_s = sync_every x (8 x its per-update time - the stage's own group's)`, at rate 1.
+A machine with `sync_s` past `covered_s` is left out of new groups (`plan`, `replan_group`, admission), and its group is dropped at a close while a group without such a machine remains; a whole plan keeps it when nothing fits without it.
+Unknown is not slow: no timed upload, no sync yet, or groups that have not stepped judge nobody, and a LoRA job is never judged.
+The reply carries the reading so the worker raises `uplink-slow` with it, and clears it on a reply without one.
 
 ### Dialled back: can anybody reach this machine? (Sprint O)
 

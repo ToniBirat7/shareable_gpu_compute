@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 27] = [
+        let used: [(&str, &[(&str, &str)]); 28] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
@@ -92,6 +92,7 @@ mod tests {
             ("storage-agent-running", &[("pid", "4242")]),
             ("runtime-behind", &[("have", "torch 2.12.1 (this release pins 2.13.0)"), ("why", "the disk filled up")]),
             ("behind-nat", &[("seen", "203.0.113.9")]),
+            ("uplink-slow", &[("rate", "0.27"), ("sync", "31 minutes"), ("covered", "61 s")]),
             ("wsl-nat", &[]),
             ("port-closed", &[("ports", "47599 and 47600"), ("command", "sudo ufw allow 47599:47620/tcp")]),
             (

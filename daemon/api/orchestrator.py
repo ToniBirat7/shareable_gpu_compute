@@ -2725,6 +2725,9 @@ async def upload_sync(
     await run_in_threadpool(
         _registry.record_upload, node_id, size - _resumed_from(request), time.monotonic() - began,
     )
+    # Before the close: it may drop this machine's group for being slow, and
+    # the reply still says why (`uplink-slow`).
+    stage = await run_in_threadpool(_jobs.stage_held, job, node_id)
     try:
         # On a worker thread, because this is where the outer step happens.
         # `accept_sync` is module-level so the averaging runs outside the shared
@@ -2749,7 +2752,11 @@ async def upload_sync(
             with contextlib.suppress(OSError):
                 dest.unlink()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"job_id": job_id, "node_id": node_id, "bytes": size, **result}
+    uplink = await run_in_threadpool(_jobs.sync_reading, job, stage)
+    return {
+        "job_id": job_id, "node_id": node_id, "bytes": size, **result,
+        **({"uplink": uplink} if uplink is not None else {}),
+    }
 
 
 @router.get("/jobs/{job_id}/sync/{outer_step}")

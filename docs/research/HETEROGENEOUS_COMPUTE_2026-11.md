@@ -32,6 +32,12 @@ A 4096 x 4096 matmul runs at 0.91 TFLOPS in float32, 1.13 in bfloat16 and 1.11 i
 Decode attention (grouped query, 32 query heads over 8, head 128, 4k context) takes 1.13 ms a call on torch 2.13, against the 465 us the 2.15 blog reports for an M5 Pro before 2.16's Metal kernels.
 What bounds a served stage is memory bandwidth: an M4's 120 GB/s streams a 5 GB share of a 7B's layers in about 42 ms a token, so a Mac holding a third of Qwen2.5-7B caps the pipeline near 24 tokens/s where the two NVIDIA cards alone reach 42 to 44, which is the "within 2x" gate of phase 1 and no better.
 The plan's claim that a Mac can serve stands; its claim that it should hold a large share of the layers does not, and the speed term in the planner is what keeps a Mac's share small.
+DSCP's own stage code ran on it unchanged the same evening: `boundary.run_layers`, `generate.stage_forward` and a `DynamicCache` per stage, two stages in one process, SmolLM2-360M-Instruct, 32 greedy tokens (`mps_stage_spike.py`, kept on the drive under `tmp/`).
+At float32 on MPS every token matched the CPU run (17.5 tokens/s after the first, the first stage's time holding the one-off Metal compile); at bfloat16 it ran at 26.4 tokens/s and diverged from the CPU at token 15, which is bf16 rounding and not an error, and the same model on the M4's CPU alone ran at 24.8 tokens/s at float32.
+So no operator in the serving path is missing on MPS, exactness at float32 holds, and the gain over the Mac's own CPU is small for a 360M model; the 7B case is what phase 0 measures.
+The 7B case, measured the same evening with real weights (`mps_7b_stage.py`: Qwen2.5-7B-Instruct layers 10 to 18, 3.91 GiB in bf16, loaded from two shards, through `stage_forward` with a KV cache, random hidden in): a 64-token prefill takes 204 ms once Metal has compiled (1.55 s the first time), and one decode token through those 9 of 28 layers takes 73.5 ms at the median (46.8 ms at best, 115 ms at worst) on battery, with 5.94 GiB allocated on MPS.
+That is a ceiling of 14 tokens/s for a Mac stage holding a third of a 7B, where the two NVIDIA cards alone reached 42 to 44, so the "within 2x" gate of phase 1 fails at that share and the bandwidth estimate above (42 ms) was optimistic by half.
+The same arithmetic says a Mac holding three layers would add about 25 ms a token, close to the NVIDIA pair's own 23 ms, which is the share the planner's speed term would give it: a Mac extends what a pool can hold by a few layers, and does not halve the work of a card.
 
 ## 3. What the code does today
 

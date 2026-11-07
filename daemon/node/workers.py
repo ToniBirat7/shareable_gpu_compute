@@ -133,6 +133,12 @@ def wired_islands(paths: dict[tuple[str, str], LinkPath]) -> list[list[str]]:
 # sharing the link slows one upload and not the next.
 UPLINK_MIN_BYTES = 1_000_000
 UPLINK_KEPT = 5
+# And no older than this. A laptop's link is the network it is on now, and a
+# machine left out of pre-training for a slow one sends no sync that would
+# time it again: after a direct path is opened (RELAYED_MACHINE 3.1) it would
+# be refused for good. Past this it is unknown, and tried; a group still that
+# slow costs the others one barrier's deadline, then is dropped again.
+UPLINK_FRESH_S = 6 * 3600.0
 
 # How old a stored link may be and still be restored when the coordinator
 # starts. A week: older than that, the machine has likely moved rooms or
@@ -193,7 +199,7 @@ class WorkerRegistry:
         self._links: dict[tuple[str, str], float] = {}
         # node_id -> its last few uploads to the coordinator, in MB/s. Nothing
         # probes that link, and it is the one every outer step crosses.
-        self._uplink: dict[str, deque[float]] = {}
+        self._uplink: dict[str, deque[tuple[float, float]]] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
         # Pairs whose probe found no path (S11), until one is measured.
@@ -570,7 +576,9 @@ class WorkerRegistry:
         )
 
     @guarded
-    def record_upload(self, node_id: str, size: int, seconds: float) -> None:
+    def record_upload(
+        self, node_id: str, size: int, seconds: float, at: float | None = None,
+    ) -> None:
         """One upload this machine sent the coordinator, as a timing of its link.
 
         From the sync itself rather than a probe: the orchestrator already reads
@@ -580,13 +588,15 @@ class WorkerRegistry:
         if size < UPLINK_MIN_BYTES or seconds <= 0:
             return
         kept = self._uplink.setdefault(node_id, deque(maxlen=UPLINK_KEPT))
-        kept.append(size / 1e6 / seconds)
+        kept.append((time.monotonic() if at is None else at, size / 1e6 / seconds))
 
     @guarded
-    def uplink_of(self, node_id: str) -> float | None:
-        """MB/s to the coordinator, or None until an upload big enough to time."""
-        kept = self._uplink.get(node_id)
-        return statistics.median(kept) if kept else None
+    def uplink_of(self, node_id: str, now: float | None = None) -> float | None:
+        """MB/s to the coordinator, or None until an upload big enough to time,
+        and again once the last was `UPLINK_FRESH_S` ago."""
+        t = time.monotonic() if now is None else now
+        fresh = [mb_s for at, mb_s in self._uplink.get(node_id, ()) if t - at <= UPLINK_FRESH_S]
+        return statistics.median(fresh) if fresh else None
 
     @guarded
     def restore_link(
