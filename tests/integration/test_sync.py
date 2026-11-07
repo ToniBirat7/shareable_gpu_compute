@@ -1853,3 +1853,20 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     body = b"".join(m.get("body", b"") for m in said[1] if m["type"] == "http.response.body")
     assert sha(body) == dict(starts[1]["headers"])[b"x-dscp-sha256"].decode()
     assert not list(api._shard_dir(job["job_id"]).glob("slice-*")), "each fetch removes its own"
+
+
+async def test_a_checkpoint_upload_times_the_machine_s_uplink(client, tmp_path, monkeypatch):
+    """T14b. A job with no outer sync sends the coordinator only checkpoints, so
+    a link timed only from syncs was never measured for it, and its next launch
+    could not size its checkpoints by the link they cross."""
+    from daemon.api import orchestrator as api
+
+    job = await planned_job(client, tmp_path)
+    node, layers = next(iter(stages_by_group(job).values()))[0]
+    timed: list[tuple[str, int]] = []
+    monkeypatch.setattr(api._registry, "record_upload", lambda n, size, s: timed.append((n, size)))
+    blob = weights(layers, 1.0)
+    r = await client.post(f"/api/v1/jobs/{job['job_id']}/adapter",
+                          params={"node_id": node, "step": 20}, content=blob)
+    assert r.status_code == 200, r.text
+    assert timed == [(node, len(blob))]

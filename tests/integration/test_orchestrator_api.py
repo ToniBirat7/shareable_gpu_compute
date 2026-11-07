@@ -557,6 +557,25 @@ async def test_the_outer_sync_interval_reaches_the_worker(client):
     assert a["sync_every"] > 0
 
 
+async def test_what_sizes_a_stage_s_checkpoints_reaches_the_worker(client):
+    """T14b. On the Assignment and in the worker's struct, and missed here at
+    first: the trainer kept 20 steps on a two-machine pre-train because the
+    reply this route builds by hand did not carry them (netns_pair, 2026-11-07)."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    body = (await client.post("/api/v1/jobs", json={
+        "model_name": "SmolLM2-135M", "config": config("smollm2-135m"),
+        "seq_len": 512, "dtype": "bfloat16",
+    })).json()
+    assert body["plan"]["assignments"], body
+    a = (await client.get("/api/v1/workers/lab0/assignment")).json()
+    assert a["assigned"]
+    assert a["mtbf_s"] > 0
+    assert a["uplink_mb_s"] == 0.0, "nothing has timed lab0's link yet"
+
+
 async def test_a_job_s_optimiser_and_adapter_reach_the_assignment_and_survive_a_restart(
     client, tmp_path,
 ):

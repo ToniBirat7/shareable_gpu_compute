@@ -3755,7 +3755,7 @@ class JobQueue:
         **Only steps whose weights still exist can be challenged**, and that is
         a real constraint rather than a simplification. A LoRA adapter changes
         every step, so recomputing step 7 needs the weights as they were at step
-        7; the pool keeps a checkpoint every 20 steps and an outer sync every 20,
+        7; the pool keeps a checkpoint every 20 steps or more (T14b) and an outer sync every 20,
         not one per step. A commitment at a step nobody can reconstruct is a
         claim nobody can check, so it is not offered as a challenge and is not
         counted as unverified either - it is simply not evidence.
@@ -5449,6 +5449,28 @@ class Assignment:
     span_epoch: int = 0
     # D35. Optimizer updates per step for this stage's group.
     rate: float = 1.0
+    # T14b. What the trainer sizes its checkpoint interval by and cannot see
+    # itself: how long the group is expected to keep all its machines, and
+    # this machine's measured uplink to the coordinator (0 while unmeasured).
+    mtbf_s: float = 0.0
+    uplink_mb_s: float = 0.0
+
+
+# T14b. How long a machine stays in the pool, by tier, for sizing checkpoints
+# (Daly). From `docs/research/SCALE_DIRECTION.md`: a laptop on campus Wi-Fi is
+# there about 3 hours at a time, a lab machine about 12.
+LAPTOP_MTBF_S = 3 * 3600.0
+MTBF_S = {TIER_LAB: 12 * 3600.0, 2: LAPTOP_MTBF_S}
+
+
+def group_mtbf_s(tiers: list[int]) -> float:
+    """How long a group is expected to keep every machine, in seconds.
+
+    Any one leaving costs the group its progress since the last checkpoint, so
+    the departure rates add.
+    """
+    rate = sum(1.0 / MTBF_S.get(t, LAPTOP_MTBF_S) for t in tiers)
+    return 1.0 / rate if rate > 0 else 0.0
 
 
 def _port_of(reports: list[WorkerReport | None], j: int, idx: int) -> int:
@@ -6061,6 +6083,7 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
         reports = [registry.report(s.node_id) for s in stages]
         owners = _link_owners(stages, reports, registry.links(), registry.ports())
         measured = registry.paths()
+        mtbf_s = group_mtbf_s([r.tier if r is not None else 2 for r in reports])
         for i, stage in enumerate(stages):
             out.append(
                 Assignment(
@@ -6118,6 +6141,8 @@ def _assignments_for_plan(job: Job, registry: WorkerRegistry) -> list[Assignment
                     # recurring immediately.
                     skip_steps=job.group_skip.get(group.group_id, 0),
                     rate=job.group_rates.get(group.group_id, 1.0),
+                    mtbf_s=mtbf_s,
+                    uplink_mb_s=registry.uplink_of(stage.node_id) or 0.0,
                 )
             )
     return out

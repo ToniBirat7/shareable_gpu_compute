@@ -4026,9 +4026,16 @@ fn trainer_command(
     // Checkpoint during the run, not only at the end, because the end is
     // exactly what a machine that goes away never reaches. The interval is a
     // trade: too long and a lost node costs more, too short and every stage
-    // stops to write a file. Twenty steps is seconds of work on any model
-    // this pool can hold.
+    // stops to write a file and the link carries little else. Twenty steps is
+    // where it starts; the trainer sizes it from its first checkpoint (T14b),
+    // by how long the group keeps its machines and this machine's uplink.
     cmd.arg("--checkpoint-every").arg("20");
+    if a.mtbf_s > 0.0 {
+        cmd.arg("--mtbf-s").arg(format!("{:.0}", a.mtbf_s));
+    }
+    if a.uplink_mb_s > 0.0 {
+        cmd.arg("--uplink-mb-s").arg(format!("{:.3}", a.uplink_mb_s));
+    }
 
     // Resuming. The merged adapter is the whole model's, because a re-plan
     // moves layers between machines and this stage may now hold a range that

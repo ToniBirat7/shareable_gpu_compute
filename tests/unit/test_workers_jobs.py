@@ -17,7 +17,13 @@ import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import JobQueue, JobState, assignments_for_plan, problem_now
+from daemon.scheduler.jobs import (
+    JobQueue,
+    JobState,
+    assignments_for_plan,
+    group_mtbf_s,
+    problem_now,
+)
 from daemon.scheduler.topology import ModelProfile
 
 GB = 1_000_000_000
@@ -621,6 +627,39 @@ def test_the_planned_dtype_reaches_every_worker():
     job = q.plan(q.submit("m", model(layers=16, layer_gb=0.2), dtype="bfloat16"), now=t)
     assert job.dtype == "bfloat16"
     assert {a.dtype for a in assignments_for_plan(job, reg)} == {"bfloat16"}
+
+
+def test_a_group_keeps_its_machines_as_long_as_its_departure_rates_allow():
+    """T14b. Any machine leaving costs the group its progress since the last
+    checkpoint, so the rates add: two laptops are half of one."""
+    hour = 3600.0
+    assert group_mtbf_s([2]) == pytest.approx(3 * hour)
+    assert group_mtbf_s([2, 2]) == pytest.approx(1.5 * hour)
+    assert group_mtbf_s([1, 2]) == pytest.approx(2.4 * hour)
+    assert group_mtbf_s([1, 1, 1]) == pytest.approx(4 * hour)
+
+
+def test_every_stage_is_told_what_sizes_its_checkpoints():
+    """T14b. The trainer sizes its checkpoint interval from its own step time
+    and checkpoint, and from two things only the coordinator knows: how long
+    the group keeps its machines, and this machine's measured uplink."""
+    reg = WorkerRegistry()
+    for i in range(4):
+        reg.register(WorkerReport(node_id=f"lab{i}", tier=1, vram_free_gb=8.0,
+                                  host=f"10.0.0.{i}"), at=0.0)
+    t = 0.0
+    for i in range(4):
+        t = beat(reg, f"lab{i}", count=10)
+    all_links(reg)
+    reg.record_upload("lab0", 10_000_000, 4.0)
+    q = JobQueue(reg)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.2), dtype="bfloat16"), now=t)
+    got = assignments_for_plan(job, reg)
+    assert got
+    for a in got:
+        size = sum(1 for b in got if b.group_id == a.group_id)
+        assert a.mtbf_s == pytest.approx(12 * 3600.0 / size)
+        assert a.uplink_mb_s == (pytest.approx(2.5) if a.node_id == "lab0" else 0.0)
 
 
 def test_the_default_precision_is_the_one_d2_asks_for():

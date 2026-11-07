@@ -1193,6 +1193,10 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         "span_start": a.span_start,
         "span_end": a.span_end,
         "span_epoch": a.span_epoch,
+        # T14b. What the trainer sizes its checkpoint interval by and cannot
+        # see itself. 0 is "not known", and the trainer keeps its 20 steps.
+        "mtbf_s": a.mtbf_s,
+        "uplink_mb_s": a.uplink_mb_s,
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
@@ -2466,6 +2470,7 @@ async def upload_adapter(
     dest = _shard_dir(job_id) / f"{kind}-{node_id}-{step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
+    began = time.monotonic()
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -2477,6 +2482,11 @@ async def upload_adapter(
         with contextlib.suppress(OSError):
             dest.unlink()
         raise HTTPException(status_code=422, detail="empty body")
+    # A checkpoint times the link as a sync does (T14b): a job with no sync
+    # sent nothing else, and its next launch sizes its checkpoints by this.
+    await run_in_threadpool(
+        _registry.record_upload, node_id, size - _resumed_from(request), time.monotonic() - began,
+    )
     was_complete = (await run_in_threadpool(_jobs.adapter_status, job))["complete"]
     try:
         await run_in_threadpool(
