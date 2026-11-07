@@ -143,9 +143,11 @@ jobs:
           # history_check.sh reads every commit of every branch.
           fetch-depth: 0
       - uses: astral-sh/setup-uv@e92bafb6253dcd438e0484186d7669ea7a8ca1cc # v6.4.3
-      - uses: taiki-e/install-action@aa2649f25ee7099207734772f5393fd30167cb73 # v2.58.0
-        with:
-          tool: cargo-audit
+      # Pinned, from crates.io: the install action's "latest" was 0.21.2, which
+      # cannot parse an advisory scored in CVSS 4.0 (RUSTSEC-2025-0138), so the
+      # job failed on every branch from 2026-11-07 without auditing anything.
+      - name: cargo-audit 0.22.2
+        run: cargo install cargo-audit --version 0.22.2 --locked
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
