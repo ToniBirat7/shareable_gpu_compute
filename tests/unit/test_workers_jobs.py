@@ -1088,6 +1088,49 @@ def test_a_stage_resumed_after_sitting_out_gets_its_last_moments(tmp_path):
     assert queue.own_moments_path(job, "g1s1", 130) is None
 
 
+def test_a_stage_that_left_gets_its_moments_back_when_it_returns(tmp_path):
+    """A group replaced, or a job re-planned (each night's wake, each stand-
+    aside), dropped every leaving machine's shards, and a sync job resumes
+    from the global weights, so nothing froze its moments: the stage came
+    back with Adam at zero, at eight resumes of ten in a `netns_pilot` run
+    (2026-11-08). A machine's newest moments outlive the clear, one file a
+    machine, where no merge reads them."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 20
+    queue.store.put_sync(job.job_id, outer_step=4, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    for node, layers in (("g1s0", [0, 1]), ("g0s1", [2, 3])):
+        for step in (39, 59):
+            f = tmp_path / f"{node}-{step}.optim.safetensors"
+            f.write_bytes(shard(layers))
+            queue.record_adapter(job, node, rank=8, alpha=16, targets="q", step=step,
+                                 kind="optimizer", path=str(f), size=f.stat().st_size)
+
+    queue.clear_group_shards(job, {"g1s0"})
+    assert "g1s0" not in queue.store.adapter_history(job.job_id, "optimizer")
+    own = queue.own_moments_path(job, "g1s0", 80)
+    assert own is not None and own[0] == tmp_path / "g1s0-59.optim.safetensors" and own[0].exists()
+    assert not (tmp_path / "g1s0-39.optim.safetensors").exists()
+
+    queue.clear_shards(job)
+    assert queue.store.adapter_history(job.job_id, "optimizer") == {}
+    own = queue.own_moments_path(job, "g0s1", 80)
+    assert own is not None and own[0] == tmp_path / "g0s1-59.optim.safetensors"
+    assert queue.own_moments_path(job, "g1s0", 80) is not None
+
+    # Back, it trains and checkpoints, leaves again: one kept file, the newest.
+    f = tmp_path / "g1s0-99.optim.safetensors"
+    f.write_bytes(shard([0, 1]))
+    queue.record_adapter(job, "g1s0", rank=8, alpha=16, targets="q", step=99,
+                         kind="optimizer", path=str(f), size=f.stat().st_size)
+    queue.clear_group_shards(job, {"g1s0"})
+    queue.store.put_sync(job.job_id, outer_step=6, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    own = queue.own_moments_path(job, "g1s0", 120)
+    assert own is not None and own[0] == f
+    assert not (tmp_path / "g1s0-59.optim.safetensors").exists()
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError

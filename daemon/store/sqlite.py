@@ -39,6 +39,9 @@ from daemon.utils.logging import get_logger
 
 # The shard kinds a stage keeps its previous checkpoint of, as `<kind>-prev`.
 HISTORY_KINDS = ("adapter", "optimizer")
+# A machine's newest moments, kept when its shards are cleared (D31): a sync
+# job resumes from the global weights, which carry none. No merge reads it.
+KEPT_MOMENTS = "moments"
 PREV = "-prev"
 
 log = get_logger(__name__)
@@ -2338,9 +2341,11 @@ class Store:
         exactly what lets an outer sync still happen while one group is being
         put back together.
         """
-        where = "job_id = ? AND node_id = ?" + (" AND kind = ?" if kind is not None else "")
-        args = (job_id, node_id) if kind is None else (job_id, node_id, kind)
+        where = "job_id = ? AND node_id = ? AND kind " + ("= ?" if kind is not None else "!= ?")
+        args = (job_id, node_id, KEPT_MOMENTS if kind is None else kind)
         with self._lock:
+            if kind is None:
+                self._keep_moments(job_id, [node_id])
             paths = [r["path"] for r in self._db.execute(
                 f"SELECT path FROM adapters WHERE {where}", args).fetchall()]  # noqa: S608
             self._db.execute(f"DELETE FROM adapters WHERE {where}", args)  # noqa: S608
@@ -2420,12 +2425,47 @@ class Store:
         merge where two shards claim the same layer because the split moved.
         """
         with self._lock:
+            nodes = [r["node_id"] for r in self._db.execute(
+                "SELECT DISTINCT node_id FROM adapters WHERE job_id = ? AND kind = 'optimizer'",
+                (job_id,)).fetchall()]
+            self._keep_moments(job_id, nodes)
             paths = [r["path"] for r in self._db.execute(
-                "SELECT path FROM adapters WHERE job_id = ?", (job_id,)).fetchall()]
-            self._db.execute("DELETE FROM adapters WHERE job_id = ?", (job_id,))
+                "SELECT path FROM adapters WHERE job_id = ? AND kind != ?",
+                (job_id, KEPT_MOMENTS)).fetchall()]
+            self._db.execute("DELETE FROM adapters WHERE job_id = ? AND kind != ?",
+                             (job_id, KEPT_MOMENTS))
             self._db.commit()
         for path in paths:
             self._unlink_unless(path)
+
+    def _keep_moments(self, job_id: str, nodes: list[str]) -> None:
+        """Each machine's newest moments become its kept ones, replacing the
+        last it had. Under the lock, before a clear deletes the rest."""
+        for node in nodes:
+            cur = self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
+                (job_id, node)).fetchone()
+            if cur is None or not cur["path"]:
+                continue
+            old = self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node, KEPT_MOMENTS)).fetchone()
+            if old is not None:
+                self._unlink_unless(old["path"], cur["path"])
+            self._db.execute(
+                "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node, KEPT_MOMENTS))
+            self._db.execute(
+                "UPDATE adapters SET kind = ? WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
+                (KEPT_MOMENTS, job_id, node))
+
+    def kept_moments(self, job_id: str, node_id: str) -> dict[str, Any] | None:
+        """The moments a machine's last clear kept (`_keep_moments`): `step`, `path`."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT step, path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                (job_id, node_id, KEPT_MOMENTS)).fetchone()
+        return dict(row) if row is not None else None
 
     def delete_stages(self, job_id: str, nodes: list[str]) -> None:
         """Forget stages that left the job. A row kept after its stage was

@@ -3672,8 +3672,10 @@ class JobQueue:
         carry into a sync anyway (DiLoCo pairs its own with the global weights
         at every boundary), and the second moment, which sets each step's
         size, moves over a thousand steps; zeros make every first update full
-        size, the spike a restart measures as. Every resume in one
-        `netns_pilot` run but one started at zero (2026-11-08).
+        size, the spike a restart measures as. And the moments a clear kept
+        (`Store.kept_moments`): a machine that left a sync job had its shards
+        dropped and nothing froze its moments, so it came back at zero, at
+        eight resumes of ten in one `netns_pilot` run (2026-11-08).
         None, and the frozen answer stands, wherever that is not the case.
         """
         if self.store is None or job.sync_every <= 0 or not node_id:
@@ -3686,7 +3688,8 @@ class JobQueue:
         if weights[1] != at:
             return None
         rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
-        held = [r for r in rows if int(r["step"]) < at and r["path"]]
+        kept = self.store.kept_moments(job.job_id, node_id)
+        held = [r for r in [*rows, *([kept] if kept else [])] if int(r["step"]) < at and r["path"]]
         row = max(held, key=lambda r: int(r["step"]), default=None)
         if row is None or not Path(row["path"]).exists():
             return None
