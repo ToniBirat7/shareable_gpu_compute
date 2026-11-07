@@ -190,10 +190,11 @@ function Install-Dscp {
         Say "Next:"
         Say "  dscp doctor            what this machine has, and whether its NVIDIA card can lend"
         Say "  dscp join <link>       the link, or the code, from whoever runs the pool"
-        Say "  dscp agent             lend the GPU while this terminal is open"
+        Say "  dscp service install   lend the GPU from every login, with no window to keep open"
         Say ""
         Say "Without an NVIDIA card this machine lends no GPU; it can still hold a pool"
-        Say "(dscp coordinator), and chat with and submit jobs to any pool from its web page."
+        Say "(dscp service install --coordinator), and chat with and submit jobs to any pool"
+        Say "from its web page."
     } finally {
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $tmp
     }

@@ -425,9 +425,9 @@ if [ "$os" = Darwin ]; then
 
 This Mac has no NVIDIA card, so it lends no GPU to a pool. It can:
 
-  dscp coordinator          hold a pool here: the orchestrator and its web page
-  dscp coordinator link     sign your browser in as the pool's owner
-  dscp coordinator invite   a link for each machine with an NVIDIA card to join
+  dscp service install --coordinator   hold a pool here, started at every login
+  dscp coordinator link                sign your browser in as the pool's owner
+  dscp coordinator invite              a link for each machine with an NVIDIA card
 
 and chat with, and submit jobs to, any pool from its web page.
 MAC
