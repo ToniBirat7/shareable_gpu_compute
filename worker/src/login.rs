@@ -87,12 +87,52 @@ fn session() -> Result<String, String> {
     Ok(format!("gui/{}", String::from_utf8_lossy(&out.stdout).trim()))
 }
 
+/// The exit code launchd gave a job, from `launchctl print`.
+fn last_exit(printed: &str) -> Option<i32> {
+    printed
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("last exit code =")?.trim().split(':').next()?.trim().parse().ok())
+}
+
+/// Whether a job launchd starts may run this binary with its log in `home`.
+///
+/// macOS keeps background jobs out of an external drive unless the program
+/// has Full Disk Access, and launchd then cannot even open the job's log: a
+/// MacBook Air with its home on a USB disk (2026-11-07) restarted the
+/// coordinator every ten seconds with exit 78, 35 times, and nothing said
+/// why. Asked once of a throwaway job set up as the agents are, before any
+/// agent is written. `None` when launchd could not be asked.
+fn background_may_write(exe: &Path, home: &Path, gui: &str) -> Option<bool> {
+    const PROBE: &str = "com.dscp.probe";
+    let log = home.join("logs").join(".launchd-probe.log");
+    let (log_s, exe_s) = (log.to_string_lossy().to_string(), exe.to_string_lossy().to_string());
+    let _ = launchctl(&["remove", PROBE]);
+    launchctl(&["submit", "-l", PROBE, "-o", &log_s, "-e", &log_s, "--", &exe_s, "--version"]).ok()?;
+    let mut code = None;
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let out = Command::new("launchctl").args(["print", &format!("{gui}/{PROBE}")]).output().ok()?;
+        code = last_exit(&String::from_utf8_lossy(&out.stdout));
+        if code.is_some() {
+            break;
+        }
+    }
+    // A submitted job is started again when it ends; it goes now.
+    let _ = launchctl(&["remove", PROBE]);
+    let _ = std::fs::remove_file(&log);
+    code.map(|c| c == 0)
+}
+
 fn mac_install(start: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let home = crate::home();
+    std::fs::create_dir_all(home.join("logs")).map_err(|e| format!("cannot create its logs: {e}"))?;
+    if start && background_may_write(&exe, &home, &session()?) == Some(false) {
+        let (home_s, exe_s) = (home.display().to_string(), exe.display().to_string());
+        return Err(crate::problems::say("mac-background-denied", &[("home", &home_s), ("exe", &exe_s)]).lines());
+    }
     let dir = agents_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    std::fs::create_dir_all(home.join("logs")).map_err(|e| format!("cannot create its logs: {e}"))?;
     for (label, args) in LABELS {
         let path = dir.join(format!("{label}.plist"));
         std::fs::write(&path, plist(label, &exe, args, &home)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -456,6 +496,15 @@ mod tests {
             r#""C:\Users\a b\AppData\Local\Programs\dscp\dscp-worker.exe" agent --detach --home "C:\Users\a b\.dscp""#
         );
         assert!(run_value(exe, &["coordinator", "keep"], home).contains(" coordinator keep --detach --home "));
+    }
+
+    #[test]
+    fn launchds_last_exit_is_read_from_what_it_prints() {
+        // A MacBook Air's coordinator, its home on a USB disk (2026-11-07).
+        let printed = "\tstate = spawn scheduled\n\truns = 35\n\tlast exit code = 78: EX_CONFIG\n";
+        assert_eq!(last_exit(printed), Some(78));
+        assert_eq!(last_exit("\tlast exit code = 0\n"), Some(0));
+        assert_eq!(last_exit("\tstate = running\n"), None, "not ended yet");
     }
 
     #[test]

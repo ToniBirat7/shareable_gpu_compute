@@ -46,6 +46,11 @@
     "sentence": "This program's files are on a USB disk: unplugging it stops a job and the program with it.",
     "remedy": "dscp storage move <folder on an internal disk>"
   },
+  "mac-background-denied": {
+    "kind": "one-action",
+    "sentence": "macOS does not let a job started at login write to {home}, so a coordinator kept there would restart every ten seconds and never answer. A folder on an external drive is kept from background jobs unless the program is let in.",
+    "remedy": "System Settings > Privacy & Security > Full Disk Access: add {exe}, then run this again; or keep DSCP_HOME on the startup disk"
+  },
   "port-closed": {
     "kind": "one-action",
     "sentence": "The pool could not open a connection to this machine on port {ports}: a firewall here is closing it. It still takes work, as the end of a link that dials out.",

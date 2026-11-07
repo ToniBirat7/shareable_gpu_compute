@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_code_this_program_raises_is_in_the_catalogue_and_fills_whole() {
-        let used: [(&str, &[(&str, &str)]); 26] = [
+        let used: [(&str, &[(&str, &str)]); 27] = [
             ("version-differs", &[("pool", "0.11.0"), ("mine", "0.10.1")]),
             ("pool-unreachable", &[]),
             ("pool-forgot", &[]),
@@ -80,6 +80,10 @@ mod tests {
             ("disk-low", &[("free", "1.2 GB")]),
             ("no-nvidia-here", &[]),
             ("disk-removable", &[]),
+            (
+                "mac-background-denied",
+                &[("home", "/Volumes/Mac/dscp/home"), ("exe", "/Volumes/Mac/dscp/bin/dscp-worker")],
+            ),
             ("links-unsealed", &[]),
             ("runtime-building", &[]),
             ("runtime-failed", &[("why", "no route to download.pytorch.org")]),
