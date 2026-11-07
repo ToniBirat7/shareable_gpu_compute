@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## A one-package repair broke the runtime it repaired (2026-11-07)
+
+**After node-c's reboot its pilot agent added `datasets` to its runtime, and `import transformers` then failed: "huggingface-hub>=1.5.0,<2.0 is required".**
+`add_datasets` installed `datasets==5.1.0` with its dependencies floating, and pip took `huggingface-hub` 2.4.0, which `datasets` accepts and `transformers` 5.8.1 does not.
+The runtime passed nothing afterwards: `runtime_ready` imports transformers, so the next start would have rebuilt every gigabyte of it.
+The S14 locks covered a fresh build but not the two repair paths (`add_cipher`, `add_datasets`).
+Both now install the runtime's lock without torch's closure, PyPI only, hashes required and no dependencies resolved, so every package beside the one added is the locked version and torch is never touched.
+Reproduced in a scratch runtime (hub 2.4 in, transformers broken; the repair set in, hub 1.33.0, `pip check` clean), and node-c's runtime was repaired with the same set.
+
 ## node-c's card needed a reset again, with nothing of ours on it (2026-11-07)
 
 **At 13:39:32Z node-c's RTX 5070 took an Xid 175 (a 75 s timeout waiting on the GSP) and then an Xid 154, and `nvidia-smi` read "GPU requires reset".**

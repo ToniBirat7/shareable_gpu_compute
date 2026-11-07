@@ -1537,12 +1537,24 @@ fn can_seal(py: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Install `spec` into a runtime that has torch, from the lock (S14).
+///
+/// The lock without torch, so the package and every one beside it are the
+/// versions that were locked together, and torch is left alone. Unlocked only
+/// under a `DSCP_TORCH_INDEX` override, which has no lock.
+fn add_locked(py: &Path, spec: &str, tmp: &Path) -> Result<(), String> {
+    match locks::runtime(&torch_index().0) {
+        Some(l) => locks::install(py, &l.without_torch(), "repair.lock.txt", locks::PYPI, tmp),
+        None => pip_install(py, &[spec], tmp),
+    }
+}
+
 /// Add the cipher to a runtime that is otherwise whole, in place.
 fn add_cipher(py: &Path) -> Result<(), String> {
     let tmp = home().join("tmp");
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
-    let spec = format!("cryptography=={CRYPTOGRAPHY_VERSION}");
-    pip_install(py, &[&spec], &tmp).map_err(|e| format!("installing cryptography failed: {e}"))?;
+    add_locked(py, &format!("cryptography=={CRYPTOGRAPHY_VERSION}"), &tmp)
+        .map_err(|e| format!("installing cryptography failed: {e}"))?;
     if can_seal(py) {
         Ok(())
     } else {
@@ -1565,7 +1577,7 @@ fn add_datasets(py: &Path) {
     }
     let tmp = home().join("tmp");
     let spec = format!("datasets=={DATASETS_VERSION}");
-    let added = std::fs::create_dir_all(&tmp).map_err(|e| e.to_string()).and_then(|()| pip_install(py, &[&spec], &tmp));
+    let added = std::fs::create_dir_all(&tmp).map_err(|e| e.to_string()).and_then(|()| add_locked(py, &spec, &tmp));
     match added {
         Ok(()) if has(py) => println!("  added what an `hf:` dataset is streamed with"),
         Ok(()) => eprintln!("  datasets installed and cannot be imported: an `hf:` dataset will not stream here"),

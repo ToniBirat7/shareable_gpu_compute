@@ -31,6 +31,41 @@ pub fn runtime(index: &str) -> Option<Runtime> {
     Some(Runtime { torch, full })
 }
 
+impl Runtime {
+    /// The whole runtime but torch and what torch brings, every file on PyPI.
+    ///
+    /// What a runtime that already has torch installs to gain one package
+    /// (`add_cipher`, `add_datasets`): the package unlocked pulled whatever
+    /// its dependencies' newest release was, and a `huggingface-hub` 2.x that
+    /// `datasets` accepted left `transformers` unable to import (2026-11-07).
+    /// Everything else is brought to the lock with it; torch's few gigabytes
+    /// are not touched.
+    pub fn without_torch(&self) -> String {
+        let torch: Vec<&str> = blocks(self.torch).map(|(name, _)| name).collect();
+        blocks(self.full).filter(|(name, _)| !torch.contains(name)).map(|(_, block)| block).collect()
+    }
+}
+
+/// Each requirement of a lock as its name and its lines, hashes included.
+fn blocks(lock: &str) -> impl Iterator<Item = (&str, String)> {
+    let mut out: Vec<(&str, String)> = Vec::new();
+    for line in lock.lines() {
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') {
+            if let Some((_, block)) = out.last_mut() {
+                block.push_str(line);
+                block.push('\n');
+            }
+            continue;
+        }
+        let name = line.split(['=', ';', ' ']).next().unwrap_or("");
+        out.push((name, format!("{line}\n")));
+    }
+    out.into_iter()
+}
+
 pub const COORDINATOR: &str = include_str!("../locks/coordinator.txt");
 
 /// Write `lock` into `tmp` as `name` and install it, hashes required. `index`
@@ -148,6 +183,30 @@ mod tests {
             assert!(has(COORDINATOR, name, version), "coordinator.txt lacks {pin}: run scripts/ops/lock_runtime.py");
         }
         assert!(!pins(COORDINATOR).iter().any(|(n, _)| n == "torch"), "a coordinator never downloads PyTorch");
+    }
+
+    #[test]
+    fn a_repair_never_reinstalls_torch_and_brings_the_rest_to_the_lock() {
+        for ix in INDEXES {
+            let r = runtime(ix).unwrap();
+            let repair = r.without_torch();
+            let names: Vec<String> = pins(&repair).into_iter().map(|(n, _)| n).collect();
+            for gone in ["torch", "triton", "sympy", "nvidia-cublas-cu12"] {
+                assert!(!names.iter().any(|n| n == gone), "{gone} in the repair set of {ix}");
+            }
+            for (name, version) in [
+                ("transformers", crate::TRANSFORMERS_VERSION),
+                ("datasets", crate::DATASETS_VERSION),
+                ("cryptography", crate::CRYPTOGRAPHY_VERSION),
+            ] {
+                assert!(has(&repair, name, version), "{name} missing from the repair set of {ix}");
+            }
+            // The package whose float broke node-c's runtime is held too.
+            assert!(names.iter().any(|n| n == "huggingface-hub"), "huggingface-hub in {ix}");
+            // Every line it keeps is the full lock's, hashes and all.
+            assert!(repair.lines().all(|l| r.full.lines().any(|f| f == l)), "{ix}");
+            assert!(repair.contains("--hash=sha256:"));
+        }
     }
 
     #[test]
