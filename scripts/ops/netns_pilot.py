@@ -138,10 +138,18 @@ def audit(run: Path) -> list[str]:
 
 
 def rss_mb(pid: int) -> float:
+    """What the process holds, resident or swapped out.
+
+    VmRSS alone falls when the kernel swaps an idle process out and rises when
+    it comes back: on 2026-11-07, with 15 GB of node-a in swap, the
+    orchestrator read 48 MB at night 1 and 72 MB after, and the week failed
+    "memory flat" with no growth at all (master's run sat at 90 to 98 MB).
+    """
+    held = 0
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1]) / 1024
-    return 0.0
+        if line.startswith(("VmRSS:", "VmSwap:")):
+            held += int(line.split()[1])
+    return held / 1024
 
 
 def tree_mb(path: Path) -> float:
