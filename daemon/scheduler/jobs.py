@@ -23,6 +23,7 @@ queued in the hope that enough volunteers appear.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import os
 import random
@@ -226,6 +227,10 @@ SYNC_DEADLINE_S = 300.0
 # thing #31 exists to stop. The traffic argument that motivates a large H does
 # not bind either - the payload is one LoRA adapter, about 1.86 MB, not a model.
 DEFAULT_SYNC_EVERY = 20
+
+# S11. How long a job's first plan waits for its boundaries to be measured:
+# two of the workers' probe rounds (`PROBE_EVERY` in `worker/src/main.rs`).
+LINK_WAIT_S = 120.0
 
 # A stage's share of an outer sync crosses its link to the coordinator twice:
 # its weights up, the average back. A relay is near symmetric
@@ -1120,6 +1125,52 @@ class JobQueue:
         if job.problem.get("code") == "job-waits-for-machines":
             job.reason = "placed once machines it waited for came free"
             job.problem = {}
+        elif job.problem.get("code") == "job-measures-links":
+            job.reason = "placed once its links were measured, or it had waited long enough"
+            job.problem = {}
+
+    @guarded
+    def _links_to_measure(
+        self, job: Job, plan: Plan, now: float | None = None,
+    ) -> list[tuple[str, str]]:
+        """The boundaries of a first plan nobody has measured, while it may wait (S11).
+
+        A job submitted as its machines join was planned before any of them
+        had probed the others, and two laptops on Wi-Fi with client isolation
+        got a boundary that could never connect. Each worker probes its idle
+        peers every minute, so a job's first plan waits up to `LINK_WAIT_S` for
+        that, and after it is placed on what is known, with the warning. Only
+        the first: a re-plan of a running job is a recovery, and waiting there
+        is time the pool is not training. And only for a pair one of whose
+        machines is probing (`WorkerRegistry.probing`): a measurement nobody
+        will take is not worth two minutes.
+        """
+        if job.plan is not None or not plan.has_unmeasured_links:
+            return []
+        if time.time() - job.submitted_at >= LINK_WAIT_S:
+            return []
+        links = self.registry.links()
+        return [
+            (a.node_id, b.node_id)
+            for g in plan.groups if g.slowest_link_mb_s <= 0 and len(g.stages) > 1
+            for a, b in itertools.pairwise(g.stages)
+            if (a.node_id, b.node_id) not in links and (b.node_id, a.node_id) not in links
+            and (self.registry.probing(a.node_id, now) or self.registry.probing(b.node_id, now))
+        ]
+
+    @guarded
+    def _wait_for_links(self, job: Job, pairs: list[tuple[str, str]]) -> Job:
+        """Leave `job` admitted while its machines measure `pairs` (S11)."""
+        said = ", ".join(f"{a} and {b}" for a, b in pairs)
+        reason = f"waiting for the links between {said} to be measured"
+        changed = job.reason != reason or job.state is not JobState.ADMITTED
+        job.reason = reason
+        job.problem = {"reason": reason, **problems.say("job-measures-links", pairs=said)}
+        job.state = JobState.ADMITTED
+        if changed:
+            self._persist(job)
+            log.info("job waits for its links to be measured", job_id=job.job_id, pairs=said)
+        return job
 
     @guarded
     def preview(self, job: Job, now: float | None = None) -> dict[str, Any]:
@@ -1363,6 +1414,8 @@ class JobQueue:
         short, said = self._disk_shortfall(job, plan)
         if short:
             return self._refuse(job, short, soft, said)
+        if not soft and (unmeasured := self._links_to_measure(job, plan, now)):
+            return self._wait_for_links(job, unmeasured)
 
         self._settle_outgoing(job)
         job.plan = plan

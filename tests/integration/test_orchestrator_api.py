@@ -2419,3 +2419,31 @@ async def test_a_link_or_port_to_a_machine_that_is_not_here_is_refused(client):
     assert ("lab0", "nobody") not in orchestrator._registry.ports()
     ok = await client.post("/api/v1/workers/link", json={"src": "lab0", "dst": "lab1", "mb_s": 50.0})
     assert ok.status_code == 200, ok.text
+
+
+async def test_a_job_waits_for_its_boundaries_to_be_measured_then_is_placed(client):
+    """S11, through the routes a worker and an operator use. Machines that have
+    just joined have probed nobody; a job submitted then waits while they
+    measure the links it would cross, and the dispatcher places it once
+    they have."""
+    ids = [f"lab{i}" for i in range(4)]
+    for i, node in enumerate(ids):
+        await client.post("/api/v1/workers/register", json={
+            "node_id": node, "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+            "tflops": 12.7, "host": f"192.168.10.{10 + i}", "port": 47600,
+            "compute_capability": "sm_86",
+        })
+    # A worker's probe round starts by asking whom to probe.
+    assert (await client.get("/api/v1/workers/lab0/probe-targets")).status_code == 200
+    job = (await client.post("/api/v1/jobs", json={
+        "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
+        "dtype": "bfloat16",
+    })).json()
+    assert job["state"] == "admitted", job
+    assert job["problem"]["code"] == "job-measures-links"
+    assert (await client.get("/api/v1/workers/lab0/assignment")).json()["assigned"] is False
+    await mesh(client, ids)
+    await client.post("/api/v1/dispatcher/tick")
+    after = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
+    assert after["state"] in ("planned", "running"), after
+    assert after.get("problem") in ({}, None)

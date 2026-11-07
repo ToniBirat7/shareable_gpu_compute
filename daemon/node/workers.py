@@ -154,6 +154,9 @@ PROBE_STALE_S = 600.0
 # the same port at the same moment, and the best number is what `record_link`
 # keeps.
 PROBE_RECHECK_S = 60.0
+# S11. A machine that asked for its probe targets this recently is measuring
+# its links: three of its probe rounds, so one late round does not count it out.
+PROBING_S = 180.0
 
 
 @dataclass(frozen=True)
@@ -200,6 +203,8 @@ class WorkerRegistry:
         # node_id -> its last few uploads to the coordinator, in MB/s. Nothing
         # probes that link, and it is the one every outer step crosses.
         self._uplink: dict[str, deque[tuple[float, float]]] = {}
+        # When each machine last asked what to probe (S11).
+        self._probing: dict[str, float] = {}
         # (src, dst) -> {port: reachable}. Per port, not per pair (#34).
         self._ports: dict[tuple[str, str], dict[int, bool]] = {}
         # Pairs whose probe found no path (S11), until one is measured.
@@ -639,6 +644,7 @@ class WorkerRegistry:
         alone, so a pool settles to one probe per pair per ten minutes.
         """
         t = time.monotonic() if now is None else now
+        self._probing[node_id] = t
         busy = busy or set()
         out: list[WorkerReport] = []
         for peer in self.dispatchable_peers(t):
@@ -653,6 +659,15 @@ class WorkerRegistry:
             if report is not None:
                 out.append(report)
         return out
+
+    @guarded
+    def probing(self, node_id: str, now: float | None = None) -> bool:
+        """Whether `node_id` is measuring its links: it asked for its probe
+        targets within `PROBING_S` (S11). A machine that never asks will never
+        send a measurement, and a job is not held waiting for one."""
+        t = time.monotonic() if now is None else now
+        at = self._probing.get(node_id)
+        return at is not None and t - at <= PROBING_S
 
     @guarded
     def record_port(self, src: str, dst: str, port: int, ok: bool) -> None:

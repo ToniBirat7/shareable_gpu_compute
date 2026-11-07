@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import pytest
 
-from daemon.node.workers import WorkerRegistry, WorkerReport
+from daemon.node.workers import PROBING_S, WorkerRegistry, WorkerReport
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
+    LINK_WAIT_S,
     JobQueue,
     JobState,
     assignments_for_plan,
@@ -660,6 +661,56 @@ def test_every_stage_is_told_what_sizes_its_checkpoints():
         size = sum(1 for b in got if b.group_id == a.group_id)
         assert a.mtbf_s == pytest.approx(12 * 3600.0 / size)
         assert a.uplink_mb_s == (pytest.approx(2.5) if a.node_id == "lab0" else 0.0)
+
+
+def _two_labs_one_pipeline() -> tuple[WorkerRegistry, JobQueue, float]:
+    """Two lab machines that hold the model only as two stages of one group."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    return reg, JobQueue(reg), t
+
+
+def test_a_first_plan_waits_for_a_probing_machine_to_measure_its_boundary():
+    """S11. A job submitted as its machines join was planned before either had
+    probed the other, and two laptops on Wi-Fi with client isolation got a
+    boundary that could never connect. It waits while the link is measured."""
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab0", now=t)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.ADMITTED, job.reason
+    assert job.problem["code"] == "job-measures-links"
+    assert "lab0 and lab1" in job.reason
+    # Asked again on the next tick, with the link measured: placed.
+    reg.record_link("lab0", "lab1", 25.0)
+    job = q.plan(job, now=t)
+    assert job.state is JobState.PLANNED
+    assert job.problem == {} and not job.plan.has_unmeasured_links
+
+
+def test_a_first_plan_waits_two_minutes_at_most():
+    """S11. After `LINK_WAIT_S` it is placed on what is known, with the warning,
+    as every job was before."""
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab0", now=t)
+    job = q.submit("m", model(layers=16, layer_gb=0.8))
+    job.submitted_at -= LINK_WAIT_S
+    job = q.plan(job, now=t)
+    assert job.state is JobState.PLANNED
+    assert any("never been measured" in w for w in job.warnings)
+
+
+def test_no_job_waits_for_a_measurement_nobody_will_take():
+    """S11. A machine that has not asked for its probe targets lately (an
+    older worker, or none of the pool probing) sends no measurement, and a
+    job held for one would wait two minutes for nothing."""
+    reg, q, t = _two_labs_one_pipeline()
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.PLANNED
+    # One that probed, but not within `PROBING_S`: gone quiet, not measuring.
+    reg, q, t = _two_labs_one_pipeline()
+    reg.probe_targets("lab1", now=t - PROBING_S - 1)
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8)), now=t)
+    assert job.state is JobState.PLANNED
 
 
 def test_the_default_precision_is_the_one_d2_asks_for():
