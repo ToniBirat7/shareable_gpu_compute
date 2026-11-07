@@ -4,6 +4,9 @@
 #   ./scripts/ops/release.sh              # build into dist/
 #   ./scripts/ops/release.sh v0.1.0       # build, then print the publish command
 #   ./scripts/ops/release.sh keygen       # create the pool's release-signing key
+#   DSCP_RELEASE_RUN=<id> ./scripts/ops/release.sh v0.1.0
+#                                         # with every other platform, from a
+#                                         # release-build run of this commit
 #
 # Publishing is deliberately not automated. It is the one step here that is
 # visible to other people, and it should be a decision someone makes rather than
@@ -142,10 +145,30 @@ printf '%s' "$key_hex" | grep -Eq '^[0-9a-f]{64}$' || { echo "$PUB_HEX is not a 
 sed "s/__DSCP_RELEASE_KEY_HEX__/$key_hex/" scripts/install.ps1 > "$DIST/install.ps1"
 grep -q "'$key_hex'" "$DIST/install.ps1" || { echo "the key did not land in install.ps1" >&2; exit 1; }
 
+# Every other platform (D40) comes from a `release-build` run in CI, named
+# by DSCP_RELEASE_RUN, and only when that run built this very commit: a
+# binary from another commit would be signed as this release and run a
+# different version beside it (one version per pool).
+OTHERS=()
+if [ -n "${DSCP_RELEASE_RUN:-}" ]; then
+  built=$(gh run view "$DSCP_RELEASE_RUN" --repo ToniBirat7/shareable_gpu_compute \
+    --json headSha,conclusion,workflowName --jq '"\(.workflowName) \(.conclusion) \(.headSha)"')
+  [ "$built" = "release-build success $(git rev-parse HEAD)" ] || {
+    echo "run $DSCP_RELEASE_RUN is not a finished release-build of $(git rev-parse HEAD): $built" >&2; exit 1; }
+  fetched=$(mktemp -d)
+  gh run download "$DSCP_RELEASE_RUN" --repo ToniBirat7/shareable_gpu_compute -p 'dscp-worker-*' -D "$fetched"
+  for f in "$fetched"/dscp-worker-*/dscp-worker-*; do
+    cp "$f" "$DIST/"; OTHERS+=("$(basename "$f")")
+  done
+  rm -rf "${fetched:?}"
+  [ "${#OTHERS[@]}" -eq 5 ] || { echo "run $DSCP_RELEASE_RUN gave ${#OTHERS[@]} binaries, not 5" >&2; exit 1; }
+  chmod +x "$DIST"/dscp-worker-*
+fi
+
 # The desktop package (D31) rides the same signature when it has been built.
 # It embeds this worker, so build it after this script, copy the .deb into
 # dist/ as dscp-desktop_<v>_amd64.deb, and run this script again.
-(cd "$DIST" && sha256sum "$ASSET" install.sh install.ps1 $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
+(cd "$DIST" && sha256sum "$ASSET" ${OTHERS[@]+"${OTHERS[@]}"} install.sh install.ps1 $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
 
 # ── sign ─────────────────────────────────────────────────────────────────────
 # Only SHA256SUMS is signed. It names every asset by digest, so one signature
@@ -237,7 +260,7 @@ if [ -n "$VERSION" ]; then
 
 Ready. To publish, run this yourself:
 
-  gh release create $VERSION $DIST/$ASSET $DIST/SHA256SUMS $DIST/SHA256SUMS.sig \\
+  gh release create $VERSION $DIST/$ASSET ${OTHERS[@]+${OTHERS[@]/#/$DIST/}} $DIST/install.sh $DIST/install.ps1 $DIST/SHA256SUMS $DIST/SHA256SUMS.sig \\
      --repo ToniBirat7/shareable_gpu_compute \\
      --title "$VERSION" --notes "dscp-worker $VERSION"
 
