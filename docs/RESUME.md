@@ -6,6 +6,8 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (paused 2026-11-05 22:45 NPT on the owner's word)
 
+From 2026-11-07 the direction is real users, not the pilot alone: [`research/REAL_USERS_2026-11.md`](research/REAL_USERS_2026-11.md) orders the work after the items below and lists the owner's four decisions.
+
 The pilot week is over (not passed, 5/3/1, `spikes/PILOT_DRY_RUN_RESULTS.md`), its job cancelled and both pilot workers stopped.
 node-c's standing `dscp-worker.service` was started again at 11:59Z on the owner's word; the pilot workers stay stopped, and `dscp-pilot-coordinator` runs idle.
 Nothing of ours runs on the GPU; `nvidia-smi` showed only the owner's Blender job when we stopped.
