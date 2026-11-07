@@ -13,10 +13,15 @@ first stage reports into the stream a client expects.
 The API key is a person's own (`daemon/api/keys.py`, Q4); the operator token
 works too, and on a pool with authentication off no key is asked for.
 
-Not here, said rather than faked: `n` above one, tools, logprobs, images and
-audio, `response_format`, `logit_bias`, `top_k` and `min_p`. A request that
-asks for them is refused with OpenAI's own error shape, because an answer that
-silently ignored `tools` is a client waiting for a call that never comes.
+Tools go to the model through its own chat template, and its answer is read
+back into `tool_calls` (`daemon/api/tools.py`); `tool_choice` is `auto` or
+`none`, because nothing here makes a model call a tool it chose not to.
+
+Not here, said rather than faked: `n` above one, `tool_choice` `required` or
+naming a function, logprobs, images and audio, `response_format`,
+`logit_bias`, `top_k` and `min_p`. A request that asks for them is refused
+with OpenAI's own error shape, because an answer that silently ignored one is
+a client waiting for something that never comes.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from daemon.api import auth
+from daemon.api import auth, tools
 from daemon.api.keys import ANYONE, OPERATOR, Person
 from daemon.api.keys import PREFIX as KEY_PREFIX
 from daemon.scheduler.jobs import TERMINAL, Job, JobState
@@ -162,7 +167,6 @@ def served(jobs: list[Job]) -> list[Job]:
 NOT_HONOURED: dict[str, tuple[Any, ...]] = {
     "response_format": (None, {"type": "text"}),
     "logit_bias": (None, {}),
-    "tool_choice": (None, "none"),
     "functions": (None, []),
     "function_call": (None, "none"),
     "top_k": (None, 0, -1),
@@ -180,6 +184,18 @@ def _not_honoured(body: ChatBody) -> str | None:
         if isinstance(m.content, list) and any(p.get("type") != "text" for p in m.content):
             return "content other than text"
     return None
+
+
+def _message(m: ChatMessage) -> dict[str, Any]:
+    """A message as the stage's chat template reads it: its text, and the
+    calls an assistant made or the call a tool's answer is to."""
+    out: dict[str, Any] = {"role": m.role, "content": _text(m)}
+    extra = m.model_extra or {}
+    if m.role == "assistant" and extra.get("tool_calls"):
+        out = tools.as_template_takes({**out, "tool_calls": extra["tool_calls"]})
+    if m.role == "tool":
+        out.update({k: str(extra[k]) for k in ("tool_call_id", "name") if extra.get(k)})
+    return out
 
 
 def _text(m: ChatMessage) -> str:
@@ -298,14 +314,25 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       "insufficient_quota", "insufficient_quota")
     if body.n != 1:
         return _error(400, "n above 1 is not supported", "invalid_request_error")
-    if body.tools:
-        return _error(400, "tools are not supported", "invalid_request_error")
+    choice = (body.model_extra or {}).get("tool_choice")
+    if choice not in (None, "auto", "none"):
+        return _error(400, f"tool_choice {json.dumps(choice)} is not supported: nothing here "
+                           "makes a model call a tool; send auto or none",
+                      "invalid_request_error", param="tool_choice")
+    offer: list[dict[str, Any]] = []
+    names: set[str] = set()
+    if body.tools and choice != "none":
+        given = tools.offered(body.tools)
+        if isinstance(given, str):
+            return _error(400, given, "invalid_request_error", param="tools")
+        offer, names = given
     if body.logprobs:
         return _error(400, "logprobs are not supported", "invalid_request_error")
     if (asked := _not_honoured(body)) is not None:
         return _error(400, f"{asked} is not supported", "invalid_request_error")
-    messages = [{"role": m.role, "content": _text(m)} for m in body.messages]
-    if sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS:
+    messages = [_message(m) for m in body.messages]
+    size = sum(len(m["content"]) + len(json.dumps(m.get("tool_calls", ""))) for m in messages)
+    if size + len(json.dumps(offer)) > MAX_PROMPT_CHARS:
         return _error(400, f"the messages are over {MAX_PROMPT_CHARS} characters",
                       "invalid_request_error", "context_length_exceeded")
 
@@ -356,6 +383,8 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
         # plan), so the stage refuses a prompt the plan never budgeted.
         "context": job.seq_len,
         **({"adapter": adapter} if adapter else {}),
+        # In the model's own template, on the first stage.
+        **({"tools": offer} if offer else {}),
     }
     try:
         ask = serving.ask(job.job_id, payload, who.key_id)
@@ -382,12 +411,18 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                     return _error(int(e.get("status", 500)), str(e["error"]),
                                   "server_error" if int(e.get("status", 500)) >= 500
                                   else "invalid_request_error", e.get("code"))
+                said, calls = tools.parse("".join(text), names) if names else ("".join(text), [])
+                message: dict[str, Any] = {"role": "assistant", "content": said}
+                if calls:
+                    message = {"role": "assistant", "content": said.strip() or None,
+                               "tool_calls": [c.openai() for c in calls]}
                 return {
                     "id": ask.id, "object": "chat.completion", "created": created,
                     "model": body.model,
                     "choices": [{
-                        "index": 0, "finish_reason": str(e.get("finish", "stop")),
-                        "message": {"role": "assistant", "content": "".join(text)},
+                        "index": 0,
+                        "finish_reason": "tool_calls" if calls else str(e.get("finish", "stop")),
+                        "message": message,
                     }],
                     "usage": _usage(e),
                 }
@@ -417,13 +452,19 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       first.get("code"))
     want_usage = bool(body.stream_options and body.stream_options.include_usage)
 
+    held = tools.ToolStream(names) if names else None
+
     async def stream() -> AsyncIterator[str]:
         try:
             yield _chunk(ask, body.model, created, {"role": "assistant", "content": ""})
             e = first
             while True:
                 if e.get("event") == "token":
-                    yield _chunk(ask, body.model, created, {"content": str(e.get("text", ""))})
+                    piece = str(e.get("text", ""))
+                    if held is not None:
+                        piece = held.push(piece)
+                    if piece:
+                        yield _chunk(ask, body.model, created, {"content": piece})
                 elif e.get("error"):
                     # Mid-answer there is no status left to send; OpenAI's own
                     # servers put the error object in the stream.
@@ -432,7 +473,16 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                         "param": None, "code": None}}) + "\n\n"
                     break
                 else:
-                    yield _chunk(ask, body.model, created, {}, str(e.get("finish", "stop")))
+                    finish = str(e.get("finish", "stop"))
+                    if held is not None:
+                        rest, calls = held.finish()
+                        if rest:
+                            yield _chunk(ask, body.model, created, {"content": rest})
+                        if calls:
+                            yield _chunk(ask, body.model, created, {
+                                "tool_calls": [c.openai(i) for i, c in enumerate(calls)]})
+                            finish = "tool_calls"
+                    yield _chunk(ask, body.model, created, {}, finish)
                     if want_usage:
                         yield "data: " + json.dumps({
                             "id": ask.id, "object": "chat.completion.chunk",

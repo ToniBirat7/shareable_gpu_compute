@@ -3643,7 +3643,7 @@ def serve(
         """Give a request row `b`: prompt it, prefill, and take its first token."""
         rid = str(req.get("id", ""))
         try:
-            text, templated = chat_prompt(tok, list(req["messages"]))
+            text, templated = chat_prompt(tok, list(req["messages"]), req.get("tools") or None)
             ids = tok(text, return_tensors="pt",
                       add_special_tokens=not templated).input_ids.to(device)
         except Exception as exc:
