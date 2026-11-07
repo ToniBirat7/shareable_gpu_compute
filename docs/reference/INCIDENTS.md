@@ -5,6 +5,14 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## node-c's card needed a reset again, with nothing of ours on it (2026-11-07)
+
+**At 13:39:32Z node-c's RTX 5070 took an Xid 175 (a 75 s timeout waiting on the GSP) and then an Xid 154, and `nvidia-smi` read "GPU requires reset".**
+The process the driver named was a `python3` (pid 1844323) that was not ours: G6's last agent there had detached at 12:58:40Z, and no stage of ours ran on the card after.
+So the fault is not something DSCP causes, and it will recur: it is the 2026-11-04 fault in the same VM, under another person's load.
+What it would have cost a running job is what W28 and D26 already handle: the agent reads the driver's recovery action and steps aside (`gpu-unusable`), and a plan nobody trained on sleeps rather than fails.
+Only a reboot of the VM clears it (`nvidia-smi -r` is not supported in the guest); the owner does that, since `sudo` there needs a password.
+
 ## A card that needed a reset held the week's job for a day (2026-11-04)
 
 **At 04:55:14Z node-c's card took an Xid 154 ("GPU Recovery Action: Reset"), and the week's job lost the rest of the day and the next morning to it.**
