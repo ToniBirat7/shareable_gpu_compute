@@ -1689,8 +1689,22 @@ impl Client {
             *slot = endpoints;
         }
         // Registration is when interfaces are (re)read, so it is when a cable
-        // to the orchestrator is looked for.
-        self.refresh_bulk_route();
+        // to the orchestrator is looked for. Beside the heartbeat, not before
+        // it: the search dials every wired address the orchestrator
+        // advertises, three seconds each, and a machine that reaches the pool
+        // only through a tunnel reaches none of them. From node-c it took
+        // 174 s (G6, 2026-11-07), during which nothing printed "registered"
+        // and no heartbeat thread ran, so the detector read 80 s of silence
+        // as suspect and every served job planned in that window was
+        // re-planned onto one machine and rejected. Until a cable is found,
+        // heavy transfers take the route that registered.
+        let (base, node_id, tier, port, device) =
+            (self.base(), self.node_id.clone(), self.tier, self.data_port, self.device_id.clone());
+        std::thread::spawn(move || {
+            if let Ok(c) = Client::new(&base, &node_id, tier, port) {
+                c.with_device(&device).refresh_bulk_route();
+            }
+        });
         Ok(())
     }
 
