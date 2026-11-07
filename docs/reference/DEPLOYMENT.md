@@ -184,6 +184,9 @@ And `.staging-` sorts before `py312`, so the runtime lookup skips any directory
 whose name begins with a dot - otherwise atomic staging would be defeated from
 the lookup side, where nothing in `provision` could catch it.
 
+Every package comes from a hash-locked file in `worker/locks/`, one per PyTorch build, installed with `pip --require-hashes --no-deps` (S14), so two machines of one pool hold the same versions.
+A runtime built before the locks, or one a repair has touched, is compared with its lock at every start and by `provision`, and whatever differs is installed from it, PyTorch and its CUDA libraries excepted.
+
 A venv survives being moved because `sys.prefix` follows the running interpreter
 and wheel shared objects use `$ORIGIN`-relative RUNPATHs - a wheel cannot know
 its install path at build time, so this is true by construction rather than by
