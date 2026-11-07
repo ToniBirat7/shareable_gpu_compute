@@ -309,6 +309,9 @@ struct Diagnosis {
     ok: bool,
     /// The runtime is absent or cannot run a job: what `provision` rebuilds.
     runtime: bool,
+    /// It has an NVIDIA card a pool can use. Without one it lends nothing
+    /// (D40), whatever else is ready.
+    lends: bool,
 }
 
 /// What this machine is, and what it hashed to get there (D24, O5).
@@ -373,11 +376,44 @@ fn ports_in_use() -> Vec<u16> {
     (probe_port()..probe_port() + 22).filter(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).is_err()).collect()
 }
 
+/// What a Mac command printed, when it ran and said something.
+fn mac_said(program: &str, args: &[&str]) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// `sysctl -n kern.boottime` (`{ sec = 1792286024, usec = 270429 } ...`).
+fn mac_boot_second(said: &str) -> Option<u64> {
+    said.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()
+}
+
+/// `pmset -g`'s `sleep` line: minutes before the whole machine sleeps, 0 never.
+fn mac_sleeps(said: &str) -> Option<bool> {
+    said.lines()
+        .find_map(|l| l.trim().strip_prefix("sleep").filter(|rest| rest.starts_with(char::is_whitespace)))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u32>().ok())
+        .map(|minutes| minutes > 0)
+}
+
 fn uptime_seconds() -> Option<u64> {
+    if let Some(boot) = mac_said("sysctl", &["-n", "kern.boottime"]).as_deref().and_then(mac_boot_second) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        return now.checked_sub(boot);
+    }
     std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse::<f64>().ok().map(|s| s as u64)
 }
 
 fn ram_total_gb() -> Option<f64> {
+    if let Some(bytes) = mac_said("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse::<u64>().ok()) {
+        return Some(bytes as f64 / 1e9);
+    }
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb = text.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
@@ -394,8 +430,9 @@ fn has_battery() -> Option<bool> {
             std::fs::read_to_string(entry.path().join("type")).is_ok_and(|kind| kind.trim() == "Battery")
         }));
     }
+    // `pmset -g batt` names an `InternalBattery` on a MacBook, none on a Mac mini.
     #[allow(unreachable_code)]
-    None
+    mac_said("pmset", &["-g", "batt"]).map(|s| s.contains("InternalBattery"))
 }
 
 fn sleeps_on_idle() -> Option<bool> {
@@ -413,7 +450,7 @@ fn sleeps_on_idle() -> Option<bool> {
         };
     }
     #[allow(unreachable_code)]
-    None
+    mac_said("pmset", &["-g"]).as_deref().and_then(mac_sleeps)
 }
 
 fn peer_reached_port() -> Option<bool> {
@@ -511,6 +548,11 @@ fn doctor() -> Diagnosis {
 
     let mut ok = true;
     let mut runtime = false;
+    // A Mac trains nothing (D40): the runtime, the weights and the guards are
+    // about work it is never given, and READY after them read as "ready to
+    // lend" on a MacBook (2026-11-07).
+    let mac = cfg!(target_os = "macos");
+    let mut lends = !mac;
 
     // 1. storage present and writable
     match std::fs::create_dir_all(&h).and_then(|_| {
@@ -549,7 +591,9 @@ fn doctor() -> Diagnosis {
 
     // 3. embedded runtime
     let py = python_path();
-    if py.exists() {
+    if mac {
+        println!("  python runtime   : not needed here (a Mac holds a pool and trains nothing)");
+    } else if py.exists() {
         match Command::new(&py).arg("--version").output() {
             Ok(o) => println!("  python runtime   : {}", String::from_utf8_lossy(&o.stdout).trim()),
             Err(e) => {
@@ -688,7 +732,20 @@ fn doctor() -> Diagnosis {
                 println!("  gpu              : BLOCKED: {why}");
                 ok = false;
             }
-            None => println!("  gpu              : none detected (CPU-only contribution is still valid)"),
+            None => {
+                lends = false;
+                match client::why_no_card() {
+                    Some(p) => {
+                        println!("  gpu              : none a pool can use");
+                        for line in p.lines().lines() {
+                            println!("                     {line}");
+                        }
+                    }
+                    None => println!(
+                        "  gpu              : none (only NVIDIA cards train, D40; this machine can still hold a pool)"
+                    ),
+                }
+            }
         },
     }
 
@@ -710,7 +767,7 @@ fn doctor() -> Diagnosis {
             // and without the room to build one is not ready, whatever else
             // passes. Found on a student laptop: READY here, then `provision`
             // refused with 4.7 GB free.
-            if !python_path().exists() && free < PROVISION_MIN_GB {
+            if lends && !python_path().exists() && free < PROVISION_MIN_GB {
                 println!(
                     "  disk free        : TOO LITTLE TO PROVISION -> `dscp provision` needs about \
                      {PROVISION_MIN_GB:.0} GB free\n\
@@ -730,7 +787,7 @@ fn doctor() -> Diagnosis {
     // 6. The weights themselves, against the manifest written when they were
     //    fetched. Declaring READY with a truncated shard means the failure
     //    surfaces minutes into a run, after every peer has already loaded.
-    match verify_models(&models) {
+    match if lends { verify_models(&models) } else { Ok(Vec::new()) } {
         Ok(report) if report.is_empty() => println!("  model weights    : none cached"),
         Ok(report) => {
             for (name, checked, problems) in &report {
@@ -762,16 +819,23 @@ fn doctor() -> Diagnosis {
     // Tier is declared, not detected (D16), and the doctor may run before a
     // machine has been told which it is - so this reports what an agent started
     // right now would do, and DSCP_TIER changes it in both places at once.
-    report_guards(
-        std::env::var("DSCP_TIER")
-            .ok()
-            .and_then(|t| t.parse().ok())
-            .or_else(|| pool::load(&home()).map(|j| j.tier))
-            .unwrap_or(2),
-    );
+    if lends {
+        report_guards(
+            std::env::var("DSCP_TIER")
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .or_else(|| pool::load(&home()).map(|j| j.tier))
+                .unwrap_or(2),
+        );
+    }
 
-    println!("  verdict          : {}", if ok { "READY" } else { "BLOCKED" });
-    Diagnosis { ok, runtime }
+    let verdict = match (ok, lends) {
+        (false, _) => "BLOCKED",
+        (true, true) => "READY",
+        (true, false) => "LENDS NO GPU (it can hold a pool, chat with the pool's models and submit jobs)",
+    };
+    println!("  verdict          : {verdict}");
+    Diagnosis { ok, runtime, lends }
 }
 
 /// `doctor --fix`: every remedy that needs nobody's judgement, then what is left.
@@ -2188,7 +2252,7 @@ impl Drop for Trainer {
 
 fn run() -> Result<(), String> {
     let d = doctor();
-    if !d.ok {
+    if !d.ok || !d.lends {
         return Err("machine is not ready; see doctor output above".into());
     }
     println!();
@@ -6254,6 +6318,21 @@ mod tests {
         let kept = std::fs::read_to_string(&log).unwrap();
         assert!(kept.starts_with("line 0\n") && kept.ends_with("line 99\nagain\n"), "appended, not replaced");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_macs_uptime_and_sleep_are_read_from_what_it_prints() {
+        // A MacBook Air on macOS 26, 2026-11-07.
+        assert_eq!(
+            mac_boot_second("{ sec = 1792286024, usec = 270429 } Sun Oct 18 06:58:44 2026\n"),
+            Some(1_792_286_024)
+        );
+        assert_eq!(mac_boot_second("garbage"), None);
+        let pmset =
+            " Sleep On Power Button 1\n sleep                1 (sleep prevented by powerd)\n displaysleep         2\n";
+        assert_eq!(mac_sleeps(pmset), Some(true));
+        assert_eq!(mac_sleeps(" sleep                0\n"), Some(false));
+        assert_eq!(mac_sleeps(" displaysleep 2\n"), None, "the display is not the machine");
     }
 
     #[test]
