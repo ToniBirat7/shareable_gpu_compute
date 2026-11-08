@@ -3145,8 +3145,12 @@ def job_challenges(
     not a named one. What it may *not* do is choose which claim to check - the
     sampling is the orchestrator's, because a verifier that picked its own
     targets could agree to check only its friends.
+
+    Tier 1 only, as `/verify/work` is (D16): a stage that sees which of its
+    claims are queued for checking can replace them before the verdict, and a
+    private job's dataset spec is in the answer (accounting review, 2026-11-08).
     """
-    auth.verify_worker(request)
+    _lab_only(auth.verify_worker(request), VERIFY_TIER_1)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")

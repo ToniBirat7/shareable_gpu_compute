@@ -126,6 +126,10 @@ async def test_a_laptop_cannot_rule_on_another_stage_spot_check(client):
     }, headers=bearer(token))
     assert r.status_code == 403, r.text
     assert (await client.get("/api/v1/verify/work", headers=bearer(token))).status_code == 403
+    # The same work by job: a stage seeing which of its claims are queued for
+    # checking can replace them first (accounting review, 2026-11-08).
+    r = await client.get(f"/api/v1/jobs/{job}/challenges", headers=bearer(token))
+    assert r.status_code == 403, r.text
 
 
 async def test_a_private_jobs_dataset_goes_to_lab_machines_only(client):
