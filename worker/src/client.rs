@@ -22,6 +22,7 @@
 //!   lines are forwarded verbatim rather than reshaped: reshaping them would
 //!   mean understanding them, and the supervisor does not need to.
 
+use crate::release::CappedJson;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -1519,7 +1520,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("enrol refused with {}", resp.status()));
         }
-        let got: Enrolled = resp.json().map_err(|e| format!("enrol reply is not JSON: {e}"))?;
+        let got: Enrolled = resp.capped_json().map_err(|e| format!("enrol reply is not JSON: {e}"))?;
         self.device_id = got.device_id.clone();
         Ok(got)
     }
@@ -1571,7 +1572,7 @@ impl Client {
             .json(&ChallengeBody { device_id })
             .send()
             .map_err(|e| format!("challenge failed: {e}"))?
-            .json()
+            .capped_json()
             .map_err(|e| format!("challenge reply is not JSON: {e}"))?;
 
         let signature = sign(&crate::identity::resume_message(&ch.nonce, device_id));
@@ -1584,7 +1585,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("resume refused with {}", resp.status()));
         }
-        let got: ResumeReply = resp.json().map_err(|e| format!("resume reply is not JSON: {e}"))?;
+        let got: ResumeReply = resp.capped_json().map_err(|e| format!("resume reply is not JSON: {e}"))?;
         if !got.token.is_empty() {
             if let Ok(mut slot) = TOKEN.write() {
                 *slot = got.token.clone();
@@ -1646,14 +1647,14 @@ impl Client {
         let (scheme, rest) = base.split_once("://")?;
         let authority = rest.split('/').next()?;
         let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
-        let theirs: OrchestratorAddrs = self.http().get(self.url("/endpoints")).send().ok()?.json().ok()?;
+        let theirs: OrchestratorAddrs = self.http().get(self.url("/endpoints")).send().ok()?.capped_json().ok()?;
         for sa in wired_routes(&theirs.addrs, port, &netif::locals()) {
             let Some(http) = bulk_client(sa, Duration::from_secs(3)) else { continue };
             let same = http
                 .get(format!("{scheme}://{BULK_HOST}:{port}/api/v1/endpoints"))
                 .send()
                 .ok()
-                .and_then(|r| r.json::<OrchestratorAddrs>().ok())
+                .and_then(|r| r.capped_json::<OrchestratorAddrs>().ok())
                 .is_some_and(|o| o.instance == theirs.instance);
             if same {
                 // The real client: long enough for a shard, not three seconds.
@@ -1771,7 +1772,7 @@ impl Client {
         }
         // The credential for every other route. An open pool returns none, and
         // an empty token means `authed` sends nothing - which is correct there.
-        if let Ok(v) = resp.json::<serde_json::Value>() {
+        if let Ok(v) = resp.capped_json::<serde_json::Value>() {
             if let Some(t) = v.get("token").and_then(|t| t.as_str()) {
                 if let Ok(mut slot) = TOKEN.write() {
                     *slot = t.to_string();
@@ -1835,7 +1836,7 @@ impl Client {
             #[serde(default)]
             targets: Vec<probe::Target>,
         }
-        let t: Targets = resp.json().map_err(|e| format!("probe targets: {e}"))?;
+        let t: Targets = resp.capped_json().map_err(|e| format!("probe targets: {e}"))?;
         Ok(t.targets)
     }
 
@@ -1870,7 +1871,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("dial-back rejected with {}", resp.status()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("dial-back: {e}"))?;
         let ports = ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect();
         // Where the pool dialled: the request's source, which behind a NAT is
         // the router and not this machine (S19).
@@ -1956,7 +1957,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("the orchestrator refused a pairing code ({})", resp.status()));
         }
-        let m: Minted = resp.json().map_err(|e| format!("bad pairing answer: {e}"))?;
+        let m: Minted = resp.capped_json().map_err(|e| format!("bad pairing answer: {e}"))?;
         Ok((m.code, m.expires_in))
     }
 
@@ -2003,7 +2004,8 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("assignment poll rejected with {}", resp.status()));
         }
-        let val: serde_json::Value = resp.json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
+        let val: serde_json::Value =
+            resp.capped_json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
         let assigned = val.get("assigned").and_then(|v| v.as_bool()).unwrap_or(false);
         if !assigned {
             return Ok(None);
@@ -2069,7 +2071,7 @@ impl Client {
         // A reply we cannot parse is not a failed report - the events landed,
         // which is what this call is for. An unknown state just means no cancel
         // and no rollback were seen this round.
-        let v = resp.json::<serde_json::Value>().unwrap_or_default();
+        let v = resp.capped_json::<serde_json::Value>().unwrap_or_default();
         Ok(Reply {
             state: v["state"].as_str().unwrap_or_default().to_string(),
             // -1 unless this stage's group was rewound after a loss spike. It
@@ -2091,7 +2093,7 @@ impl Client {
         if !resp.status().is_success() {
             return None;
         }
-        resp.json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
+        resp.capped_json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
     }
 
     /// The next request for the model this stage is serving, if one came.
@@ -2113,7 +2115,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("asking for a request was refused with {}", resp.status()));
         }
-        let v = resp.json::<serde_json::Value>().map_err(|e| format!("bad reply: {e}"))?;
+        let v = resp.capped_json::<serde_json::Value>().map_err(|e| format!("bad reply: {e}"))?;
         let state = v["state"].as_str().unwrap_or_default().to_string();
         Ok((v.get("request").filter(|r| r.is_object()).cloned(), state))
     }
@@ -2261,7 +2263,7 @@ impl Client {
                 .ok();
             let kept = match asked {
                 Some(resp) if resp.status().is_success() => resp
-                    .json::<serde_json::Value>()
+                    .capped_json::<serde_json::Value>()
                     .ok()
                     .and_then(|v| v["held"].as_u64())
                     // All of it kept and no reply is a file the orchestrator never
@@ -2387,7 +2389,8 @@ impl Client {
         }) else {
             return false;
         };
-        resp.status().is_success() && resp.json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
+        resp.status().is_success()
+            && resp.capped_json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
     }
 
     /// `GET .../sync/{step}/{what}` (`plan` or `served`): `None` while the
@@ -2407,7 +2410,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("peer {what} rejected with {}", resp.status()));
         }
-        resp.json().map(Some).map_err(|e| format!("peer {what} reply was not JSON: {e}"))
+        resp.capped_json().map(Some).map_err(|e| format!("peer {what} reply was not JSON: {e}"))
     }
 
     /// This member's exchange failed: the step goes to the hub for everyone.
@@ -2449,7 +2452,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("verification work rejected with {}", resp.status()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("verification work was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("verification work was not JSON: {e}"))?;
         let first = match v["work"].as_array().and_then(|a| a.first()) {
             Some(one) => one.clone(),
             None => return Ok(None),
@@ -2473,7 +2476,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("verdict rejected with {}: {}", resp.status(), resp.text().unwrap_or_default()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
         Ok(v["ok"].as_bool().unwrap_or(false))
     }
 
@@ -2715,7 +2718,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("roster rejected with {}", resp.status()));
         }
-        let said: serde_json::Value = resp.json().map_err(|e| format!("roster: {e}"))?;
+        let said: serde_json::Value = resp.capped_json().map_err(|e| format!("roster: {e}"))?;
         let count = said["roster"].as_array().ok_or("roster: the pool sent no list")?.len();
         let note = dir.join("roster.json");
         let temp = note.with_extension("json.part");
@@ -2758,7 +2761,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("replica files rejected with {}", resp.status()));
         }
-        let listed: Listed = resp.json().map_err(|e| format!("replica files: {e}"))?;
+        let listed: Listed = resp.capped_json().map_err(|e| format!("replica files: {e}"))?;
         let note = dir.join("files.json");
         let held: std::collections::BTreeMap<String, String> = std::fs::read(&note)
             .ok()
@@ -2916,7 +2919,7 @@ impl Client {
             // The pool no longer has what a kept part came from.
             let _ = std::fs::remove_file(temp);
             let v: serde_json::Value =
-                resp.json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
+                resp.capped_json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
             return Ok(Fetched::Told(v));
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
@@ -3081,7 +3084,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("corpus release rejected with {}", resp.status()));
         }
-        let body: serde_json::Value = resp.json().map_err(|e| format!("corpus release: {e}"))?;
+        let body: serde_json::Value = resp.capped_json().map_err(|e| format!("corpus release: {e}"))?;
         Ok(body["released"].as_bool().unwrap_or(false))
     }
 
@@ -3930,6 +3933,22 @@ mod corpus_tests {
         let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
         assert!(err.contains("416"), "{err}");
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_larger_than_any_answer_is_refused_not_held() {
+        // `.json()` read whatever the coordinator sent into memory until the
+        // timeout (S34).
+        let mut body = br#"{"assigned": false, "pad": ""#.to_vec();
+        body.resize(crate::release::REPLY_MAX as usize + 64, b'x');
+        body.extend_from_slice(br#""}"#);
+        let (c, served) = orchestrator(vec![reply("200 OK", "content-type: application/json\r\n", &body)]);
+        let err = c.assignment().unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+        served.join().unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", "", br#"{"assigned": false}"#)]);
+        assert!(c.assignment().unwrap().is_none());
+        served.join().unwrap();
     }
 
     #[test]

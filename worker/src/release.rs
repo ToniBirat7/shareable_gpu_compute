@@ -377,6 +377,24 @@ pub(crate) fn read_capped(r: impl Read, limit: u64, what: &str) -> Result<Vec<u8
     Ok(out)
 }
 
+/// What a coordinator's JSON answer may be. The largest, a replica's file
+/// list or a roster, is tens of kilobytes; this is two orders above.
+pub(crate) const REPLY_MAX: u64 = 16 << 20;
+
+/// `.json()` read to at most `REPLY_MAX`. Bare, it read whatever a
+/// coordinator sent into memory until the timeout, about a gigabyte a
+/// second on a campus LAN (S34).
+pub(crate) trait CappedJson {
+    fn capped_json<T: serde::de::DeserializeOwned>(self) -> Result<T, String>;
+}
+
+impl CappedJson for reqwest::blocking::Response {
+    fn capped_json<T: serde::de::DeserializeOwned>(self) -> Result<T, String> {
+        let body = read_capped(self, REPLY_MAX, "the reply")?;
+        serde_json::from_slice(&body).map_err(|e| e.to_string())
+    }
+}
+
 fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
     if let Some(path) = local_path(url) {
         return std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()));

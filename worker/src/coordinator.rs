@@ -9,6 +9,7 @@
 //!
 //! The orchestrator stays Python (D9). What moved is who launches it.
 
+use crate::release::CappedJson;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -247,7 +248,7 @@ fn upgrade(home: &Path, version: Option<&str>) -> Result<(), String> {
 /// when none answers.
 fn running_jobs(base: &str) -> Option<u64> {
     let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?;
-    let v: serde_json::Value = client.get(format!("{base}/health")).send().ok()?.json().ok()?;
+    let v: serde_json::Value = client.get(format!("{base}/health")).send().ok()?.capped_json().ok()?;
     v["jobs"]["running"].as_u64()
 }
 
@@ -291,7 +292,7 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
         let status = resp.status();
         return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
     }
-    let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+    let v: serde_json::Value = resp.capped_json().map_err(|e| format!("bad answer: {e}"))?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     println!(
         "An invitation to join {} as {}, good for {hours} hours.",
@@ -581,7 +582,7 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
         let status = resp.status();
         return Err(format!("the coordinator refused ({status}): {}", resp.text().unwrap_or_default()));
     }
-    let v: serde_json::Value = resp.json().map_err(|e| format!("bad answer: {e}"))?;
+    let v: serde_json::Value = resp.capped_json().map_err(|e| format!("bad answer: {e}"))?;
     match args[0].as_str() {
         "add" => {
             println!("A key for {}, shown this once:\n", v["name"].as_str().unwrap_or_default());
@@ -630,7 +631,7 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
     let http = reqwest::blocking::Client::new();
     let down = |_| down(&base);
     let listed: serde_json::Value =
-        http.get(&base).send().map_err(down)?.json().map_err(|e| format!("bad answer: {e}"))?;
+        http.get(&base).send().map_err(down)?.capped_json().map_err(|e| format!("bad answer: {e}"))?;
     let devices = listed["devices"].as_array().cloned().unwrap_or_default();
     let found: Vec<_> = devices
         .iter()
