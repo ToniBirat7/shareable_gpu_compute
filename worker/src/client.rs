@@ -24,7 +24,7 @@
 
 use std::net::{IpAddr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::process::Command;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1109,6 +1109,67 @@ impl Challenge {
 /// every other one.
 static TOKEN: RwLock<String> = RwLock::new(String::new());
 
+/// A request answered 401 "register again" wakes the heartbeat thread, which
+/// registers (W33). While a trainer runs that thread is the only one that
+/// does, and asleep for its 30 s it left every progress report and sync of
+/// that time refused after the coordinator changed. Not within `IN_FLIGHT` of
+/// a registration or of the last beat: a 401 then is a request sent with the
+/// old token, a beat just after a registration reads to the detector as an
+/// interval of a fraction of a second, and a pool that keeps refusing the
+/// registration would be asked every second, as often as progress is sent.
+pub(crate) struct Wake {
+    state: Mutex<(bool, Option<Instant>)>,
+    rung: Condvar,
+}
+
+const IN_FLIGHT: Duration = Duration::from_secs(5);
+
+impl Wake {
+    pub(crate) const fn new() -> Self {
+        Wake { state: Mutex::new((false, None)), rung: Condvar::new() }
+    }
+
+    /// The coordinator does not know this machine's token.
+    pub(crate) fn forgotten(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            if s.1.is_some_and(|at| at.elapsed() < IN_FLIGHT) {
+                return;
+            }
+            s.0 = true;
+            self.rung.notify_all();
+        }
+    }
+
+    /// A registration went through.
+    pub(crate) fn registered(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            *s = (false, Some(Instant::now()));
+        }
+    }
+
+    /// Quiet for `IN_FLIGHT` from a beat, as from a registration.
+    fn beaten(s: &mut (bool, Option<Instant>)) {
+        *s = (false, Some(Instant::now()));
+    }
+
+    /// Sleep `interval`, or until `forgotten`. True when woken early.
+    pub(crate) fn until_next_beat(&self, interval: Duration) -> bool {
+        let Ok(s) = self.state.lock() else {
+            thread::sleep(interval);
+            return false;
+        };
+        match self.rung.wait_timeout_while(s, interval, |s| !s.0) {
+            Ok((mut s, waited)) => {
+                Self::beaten(&mut s);
+                !waited.timed_out()
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+pub(crate) static WAKE: Wake = Wake::new();
+
 /// This machine's storage, as last measured, for the next heartbeat to carry.
 /// Process-wide for the reason the token is: several `Client`s heartbeat.
 static STORAGE: RwLock<Option<serde_json::Value>> = RwLock::new(None);
@@ -1684,6 +1745,7 @@ impl Client {
                     *slot = t.to_string();
                 }
             }
+            WAKE.registered();
             // The tier the pool has this machine at, which for one that joined
             // by invitation is the pool's to say. Kept for the next start.
             if let Some(t) = v.get("tier").and_then(|t| t.as_u64()) {
@@ -1967,6 +2029,9 @@ impl Client {
             if status == reqwest::StatusCode::CONFLICT && said.contains("holds no stage") {
                 return Ok(Reply { state: NOT_A_STAGE.into(), restart_at: NO_RESTART, dropped: Vec::new() });
             }
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                WAKE.forgotten();
+            }
             return Err(format!("progress report rejected with {status}: {said}"));
         }
         // A reply we cannot parse is not a failed report - the events landed,
@@ -2116,6 +2181,9 @@ impl Client {
                         && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["detail"]["held"].is_u64());
                     if !misplaced {
                         let said = format!("{what} rejected with {status}: {text}");
+                        if status == reqwest::StatusCode::UNAUTHORIZED {
+                            WAKE.forgotten();
+                        }
                         return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
                     }
                     "the orchestrator held another length than this try continued from".to_string()
@@ -2146,6 +2214,9 @@ impl Client {
                     let status = resp.status();
                     let text = resp.text().unwrap_or_default();
                     let said = format!("{what} rejected with {status}: {text}");
+                    if status == reqwest::StatusCode::UNAUTHORIZED {
+                        WAKE.forgotten();
+                    }
                     return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
                 }
                 _ => 0,
@@ -2991,8 +3062,9 @@ impl Client {
             // beating immediately after it records an interval of a fraction of
             // a second, and the detector then reads every real 30 s beat as
             // catastrophically late. It declared four healthy workers draining
-            // twenty seconds after they joined.
-            thread::sleep(HEARTBEAT_INTERVAL);
+            // twenty seconds after they joined. Sooner when another request
+            // was told this machine is not known (W33).
+            WAKE.until_next_beat(HEARTBEAT_INTERVAL);
             // The steady state. An *edge* does not wait for this: the guard
             // thread heartbeats the moment it fires, because a yield the
             // orchestrator hears about twenty-eight seconds late is a stage
@@ -3249,6 +3321,44 @@ mod pool_tests {
             POOL_IDLE_TIMEOUT.as_secs(),
             keepalive,
         );
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_the_coordinator_does_not_know_wakes_the_heartbeat() {
+        let w = Arc::new(Wake::new());
+        let asleep = Arc::clone(&w);
+        let started = Instant::now();
+        let beat = thread::spawn(move || asleep.until_next_beat(Duration::from_secs(20)));
+        thread::sleep(Duration::from_millis(100));
+        w.forgotten();
+        assert!(beat.join().unwrap(), "woken early");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Once: the next sleep is the whole interval again.
+        assert!(!w.until_next_beat(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_pool_that_keeps_refusing_is_not_asked_every_second() {
+        // Progress goes every second; each 401 woke the beat, and a beat that
+        // could not register left the next 401 to wake it again.
+        let w = Wake::new();
+        w.forgotten();
+        assert!(w.until_next_beat(Duration::from_secs(5)), "the first 401 wakes it");
+        w.forgotten();
+        assert!(!w.until_next_beat(Duration::from_millis(100)), "a 401 a moment after a beat does not");
+    }
+
+    #[test]
+    fn a_401_just_after_registering_is_a_request_sent_with_the_old_token() {
+        let w = Wake::new();
+        w.registered();
+        w.forgotten();
+        assert!(!w.until_next_beat(Duration::from_millis(100)), "no beat just after a registration");
     }
 }
 
