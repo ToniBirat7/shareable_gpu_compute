@@ -61,7 +61,7 @@ from daemon.api.keys import Keys
 from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
-from daemon.data.store import Corpus, cut
+from daemon.data.store import Corpus
 from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
@@ -3991,7 +3991,7 @@ def fetch_span(
                     raise HTTPException(
                         status_code=422,
                         detail=f"at most {MAX_CLAIM_WINDOWS} windows, each below {total}")
-                blob = cut(corpus, wids, width)
+                blob = spans.chosen(corpus, wids, width)
             elif held:
                 blob = spans.held(corpus, width, seed, holdout, held)
             else:
