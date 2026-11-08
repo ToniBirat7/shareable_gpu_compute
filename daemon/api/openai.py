@@ -248,7 +248,9 @@ def list_models(request: Request) -> Any:
     from daemon.api.orchestrator import attachable
 
     seen: dict[str, str] = {}
-    for j in served(get_queue().all()):
+    # The copy that can answer soonest speaks for the model, as `_place` sends
+    # its requests there.
+    for j in sorted(served(get_queue().all()), key=lambda j: READINESS.index(_status(j))):
         if j.model_name in seen:
             continue
         seen[j.model_name] = status = _status(j)
@@ -263,6 +265,10 @@ def list_models(request: Request) -> Any:
             for name, status in seen.items()
         ],
     }
+
+
+# A model's states, from the one that answers soonest.
+READINESS = ("ready", "loading", "waiting", "asleep")
 
 
 def _status(job: Job) -> str:
@@ -375,7 +381,9 @@ async def _place(model: str) -> tuple[Job, dict[str, Any] | None] | JSONResponse
             404, f"The model `{model}` is not being served. GET /v1/models lists "
                  "what is; a job with mode=generate and serve=true serves one.",
             "invalid_request_error", "model_not_found")
-    return min(jobs, key=lambda j: serving.waiting(j.job_id)), adapter
+    # One that can answer before one that cannot, then the least waited on: a
+    # tie went to the copy submitted first, even asleep (review, 2026-11-08).
+    return min(jobs, key=lambda j: (READINESS.index(_status(j)), serving.waiting(j.job_id))), adapter
 
 
 async def _hold(who: Person, wanted: int) -> Any:

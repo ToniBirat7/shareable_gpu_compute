@@ -1043,3 +1043,35 @@ async def test_a_sleeping_models_first_stage_asking_does_not_make_it_ready():
         r = await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
         assert r.json()["request"] is None
         assert [m["status"] for m in (await c.get("/v1/models")).json()["data"]] == ["asleep"]
+
+
+async def test_two_copies_of_a_model_send_a_request_to_the_one_that_can_answer():
+    """Two serving jobs of one model, neither with anybody waiting: the tie
+    went to the one submitted first even asleep, so a request waited minutes
+    for it to wake while the other copy was idle, and `/v1/models` called the
+    model asleep (serving review, 2026-11-08)."""
+    from daemon.api import openai, orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    async with _app() as c:
+        asleep, _ = await _serve(c)
+        for i in (2, 3):
+            await c.post("/api/v1/workers/register", json={
+                "node_id": f"lab{i}", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+                "tflops": 12.7, "gpu_name": "RTX 3060", "host": f"10.0.0.{i + 1}",
+            })
+        r = await c.post("/api/v1/jobs", json={
+            "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
+            "seq_len": 256, "dtype": "bfloat16", "mode": "generate", "serve": True,
+        })
+        assert r.status_code == 200, r.text
+        awake = r.json()["job_id"]
+        first = r.json()["plan"]["assignments"][0]["stages"][0]["node_id"]
+        orchestrator._jobs.get(asleep).state = JobState.HIBERNATING
+        await c.get(f"/api/v1/jobs/{awake}/requests", params={"node_id": first, "wait": 0})
+
+        placed = await openai._place(MODEL)
+        assert not isinstance(placed, openai.JSONResponse)
+        assert placed[0].job_id == awake
+        listed = (await c.get("/v1/models")).json()["data"]
+        assert [(m["id"], m["status"]) for m in listed] == [(MODEL, "ready")]
