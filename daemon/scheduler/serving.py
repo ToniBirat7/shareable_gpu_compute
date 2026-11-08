@@ -56,6 +56,9 @@ class Ask:
     taken_by: str = ""
     # The tokens of a day's quota it holds until answered (`Keys.reserve`).
     hold: Any = None
+    # The next piece number the client has not read: a batch sent again after
+    # a lost reply carries pieces already delivered.
+    heard: int = 0
 
 
 # People whose last turn is remembered, for the order of the next.
@@ -162,6 +165,10 @@ class Serving:
                 if e.get("event") == "answered":
                     del self._open[rid]
                     done.append((ask, e))
+                elif isinstance(n := e.get("n"), int):
+                    if n < ask.heard:
+                        continue
+                    ask.heard = n + 1
                 ask.loop.call_soon_threadsafe(ask.events.put_nowait, dict(e))
         if self._answered is not None:
             for ask, e in done:

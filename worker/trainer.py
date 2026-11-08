@@ -3476,6 +3476,9 @@ class Talk:
     at: int = 0
     ttft: float = 0.0
     out: list[int] = dc_field(default_factory=list)
+    # Pieces said so far: each is numbered, so the coordinator can tell a
+    # batch the supervisor sent again from new text.
+    said: int = 0
 
 
 def serve(
@@ -3661,7 +3664,8 @@ def serve(
 
     def say(t: Talk, piece: str) -> None:
         if piece:
-            emit(event="token", job_id=args.job_id, request=t.rid, text=piece)
+            emit(event="token", job_id=args.job_id, request=t.rid, text=piece, n=t.said)
+            t.said += 1
 
     def end(b: int, why: str) -> None:
         t = talks.pop(b)

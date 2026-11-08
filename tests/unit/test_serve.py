@@ -227,6 +227,10 @@ def test_two_stages_answer_a_request(pool):
     got = p.answer("r1")
     assert got is not None, p.errors
     assert got.get("finish") in ("stop", "length") and not got.get("error"), got
+    # Each piece is numbered from 0, so a batch sent again is told from new text.
+    with p.lock:
+        ns = [e["n"] for e in p.events if e.get("event") == "token" and e.get("request") == "r1"]
+    assert ns == list(range(len(ns))), ns
 
 
 def test_a_completion_and_a_template_without_tools_are_each_answered_as_asked(pool):
