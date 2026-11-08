@@ -528,7 +528,26 @@ def train(args: argparse.Namespace) -> int:
                     proc.kill()
         for pid in pids.values():
             os.kill(pid, signal.SIGTERM)
+        print(f"switch: {shed(run) / 1e9:.1f} GB of shards removed; logs kept", flush=True)
     return 0
+
+
+def shed(run: Path) -> int:
+    """Delete the run's checkpoints and syncs, keeping its logs and database.
+
+    Two runs left 12.6 GB on the data partition (2026-11-08), and the bytes
+    are no evidence: what a run showed is in its logs and `results.json`.
+    The homes link the shared runtime and models in, so nothing linked is
+    followed or removed.
+    """
+    freed = 0
+    for top, _dirs, files in os.walk(run):
+        for f in files:
+            p = Path(top) / f
+            if p.suffix == ".safetensors" and not p.is_symlink():
+                freed += p.stat().st_size
+                p.unlink()
+    return freed
 
 
 def main() -> int:
