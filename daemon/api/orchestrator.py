@@ -1810,7 +1810,9 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     spoken = [e for e in body.events if e.get("event") in SERVING_EVENTS]
     dropped: list[str] = []
     if spoken:
-        if body.node_id not in job.progress.stages:
+        # A machine re-placed in the job and not yet handed its new stage is
+        # the old launch's trainer (D102): its answer is not this launch's.
+        if body.node_id not in job.progress.stages or body.node_id in job.progress.relaunched:
             raise HTTPException(
                 status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}")
         body.events = [e for e in body.events if e.get("event") not in SERVING_EVENTS]
@@ -1940,7 +1942,8 @@ async def next_request(
     # (review, 2026-11-08).
     plan = job.plan
     held = await run_in_threadpool(_jobs.held_by, job, node_id)
-    if held is None or held[0] != 0:
+    # Nor the old launch's first stage on a machine re-placed in the job (D102).
+    if held is None or held[0] != 0 or node_id in job.progress.relaunched:
         raise HTTPException(
             status_code=409, detail=f"{node_id} is not a first stage of job {job_id}")
     if job.state not in SERVING:

@@ -582,6 +582,13 @@ async def test_a_model_placed_again_ends_what_it_was_answering_and_keeps_what_wa
         job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
         now_first = job["plan"]["assignments"][0]["stages"][0]["node_id"]
         assert now_first != first
+        # Until it has asked for its new stage, what asks from that machine is
+        # the old launch's trainer, and takes no request (D102).
+        stale = await c.get(f"/api/v1/jobs/{job_id}/requests",
+                            params={"node_id": now_first, "wait": 0})
+        assert stale.status_code == 409, stale.text
+        # Its supervisor asks for the new stage before that stage's trainer runs.
+        await c.get(f"/api/v1/workers/{now_first}/assignment")
         answer, _ = await asyncio.gather(
             asyncio.wait_for(waiting, 10), _stage(c, job_id, now_first, TOKENS))
         assert answer.status_code == 200, answer.text

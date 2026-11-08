@@ -740,6 +740,37 @@ def test_a_link_that_drops_puts_the_job_to_sleep_rather_than_ending_it():
     assert job.resume_step == RESUMES_AT
 
 
+def test_an_error_from_the_launch_before_is_not_held_against_the_next():
+    """node-b's cable was pulled under a two-machine pretrain (2026-11-09,
+    f8254fb299e8): node-b's stage errored, the job was re-planned onto node-a
+    alone, and node-a's stage of the old launch, still blocked on the dead
+    socket, timed out a minute later. Its error arrived six seconds before
+    node-a fetched its new assignment, was read as the new launch failing
+    "before starting", spent a second restart and moved the job to the slower
+    card. A machine that held a stage of the launch before speaks for the new
+    one only once it has been handed it (D102)."""
+    d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
+    q.record_progress(job, nodes[0], [{"event": "error", "error": "ChannelClosed: aborted"}],
+                      at=400.0)
+    beat(reg, ids, upto=410.0, start=300.0)
+    d.tick(now=410.0)
+    assert job.state is JobState.PLANNED and job.restarts == 1, (job.state, job.reason)
+    stayed = sorted(set(job.progress.stages) & set(nodes))
+    assert stayed, job.progress.stages
+    late = stayed[0]
+
+    with pytest.raises(KeyError):
+        q.record_progress(job, late, [{"event": "error", "error": "ChannelClosed: timed out"}],
+                          at=415.0)
+    beat(reg, ids, upto=420.0, start=410.0)
+    d.tick(now=420.0)
+    assert job.state is JobState.PLANNED and job.restarts == 1, (job.state, job.reason)
+
+    # Handed its new stage, it speaks for it again.
+    assert q.assignment_for(late, reg, at=421.0) is not None
+    assert q.record_progress(job, late, [{"event": "ready", "microbatches": 2}], at=422.0) == 1
+
+
 def test_an_error_with_nothing_to_resume_from_still_fails_at_once():
     """Deferring is only honest while there is a checkpoint.
 
@@ -1358,6 +1389,7 @@ def test_a_job_rejected_for_an_empty_pool_is_revived_and_wakes_where_it_left_off
     assert q.credit_entries(job.job_id) == paid, "the rejection's pay is not paid again"
 
     for n in list(job.progress.stages):
+        q.assignment_for(n, reg)
         q.record_progress(job, n, [
             {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
             {"event": "step", "step": 60, "loss": 1.2},

@@ -611,6 +611,7 @@ def test_the_dispatcher_takes_back_the_lease_of_a_group_a_new_plan_does_not_have
     woke = q.plan(job, now=CLOCK + 120.0, soft=True)
     assert woke.plan is not None and woke.plan.num_groups == 1, woke.reason
     for node in list(job.progress.stages):
+        q.assignment_for(node, reg)
         q.record_progress(job, node, [{"event": "step", "step": 21, "loss": 1.4}])
     assert job.state is JobState.RUNNING
     Dispatcher(reg, q).tick(now=CLOCK + 120.0)
