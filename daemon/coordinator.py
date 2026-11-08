@@ -429,6 +429,28 @@ async def _watch(pool: Pool, db_path: str | None) -> None:
             return
 
 
+# Sent with every answer. The static pages carry inline scripts (Next's
+# export), so scripts and styles allow them; what may be fetched is this origin
+# and the Hub, which the job form reads a model's config from.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "; ".join((
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self' https://huggingface.co",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    )),
+}
+
+
 def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
                pool: Pool | None = None, reclaimed: bool = False) -> FastAPI:
     """The orchestrator's app. `web_dir`, when it holds the dashboard's static
@@ -493,20 +515,31 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
             status_code=422,
             content={"detail": _clean(jsonable_encoder(exc.errors()))},
         )
-    # The dashboard is a separate origin in development, so without this every
-    # fetch from it fails in the browser and nowhere else.
-    # `allow_origins=["*"]` because the dashboard is a separate origin in
-    # development and every fetch from it fails without this. Deliberately
-    # **without** `allow_credentials`: with it, any page a user visits could
-    # drive this orchestrator using their browser's stored credentials. The
-    # dashboard sends its token in a header it sets itself, which CORS with
-    # `*` permits and a cookie would not be.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # One origin when this serves the pages (D36), and the API is then nobody
+    # else's to read from a browser: with `*`, any page anyone on the network
+    # opened could read the fleet and call the open routes (UI review,
+    # 2026-11-08). In development the pages are a separate origin, and only
+    # then is CORS on. Never `allow_credentials`: the dashboard sends its token
+    # in a header it sets itself, and a cookie would let any page drive this.
+    pages = bool(web_dir and (Path(web_dir) / "index.html").is_file())
+    if not pages:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    @app.middleware("http")
+    async def _headers(request: Request, call_next: Any) -> Any:
+        """What a browser is told about every answer: never sniff a type, never
+        frame a page (a framed dashboard is a clickjacked operator), and what a
+        page may load. The operator's token lives in this origin's storage, so
+        the policy is what limits a script that ever got in."""
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
     @app.middleware("http")
     async def _handing_back(request: Request, call_next: Any) -> Any:
@@ -532,7 +565,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     # Last, so `/api/v1` and `/health` are matched first and the pages take
     # whatever is left. One port and one origin: the page needs no address to
     # be told, and no CORS to reach the API it was served beside (D36).
-    if web_dir and (Path(web_dir) / "index.html").is_file():
+    if pages:
         app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
 
     return app
