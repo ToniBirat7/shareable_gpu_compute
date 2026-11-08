@@ -4473,14 +4473,20 @@ class EnrolBody(BaseModel):
     vram_total_mb: int = 0
 
 
+# `identity.device_id`: 16 bytes of blake2b, hex. Pinned, because the open
+# challenge route stored whatever it was sent for a minute (input review,
+# 2026-11-09).
+DeviceId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
 class ChallengeBody(BaseModel):
-    device_id: str
+    device_id: DeviceId
 
 
 class ResumeBody(BaseModel):
-    device_id: str
-    nonce: str
-    signature: str                      # hex, 64 bytes
+    device_id: DeviceId
+    nonce: Annotated[str, Field(max_length=64)]
+    signature: Annotated[str, Field(max_length=128)]  # hex, 64 bytes
 
 
 class ClaimBody(BaseModel):
