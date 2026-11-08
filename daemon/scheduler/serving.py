@@ -166,7 +166,11 @@ class Serving:
         if self._answered is not None:
             for ask, e in done:
                 self._answered(ask, e)
-        return dropped
+        # A request the stage says it has finished is not one to stop: its row
+        # is over and its `.drop` already removed, so one written now is read
+        # by nobody and stays for the life of the job (review, 2026-11-08).
+        over = {str(e.get("request", "")) for e in events if e.get("event") == "answered"}
+        return [rid for rid in dropped if rid not in over]
 
     def drop(self, ask: Ask) -> None:
         """The client is gone, or was answered. Safe to call twice."""

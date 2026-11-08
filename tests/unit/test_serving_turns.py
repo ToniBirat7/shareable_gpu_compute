@@ -36,3 +36,23 @@ def test_a_served_model_says_how_many_it_is_answering_and_how_many_wait():
     asyncio.run(go())
     assert s.load("j") == {"answering": 1, "waiting": 2}
     assert s.load("another") == {"answering": 0, "waiting": 0}
+
+
+def test_a_request_the_stage_finished_is_not_dropped_again():
+    """Its client hung up, the stage ended the row and said so, and the
+    `answered` was answered with a drop: a `.drop` file nobody reads, one per
+    hung-up request for the life of the job (review, 2026-11-08)."""
+    import asyncio
+
+    from daemon.scheduler import serving
+
+    s = serving.Serving()
+
+    async def go():
+        ask = s.ask("j", {}, person="p")
+        rid = s.take("j", "lab0")["id"]
+        s.drop(ask)
+        assert s.deliver("lab0", [{"event": "token", "text": "x", "request": rid}]) == [rid]
+        assert s.deliver("lab0", [{"event": "answered", "request": rid}]) == []
+        assert s.deliver("lab0", [{"event": "answered", "request": "never-seen"}]) == []
+    asyncio.run(go())

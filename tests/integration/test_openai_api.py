@@ -967,3 +967,79 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     in_line.set()
     await asyncio.wait_for(call, timeout=10)
     assert get_serving().waiting(job_id) == 0, "the request left the line with its client"
+
+
+async def test_only_a_first_stage_takes_requests():
+    """Any stage of the job was let take requests, read every user's prompt
+    and answer in the model's name (review, 2026-11-08)."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
+        later = next(s["node_id"] for a in job["plan"]["assignments"] for s in a["stages"]
+                     if s["node_id"] != first)
+        r = await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": later, "wait": 0})
+        assert r.status_code == 409, r.text
+
+
+async def _no_request_taken(c, job_id: str, first: str, between) -> None:
+    """A poll opened, `between` run while it is held, then a client asks."""
+    poll = asyncio.create_task(c.get(f"/api/v1/jobs/{job_id}/requests",
+                                     params={"node_id": first, "wait": 1.0}))
+    await asyncio.sleep(0.1)
+    between()
+    chat = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+    try:
+        got = (await poll).json()
+        assert got["request"] is None, got
+    finally:
+        chat.cancel()
+
+
+async def test_a_poll_held_across_a_re_placement_takes_nothing_for_the_stage_that_left():
+    """The old first stage's poll took the next request after it left the
+    plan, and the client waited out the pickup timeout (review, 2026-11-08)."""
+    import dataclasses
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = orchestrator._jobs.get(job_id)
+
+        def replan() -> None:
+            job.plan = dataclasses.replace(job.plan)
+
+        await _no_request_taken(c, job_id, first, replan)
+
+
+async def test_a_poll_held_across_a_sleep_takes_nothing():
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = orchestrator._jobs.get(job_id)
+
+        def sleep() -> None:
+            job.state = JobState.HIBERNATING
+
+        await _no_request_taken(c, job_id, first, sleep)
+
+
+async def test_a_sleeping_models_first_stage_asking_does_not_make_it_ready():
+    """A fresh poll from a hibernating job's first stage counted it alive,
+    and `/v1/models` said `ready` for a model that was asleep (I17,
+    review, 2026-11-08)."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        r = await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        assert r.json()["request"] is None
+        assert [m["status"] for m in (await c.get("/v1/models")).json()["data"]] == ["asleep"]

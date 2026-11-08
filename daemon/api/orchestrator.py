@@ -1875,6 +1875,8 @@ def revoke_key(key_id: str, request: Request) -> dict[str, Any]:
 # kept up by it.
 REQUEST_WAIT_S = 20.0
 REQUEST_POLL_S = 0.02
+# Where a served model takes requests: placed, or answering.
+SERVING = (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING)
 
 
 @router.get("/jobs/{job_id}/requests")
@@ -1891,14 +1893,25 @@ async def next_request(
     job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    if node_id not in job.progress.stages:
+    # A group's first stage, and no other: any stage of the job was let take
+    # requests, read every user's prompt and answer in the model's name
+    # (review, 2026-11-08).
+    plan = job.plan
+    held = await run_in_threadpool(_jobs.held_by, job, node_id)
+    if held is None or held[0] != 0:
         raise HTTPException(
-            status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
+            status_code=409, detail=f"{node_id} is not a first stage of job {job_id}")
+    if job.state not in SERVING:
+        # Asleep or not yet placed: not taken, and not counted as alive.
+        return {"request": None, "state": job.state.value}
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
     await run_in_threadpool(_jobs.heard, job)
     _serving.asked(job_id)
     while True:
-        if job.state in TERMINAL:
+        # Looked at again on every pass: a poll held open across a re-placement
+        # or a sleep took the next request for a stage no longer there, and
+        # its client waited out the pickup timeout (review, 2026-11-08).
+        if job.state not in SERVING or job.plan is not plan:
             return {"request": None, "state": job.state.value}
         taken = _serving.take(job_id, node_id)
         if taken is not None or time.monotonic() >= until:
