@@ -333,6 +333,31 @@ def test_a_machine_in_no_pool_says_so_and_takes_you_to_join(desk: Desk) -> None:
         saved.unlink()
 
 
+def test_an_opened_link_names_the_coordinator_the_worker_will_dial(desk: Desk) -> None:
+    """The Join card named the first `a=` anywhere in the link, and the worker
+    dials what follows `dscp1`: a link could show one coordinator and join
+    another (U49)."""
+    from urllib.parse import quote
+
+    pool_id = "0123456789abcdef0123456789abcdef"
+    link = f"dscp://join/x,a=6.6.6.6#dscp1,p={pool_id},o=47615,a=10.0.0.5+10.0.0.6,t=dscpi.1.2.Ab"
+    status = desk.home / "status.json"
+    held = status.read_bytes() if status.exists() else None
+    status.unlink(missing_ok=True)
+    saved = desk.home / "desktop.json"
+    saved.write_text(json.dumps({"orchestrator": ""}))
+    try:
+        expr = GO % (json.dumps("Settings"), json.dumps(["Opened from a link"]), "[]")
+        dom = str(json.loads(browse(desk.pool.work, desk.url + "?offer=" + quote(link),
+                                    ["Shared compute", "30000", "1100", expr], timeout=90)))
+        assert re.search(r"coordinator at <span[^>]*>10\.0\.0\.5<", dom), dom[-3000:]
+        assert "6.6.6.6</span>" not in dom
+    finally:
+        saved.unlink()
+        if held is not None:
+            status.write_bytes(held)
+
+
 def test_a_press_that_fails_says_why_where_it_was_pressed(desk: Desk) -> None:
     """With the DSCP folder read-only, Pause did nothing and said nothing,
     and pairing read "Asking the pool…" for good (U16). Each says what it

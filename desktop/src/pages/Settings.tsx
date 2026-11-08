@@ -2,6 +2,7 @@ import { ExternalLink, Link2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Card } from "@dash/components/ui";
+import { joinLink } from "@dash/lib/link";
 import { aTier } from "@dash/lib/words";
 
 import {
@@ -387,9 +388,9 @@ function Worker({ status }: { status: LocalStatus | null | undefined }) {
   );
 }
 
+// The first address the worker will dial, read as it reads the link (U49).
 function offeredAt(link: string): string {
-  const a = /[#,]a=([^,]+)/.exec(link)?.[1] ?? "";
-  return a.split("+")[0] ?? "";
+  return joinLink(link)?.addrs[0] ?? "";
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
