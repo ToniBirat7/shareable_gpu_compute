@@ -1078,6 +1078,7 @@ A prompt is not counted until it has been read, so the last request of a day can
     GET  /api/v1/jobs/{serving job}/adapters/{adapter}?node_id=     for a stage of the serving job
 
 `<adapter>` is the id of a LoRA job that is done, trained over a model of the served base's name.
+An adapter whose job read a private dataset answers only the key the job names as `submitter_id`, and the operator token (D42); to anyone else it is not listed and a request naming it is a 404.
 The base stays loaded as it is; the adapter is an addition made **per row** of the batch (`daemon/models/attach.py`), so in one pass some conversations are answered through one adapter, some through another and some by the base alone.
 That is what lets one placement serve everybody's adapters: merged into the weights, each would need a loaded model of its own.
 

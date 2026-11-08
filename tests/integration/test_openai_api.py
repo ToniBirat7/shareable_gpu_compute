@@ -1073,8 +1073,36 @@ async def test_two_copies_of_a_model_send_a_request_to_the_one_that_can_answer()
         orchestrator._jobs.get(asleep).state = JobState.HIBERNATING
         await c.get(f"/api/v1/jobs/{awake}/requests", params={"node_id": first, "wait": 0})
 
-        placed = await openai._place(MODEL)
+        placed = await openai._place(MODEL, openai.OPERATOR)
         assert not isinstance(placed, openai.JSONResponse)
         assert placed[0].job_id == awake
         listed = (await c.get("/v1/models")).json()["data"]
         assert [(m["id"], m["status"]) for m in listed] == [(MODEL, "ready")]
+
+
+async def test_an_adapter_trained_on_private_data_answers_its_submitter_alone(tmp_path):
+    """The owner's decision (D42, 2026-11-09): an adapter trained on private
+    data is prompted by the key its job names as submitter, and the operator;
+    anybody else is told it is not there, and does not see it listed."""
+    from daemon.api.orchestrator import get_queue
+
+    async with _app() as c:
+        adapter = await _trained_adapter(c, tmp_path)
+        job_id, first = await _serve(c)
+        owner_id, owner = await _key(c, "asha")
+        _, other = await _key(c, "ravi")
+        trained = get_queue().get(adapter)
+        trained.dataset_privacy, trained.submitter_id = "private", owner_id
+        name = f"{MODEL}:{adapter}"
+
+        listed = [m["id"] for m in (await c.get("/v1/models", headers=_auth(other))).json()["data"]]
+        assert name not in listed and MODEL in listed
+        refused = await c.post("/v1/chat/completions", json={**ASK, "model": name}, headers=_auth(other))
+        assert refused.status_code == 404, refused.text
+
+        assert name in [m["id"] for m in (await c.get("/v1/models", headers=_auth(owner))).json()["data"]]
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "model": name}, headers=_auth(owner)),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        assert req["adapter"]["id"] == adapter

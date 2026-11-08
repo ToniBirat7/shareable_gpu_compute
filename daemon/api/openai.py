@@ -180,6 +180,18 @@ def _who(request: Request) -> Person | JSONResponse:
     return OPERATOR
 
 
+def may_prompt(job: Job, who: Person) -> bool:
+    """Whether `who` may prompt the adapter `job` trained (D42).
+
+    An adapter trained on private data answers its submitter, the key the job
+    names as `submitter_id`, and the operator; one trained on public data is
+    the pool's. Anybody else is told it is not there, as for one that is not.
+    """
+    if job.dataset_privacy == "public":
+        return True
+    return who.key_id == OPERATOR.key_id or (bool(job.submitter_id) and who.key_id == job.submitter_id)
+
+
 def served(jobs: list[Job]) -> list[Job]:
     """Jobs that are serving a model, in the order they were submitted."""
     return [j for j in jobs if j.serves and j.state not in TERMINAL]
@@ -257,7 +269,8 @@ def list_models(request: Request) -> Any:
         # And each adapter the pool has trained over it, under the name a
         # request attaches it by (Q5), answered by the same placement.
         for adapter, _ in attachable(j.model_name):
-            seen[f"{j.model_name}:{adapter.job_id}"] = status
+            if may_prompt(adapter, who):
+                seen[f"{j.model_name}:{adapter.job_id}"] = status
     return {
         "object": "list",
         "data": [
@@ -356,9 +369,10 @@ async def _person(request: Request) -> Person | JSONResponse:
     return who
 
 
-async def _place(model: str) -> tuple[Job, dict[str, Any] | None] | JSONResponse:
+async def _place(model: str, who: Person) -> tuple[Job, dict[str, Any] | None] | JSONResponse:
     """The served job that answers `model`, the least waited on, and the
-    adapter `<base>:<adapter>` attaches for this request only (Q5)."""
+    adapter `<base>:<adapter>` attaches for this request only (Q5), if `who`
+    may prompt it (D42)."""
     from daemon.api.orchestrator import attachable, get_queue, get_serving
 
     serving = get_serving()
@@ -369,6 +383,7 @@ async def _place(model: str) -> tuple[Job, dict[str, Any] | None] | JSONResponse
         base, _, adapter_id = model.rpartition(":")
         jobs = [j for j in everything if j.model_name == base]
         found = await run_in_threadpool(attachable, base, adapter_id) if jobs else []
+        found = [f for f in found if may_prompt(f[0], who)]
         if jobs and not found:
             return _error(
                 404, f"`{adapter_id}` is not a finished adapter over `{base}`. "
@@ -433,7 +448,7 @@ async def chat_completions(body: ChatBody, request: Request) -> Any:
                       "invalid_request_error", "context_length_exceeded")
 
     serving = get_serving()
-    if isinstance(placed := await _place(body.model), JSONResponse):
+    if isinstance(placed := await _place(body.model, who), JSONResponse):
         return placed
     job, adapter = placed
 
@@ -599,7 +614,7 @@ async def completions(body: CompletionBody, request: Request) -> Any:
     if not prompt:
         return _error(400, "the prompt is empty", "invalid_request_error", param="prompt")
     serving = get_serving()
-    if isinstance(placed := await _place(body.model), JSONResponse):
+    if isinstance(placed := await _place(body.model, who), JSONResponse):
         return placed
     job, adapter = placed
     wanted = body.max_tokens or 16
