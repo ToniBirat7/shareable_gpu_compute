@@ -2895,3 +2895,20 @@ def test_labels_no_row_of_the_head_can_score_are_refused_before_the_loss():
     for bad in (torch.tensor([[1, 100]]), torch.tensor([[-5, 1]]), torch.tensor([[1.0, 2.0]])):
         with pytest.raises(WireError):
             trainer.labels_in_range(bad, 100)
+
+
+def test_held_out_windows_are_only_ones_that_score_a_token():
+    """The evaluation after training read held-out windows unfiltered, where
+    training's own evaluation drops the all-prompt ones: one batch of them is a
+    NaN loss, and a good instruction fine-tune was reported diverged (data
+    review, 2026-11-08)."""
+    from types import SimpleNamespace
+
+    class Prompted:
+        def window(self, wid, width):
+            # Even windows are all prompt; odd ones answer in their last token.
+            return list(range(width)), [False] * (width - 1) + [wid % 2 == 1]
+
+    spec = SimpleNamespace(holdout=0.5, seed=1)
+    held = trainer.select_held_out(Prompted(), 64, 8, spec)
+    assert held and all(trainer.teaches(w) for w in held)

@@ -1335,7 +1335,10 @@ def build_optimizer(trainable: list[Any], args: Any, ends: set[int] | None = Non
 def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> list[Any]:
     """The held-out windows for a corpus, as `held_ids` picks them.
 
-    Shared by training and post-training evaluation so both score the exact same windows.
+    Shared by training and post-training evaluation so both score the exact same windows,
+    and only the ones that score a token (`teaches`): the evaluation after training
+    kept the all-prompt ones, and one batch of them made a good instruction
+    fine-tune's loss NaN, reported as diverged (data review, 2026-11-08).
     Empty when spec.holdout <= 0: no held-out windows exist, and training data must
     never be passed off as held-out.
     """
@@ -1352,7 +1355,7 @@ def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> l
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
         ]
         held.append(Window(ids=tuple(ids), labels=tuple(labels)))
-    return held
+    return [w for w in held if teaches(w)]
 
 
 def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> int:
