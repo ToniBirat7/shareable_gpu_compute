@@ -172,7 +172,16 @@ def reclaim(pool: Pool, db_path: str) -> int:
     import sqlite3
     import urllib.request
 
+    db = Path(db_path)
+    part = db.with_suffix(".reclaimed")
+    fetched = db.with_suffix(".reclaimed.json")
     found = moved_on(pool, db_path, elected_only=False)
+    if found is None and fetched.is_file() and part.is_file():
+        # Fetched in full and the stand-in told, and then this machine stopped
+        # (the reply to `done` lost, a crash) before it put the state in place.
+        # The stand-in has stopped and set its own aside, so this is the
+        # pool's state and nowhere else is (review, 2026-11-08).
+        return _install_reclaimed(db, part, fetched)
     if found is None:
         raise SystemExit("nobody coordinates this pool in this machine's place: there is "
                          "nothing to take back. Start it as usual: dscp coordinator")
@@ -190,8 +199,7 @@ def reclaim(pool: Pool, db_path: str) -> int:
         state, key = election.taken_back(pool.pool_id, counted, mine, asked, answer)
     except PoolError as exc:
         raise SystemExit(str(exc)) from exc
-    db = Path(db_path)
-    part = db.with_suffix(".reclaimed")
+    fetched.unlink(missing_ok=True)
     part.write_bytes(state)
     with contextlib.closing(sqlite3.connect(part)) as check:
         if check.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -212,6 +220,11 @@ def reclaim(pool: Pool, db_path: str) -> int:
     shards = db.resolve().parent / "shards"
     try:
         staged = take_files(listed, shards, key, fetch)
+        # Kept before the stand-in is told, so that whatever stops this machine
+        # between that and the install below, asking again finishes it.
+        _write_synced(fetched, json.dumps({
+            "listed": listed, "staged": str(staged), "term": counted.term, "at": base,
+        }).encode())
         # Told before this machine coordinates: a stand-in that never hears it
         # takes the pool up again, and this one must not then hold it too.
         urllib.request.urlopen(urllib.request.Request(  # noqa: S310
@@ -220,7 +233,24 @@ def reclaim(pool: Pool, db_path: str) -> int:
         raise SystemExit(f"the pool's files did not all come back from {base} ({exc}); this "
                          "machine's own state is untouched. Ask again within ten minutes: "
                          "dscp coordinator reclaim") from exc
-    put_files(listed, staged, shards)
+    return _install_reclaimed(db, part, fetched)
+
+
+def _write_synced(path: Path, data: bytes) -> None:
+    temp = path.with_suffix(path.suffix + ".part")
+    with temp.open("wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(temp, path)
+
+
+def _install_reclaimed(db: Path, part: Path, fetched: Path) -> int:
+    """The state `reclaim` fetched, put in place at the next term. This
+    machine's own database and shards are kept beside it."""
+    said = json.loads(fetched.read_text())
+    listed, term = said["listed"], int(said["term"])
+    put_files(listed, Path(said["staged"]), db.resolve().parent / "shards")
     for suffix in ("", "-wal", "-shm"):
         old = Path(f"{db}{suffix}")
         if old.exists():
@@ -228,12 +258,13 @@ def reclaim(pool: Pool, db_path: str) -> int:
     part.rename(db)
     store = Store(db)
     try:
-        store.raise_term(counted.term + 1)
+        store.raise_term(term + 1)
     finally:
         store.close()
-    audit().info("pool taken back", term=counted.term + 1, from_term=counted.term, at=base,
+    fetched.unlink(missing_ok=True)
+    audit().info("pool taken back", term=term + 1, from_term=term, at=said.get("at", ""),
                  files=len(listed["files"]))
-    return counted.term + 1
+    return term + 1
 
 
 def _plain(name: str) -> str:
