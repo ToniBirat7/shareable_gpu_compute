@@ -171,6 +171,8 @@ def reset_state(
     # exhausts a limit leaves the next file a minute of 429s.
     for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
         limit.reset()
+    with _handover_asked_lock:
+        _handover_asked.clear()
     global _corpus_pending, _replica
     with _corpus_lock:
         _corpus_claims.clear()
@@ -4543,6 +4545,15 @@ def _hand_files(store: Store, into: Path) -> tuple[list[str], dict[tuple[str, st
     return sorted(running), files
 
 
+# The requests already answered, by their half of the key exchange, while they
+# are recent enough to be answered at all. A request the maker sent is
+# readable by whoever is on the path, and answered again it handed over again
+# under a new token: the maker's own fetch then failed, and the stand-in was
+# kept from coordinating for as long as anybody repeated it (review, 2026-11-08).
+_handover_asked: dict[str, float] = {}
+_handover_asked_lock = threading.Lock()
+
+
 @router.post("/pool/handover")
 def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
     """Give the pool back to the machine that made it (D37).
@@ -4567,9 +4578,20 @@ def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="this machine made the pool; there is nothing to give back")
     try:
         # The request is checked before anything is copied.
-        election.check_asked(pool, body.model_dump())
+        ephemeral = election.check_asked(pool, body.model_dump())
     except pools.PoolError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    now = time.time()
+    with _handover_asked_lock:
+        for seen, at in list(_handover_asked.items()):
+            if now - at > 2 * election.HANDOVER_SKEW_S:
+                del _handover_asked[seen]
+        if ephemeral in _handover_asked:
+            raise HTTPException(
+                status_code=403,
+                detail="that request for the pool was answered already; the maker asks again with a new one",
+            )
+        _handover_asked[ephemeral] = now
     # Nothing is taken in from here: what the copy below misses would be lost.
     handed_back.update(at=time.time(), done=False)
     folder = Path(_store.path).resolve().parent / "handover"

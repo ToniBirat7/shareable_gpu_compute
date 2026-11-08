@@ -716,3 +716,19 @@ async def test_a_machine_is_ranked_by_no_copy_newer_than_the_one_on_offer(client
     laptop = next(e for e in roster if e["node_id"] == "laptop")
     assert laptop["replica"] == on_offer, laptop
     assert all(0 <= n < 2**64 for e in roster for n in e["replica"])
+
+
+async def test_a_request_for_the_pool_is_answered_once(client, tmp_path, monkeypatch):
+    """Readable by anybody on the path, a request answered again handed the
+    pool over again under a new token, so the maker's own fetch failed, and
+    each repeat kept the stand-in from coordinating (review, 2026-11-08). The
+    maker asks again with a new request, which is answered."""
+    from daemon.models import election
+
+    s = await a_stand_in(client, tmp_path, monkeypatch)
+    asked, _ = election.ask_back(s.pool)
+    assert (await client.post("/api/v1/pool/handover", json=asked)).status_code == 200
+    again = await client.post("/api/v1/pool/handover", json=asked)
+    assert again.status_code == 403 and "answered already" in again.text
+    fresh, _ = election.ask_back(s.pool)
+    assert (await client.post("/api/v1/pool/handover", json=fresh)).status_code == 200
