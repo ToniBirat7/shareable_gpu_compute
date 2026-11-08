@@ -695,3 +695,24 @@ def test_what_a_machine_says_of_itself_is_kept_as_its_types_and_nothing_else():
     reg.set_replica_held("a", 2, 9)
     reg.set_replica_held("nobody", 2, 9)
     assert reg.standby_of("a")["replica"] == (2, 9) and reg.standby_of("nobody") == {}
+
+
+async def test_a_machine_is_ranked_by_no_copy_newer_than_the_one_on_offer(client, tmp_path):
+    """`have` was taken at its word: a machine that said it held a copy no
+    coordinator made went first in the succession order, and one past 64 bits
+    left every machine's roster unreadable (`Entry.replica` is two u64s), so
+    nobody could stand in (review, 2026-11-08)."""
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    await a_machine(client, store, "laptop", tier=2, wired=False, battery=True, free_gb=80)
+    await a_machine(client, store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
+    offer = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
+    on_offer = [int(offer.headers["x-dscp-term"]), int(offer.headers["x-dscp-seq"])]
+    for have in ("18446744073709551616.0", "9.99999", "1.²"):
+        await client.get("/api/v1/replica", params={"node_id": "laptop", "have": have})
+    roster = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()["roster"]
+    laptop = next(e for e in roster if e["node_id"] == "laptop")
+    assert laptop["replica"] == on_offer, laptop
+    assert all(0 <= n < 2**64 for e in roster for n in e["replica"])

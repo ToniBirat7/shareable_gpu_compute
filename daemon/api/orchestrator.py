@@ -3467,9 +3467,6 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
     global _replica
     node = auth.verify_worker(request, node_id)
     store = _standby(request)
-    held = have.split(".")
-    if len(held) == 2 and all(part.isdigit() for part in held):
-        _registry.set_replica_held(node, int(held[0]), int(held[1]))
     with _replica_lock:
         now = time.monotonic()
         stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and store.changed())
@@ -3486,6 +3483,13 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
             _replica = (path, term, seq, digest, now)
             log.info("replica made", term=term, seq=seq, bytes=path.stat().st_size)
         path, term, seq, digest, _ = _replica  # type: ignore[misc]
+    # What it says it holds is what the succession order ranks it by, and it
+    # can hold no copy newer than the one on offer: a number past that put any
+    # machine first, and one past 64 bits made every machine's roster
+    # unreadable (`Entry.replica` is two u64s), so nobody could stand in.
+    held = have.split(".")
+    if len(held) == 2 and all(part.isascii() and part.isdigit() and len(part) <= 20 for part in held):
+        _registry.set_replica_held(node, *min((int(held[0]), int(held[1])), (term, seq)))
     if have == f"{term}.{seq}":
         return JSONResponse(status_code=202, content={"state": "current", "term": term, "seq": seq})
     return FileResponse(
