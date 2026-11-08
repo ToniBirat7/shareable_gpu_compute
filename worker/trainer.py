@@ -63,7 +63,7 @@ from daemon.models.boundary import (  # noqa: E402
 )
 from daemon.models.manifest import positional  # noqa: E402
 from daemon.net import codec, paths  # noqa: E402
-from daemon.net.channel import Channel  # noqa: E402
+from daemon.net.channel import Channel, ChannelClosed  # noqa: E402
 from daemon.net.wire import mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 from daemon.scheduler import rates  # noqa: E402
@@ -2959,6 +2959,14 @@ def timed_send(acct: Account, ch: Channel, tensors: dict[str, Any]) -> None:
     acct.move("codec", "wire", ch.send_blocked_s - blocked)
 
 
+def link_fault(exc: BaseException) -> bool:
+    """Whether an error is the link's: the peer's socket closed, reset or went
+    quiet. The coordinator waits for a machine that still answers after one
+    rather than planning the job away from it (a cable pulled for 90 s,
+    2026-11-09)."""
+    return isinstance(exc, (ChannelClosed, ConnectionError, TimeoutError))
+
+
 def warm_up(model: Any, layers: Any, args: Any, first: bool, device: torch.device,
             compute_dtype: torch.dtype) -> None:
     """One forward through this stage's layers before a peer waits on it.
@@ -4489,7 +4497,8 @@ def main() -> int:
         return train(args, device)
     except Exception as exc:  # noqa: BLE001 - the supervisor needs this as data
         emit(event="error", job_id=args.job_id, stage=args.stage_idx,
-             error=f"{type(exc).__name__}: {exc}")
+             error=f"{type(exc).__name__}: {exc}",
+             **({"fault": "link"} if link_fault(exc) else {}))
         raise
 
 

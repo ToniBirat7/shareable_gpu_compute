@@ -2513,6 +2513,18 @@ def test_a_streamed_stage_computes_what_from_pretrained_does(tmp_path):
         assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
 
 
+def test_an_error_from_the_link_says_so():
+    """So the coordinator waits for a machine that still answers rather than
+    planning the job away from it (a cable pulled for 90 s, 2026-11-09)."""
+    from daemon.net.channel import ChannelClosed
+
+    assert trainer.link_fault(ChannelClosed("channel failed: ConnectionAbortedError(10053)"))
+    assert trainer.link_fault(ConnectionResetError())
+    assert trainer.link_fault(TimeoutError())
+    assert not trainer.link_fault(RuntimeError("expected m1 and m2 to have the same dtype"))
+    assert not trainer.link_fault(torch.cuda.OutOfMemoryError("CUDA out of memory"))
+
+
 @pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32"])
 def test_a_later_stage_warms_up_in_the_precision_it_will_be_sent(tmp_path, dtype):
     """A float16 pipeline failed as its second stage started, node-a with

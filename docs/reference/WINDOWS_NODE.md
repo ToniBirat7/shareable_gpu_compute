@@ -83,3 +83,7 @@ Files go with `scp file win:D:/Shareable-GPU/bin/` (forward slashes work).
 node-a runs ufw, which dropped inbound DSCP ports on the cable and on Wi-Fi while the tailnet passed: node-b could be dialled but could not dial node-a's coordinator except over Tailscale.
 The cable was opened with `sudo ufw allow in on enp3s0` (2026-11-09).
 Wi-Fi stays closed unless opened the same way for DSCP's ports only: `sudo ufw allow in on wlp4s0 to any port 47599:47650 proto tcp`.
+
+node-a's cable address comes from a NetworkManager profile, `dscp-cable` (`ipv4.method link-local`), with `autoconnect` off.
+When the cable drops, even for a second (the other end's adapter disabled, a plug pulled), NetworkManager takes the profile down and does not bring it back, so `enp3s0` stays up with no address until `nmcli connection up dscp-cable`.
+Turning `autoconnect` on would fix that, and it would also bring the profile up at boot, which is the owner's call on node-a.

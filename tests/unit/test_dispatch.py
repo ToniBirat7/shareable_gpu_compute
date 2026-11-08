@@ -708,6 +708,38 @@ def test_a_stage_that_reports_an_error_is_recovered_not_buried():
     assert "CUDA out of memory" in report.recovered[0][1]
 
 
+def test_a_link_that_drops_puts_the_job_to_sleep_rather_than_ending_it():
+    """node-b's cable was pulled for 90 s under a two-machine pipeline
+    (2026-11-09): its stage reported `ChannelClosed`, the re-plan left node-b
+    out, node-a alone could not hold the model, and the job was **rejected**
+    at step 26 with a checkpoint, while node-b heartbeat on over Wi-Fi the
+    whole time. A machine that errored and still answers is a pool to wait
+    for, as a silent trainer's is: the job sleeps on its frozen checkpoint and
+    wakes when its machines ask again."""
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    d.tick(now=300.0)
+    beat(reg, ids, upto=400.0, start=300.0)
+
+    q.record_progress(job, nodes[0], [{
+        "event": "error",
+        "error": "ChannelClosed: channel failed: ConnectionAbortedError(10053)",
+        "fault": "link",
+    }], at=400.0)
+    report = d.tick(now=400.0)
+
+    assert job.state is JobState.HIBERNATING, job.reason
+    assert not report.failed and not job.settled
+    assert job.resume_step == RESUMES_AT
+    assert "ChannelClosed" in job.reason
+
+    for n in nodes:
+        q.assignment_for(n, reg, at=405.0)
+    beat(reg, ids, upto=410.0, start=400.0, vram_free_gb=8.0)
+    d.tick(now=410.0)
+    assert job.state is JobState.PLANNED, job.reason
+    assert job.resume_step == RESUMES_AT
+
+
 def test_an_error_with_nothing_to_resume_from_still_fails_at_once():
     """Deferring is only honest while there is a checkpoint.
 
