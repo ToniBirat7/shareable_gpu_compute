@@ -277,6 +277,13 @@ jobs:
           Get-Content scripts/install.ps1 -Raw | Invoke-Expression
           & (Join-Path $env:DSCP_BIN 'dscp.exe') version
           if ($LASTEXITCODE -ne 0) { throw "the installed dscp does not start" }
+          # Again over the first, as an upgrade is: replaced in place, and
+          # nothing staged or moved aside left behind (S29).
+          Get-Content scripts/install.ps1 -Raw | Invoke-Expression
+          & (Join-Path $env:DSCP_BIN 'dscp-worker.exe') version
+          if ($LASTEXITCODE -ne 0) { throw "the reinstalled dscp-worker does not start" }
+          $left = Get-ChildItem -Force $env:DSCP_BIN | Where-Object { $_.Name -like '.staging-*' -or $_.Name -like '.old-*' }
+          if ($left) { throw "an install left $($left.Name -join ', ')" }
 
   # The desktop app on Windows and macOS (D40): its pages, its worker
   # sidecar built for the runner's platform, and the app compiled and tested
