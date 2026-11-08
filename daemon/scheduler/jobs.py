@@ -614,6 +614,16 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
 # minutes apart, so a second try is already rare.
 SLICE_TRIES = 3
 
+def _unpinned_hub_dataset(job: Job) -> str:
+    """The `hf:` source a job reads with no revision named, or ''."""
+    try:
+        spec = json.loads(job.dataset) if job.dataset else {}
+    except ValueError:
+        return ""
+    source = str(spec.get("source", "")) if isinstance(spec, dict) else ""
+    return source if source.startswith("hf:") and not spec.get("revision") else ""
+
+
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
 
@@ -1563,6 +1573,17 @@ class JobQueue:
         warnings.extend(f"left out: {s.said(n)}" for n, s in sorted(slow.items()))
         if alone:
             warnings.append(alone)
+        unpinned = _unpinned_hub_dataset(job)
+        if unpinned and plan.num_groups > 1:
+            # Each group's first stage may build the corpus, and a Hub dataset
+            # with no revision is whatever the Hub serves that day: two builds
+            # a commit apart give different windows at the same positions, and
+            # nothing notices when their counts agree (T27, data review,
+            # 2026-11-08).
+            warnings.append(
+                f"{unpinned} names no revision, so machines that build it on different "
+                f"days may train on different data; name a revision to pin it"
+            )
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)
