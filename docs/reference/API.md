@@ -329,6 +329,7 @@ A copy of the database alone knows every job and can resume none, so a standby h
     GET /api/v1/replica/files/<job>/<name>?node_id=<me>     the file, with x-dscp-sha256; ranges honoured
 
 - **Only jobs that are not over.** A finished job's artefact is fetched by whoever wants it, and a successor has nothing of it to resume.
+- **A private job is in `left_out` for a Tier 2 machine** (D12, D55), and its uploaded dataset is not listed: a laptop may stand in, and holds none of it.
 - **A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out`.** A LoRA job's files are megabytes. A full-weight job's global weights are the model, rewritten at every outer close, and sending that to every machine at every close would cost the pool more than the sync it protects. A standby knows it does not hold such a job; what a successor does about one is not decided (`RESUME.md`, U2).
 - **An agent fetches what it lacks whenever its copy of the database changes**, by digest, continued when cut, into `data/replica/shards/`, and drops what is no longer listed. `files.json` beside them says what it holds.
 - **A name is never a path.** The coordinator finds a file by listing the job's folder, and an agent writes `shards/<job>/<name>` and refuses anything else.
@@ -648,8 +649,9 @@ The key is the same on every machine, so one machine builds a job's corpus and t
       -> 202  {"state": "wait",  "builder": "<other>"}  another machine is building it; ask again
     GET /api/v1/corpora/<key>.bin?node_id=<me>&probe=true
       -> 200  {"state": "ready"}   or   202  {"state": "absent"}   and no claim either way
-    PUT /api/v1/corpora/<key>.bin?node_id=<me>          <the file as the raw body>
+    PUT /api/v1/corpora/<key>.bin?node_id=<me>&job_id=<job>   <the file as the raw body>
       -> {"stored": true | false, "bytes": N}
+      -> 403  from a Tier 2 machine
     DELETE /api/v1/corpora/<key>.bin?node_id=<me>
       -> {"released": true | false}   the builder gives up its claim; the next machine to ask builds
 
@@ -663,6 +665,10 @@ A machine that asks for one that went is told to build, exactly as if nobody had
   It runs `python -m daemon.data.build` as a process of its own, holds the claim as `the coordinator` for as long as that process lives, and answers `wait` to every machine that asks, including in the seconds before the builder has named the corpus.
   When the build fails the claim goes at once and the next machine to ask is told to build.
   An `hf:` dataset, or a coordinator with no tokeniser, is built by a worker as before.
+- **Stored from a Tier 1 machine only** (D57). Nothing can check a corpus's bytes against its key, a hash of the inputs and not of the file, and every group of every job on the dataset trains on what is stored.
+  A Tier 2 machine that asks is told to build, holds no claim, and keeps what it builds.
+- **A private job's corpus goes to Tier 1 machines only** (D12, D55), as its dataset and its checkpoint do.
+  The job is told its corpus's name by the stage that reports it, by the `job_id` the sender gives, and by the coordinator's own build, each before the file can be asked for, and keeps it (`corpus_name`).
 - **The first machine to ask builds.** Its claim lasts `CORPUS_CLAIM_S` (30 minutes) and is held in memory: a restarted coordinator hands the claim to whoever asks next, and the same machine asking again keeps its own.
 - **The first one stored stays.** A second upload of the same key is answered `stored: false` and discarded.
 - **Both directions are streamed** and capped at `MAX_DATASET_BYTES` (2 GiB); the coordinator held 80 MB while a 300 MB corpus passed through it.
@@ -1127,6 +1133,7 @@ The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/ad
                                             and 206 for the rest when asked by Range
 
 `GET .../resume?node_id=` from a machine the plan names is that stage's part of the checkpoint: its own blocks, every tensor of no block, and the file's metadata (T12).
+`node_id` is the token's, and the checkpoint goes to a stage of the job and to a Tier 1 verifier and to nobody else: 403 otherwise (D2, D56). A private job's goes to Tier 1 machines only (D12).
 Cut again at every ask into the same bytes, so the digest holds across a Range.
 
 A body is written beside its destination under a name made from the digest and takes the destination's name only once it has hashed, so a merge or an outer step never reads a file that is short or altered.

@@ -147,7 +147,8 @@ def a_job(monkeypatch, job_id: str = "j1", state: str = "hibernating"):
     from daemon.api import orchestrator
     from daemon.scheduler.jobs import JobState
 
-    job = SimpleNamespace(job_id=job_id, state=JobState(state), dataset="")
+    job = SimpleNamespace(job_id=job_id, state=JobState(state), dataset="",
+                          tier1_only=False, dataset_privacy="public")
     held = {job_id: job}
     monkeypatch.setattr(orchestrator._jobs, "all", lambda: list(held.values()))
     monkeypatch.setattr(orchestrator._jobs, "get", held.get)

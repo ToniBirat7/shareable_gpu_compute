@@ -3001,8 +3001,10 @@ impl Client {
     /// Give the pool a corpus this machine holds, unless it already has it.
     ///
     /// `Ok(None)` when the pool had it. Asked first because the alternative is
-    /// sending the whole file to be told it was not needed.
-    pub fn share_corpus(&self, name: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
+    /// sending the whole file to be told it was not needed. `job_id` is the job
+    /// it was built for: the coordinator marks a private job's corpus by it
+    /// before the file is there to be asked for (D12).
+    pub fn share_corpus(&self, name: &str, job_id: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
         let bytes = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
         if bytes > MAX_SHARED_CORPUS {
             return Err(format!(
@@ -3026,7 +3028,7 @@ impl Client {
                 let file = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .put(format!("{api}/corpora/{name}"))
-                    .query(&[("node_id", self.node_id.as_str())])
+                    .query(&[("node_id", self.node_id.as_str()), ("job_id", job_id)])
                     .header("content-type", "application/octet-stream")
                     .timeout(CORPUS_TIMEOUT)
                     .body(file))
@@ -3856,16 +3858,16 @@ mod corpus_tests {
             reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "absent"}"#),
             reply("200 OK", "content-type: application/json\r\n", br#"{"stored": true}"#),
         ]);
-        assert_eq!(c.share_corpus(NAME, &into), Ok(Some(200_000)));
+        assert_eq!(c.share_corpus(NAME, "j", &into), Ok(Some(200_000)));
         let seen = served.join().unwrap();
         assert!(seen[0].0.starts_with(&format!("GET /api/v1/corpora/{NAME}?")));
         assert!(seen[0].0.contains("probe=true") && seen[0].1.is_empty());
-        assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+        assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0&job_id=j HTTP/1.1"));
         assert_eq!(seen[1].1, body);
 
         let (c, served) =
             orchestrator(vec![reply("200 OK", "content-type: application/json\r\n", br#"{"state": "ready"}"#)]);
-        assert_eq!(c.share_corpus(NAME, &into), Ok(None));
+        assert_eq!(c.share_corpus(NAME, "j", &into), Ok(None));
         assert_eq!(served.join().unwrap().len(), 1);
     }
 

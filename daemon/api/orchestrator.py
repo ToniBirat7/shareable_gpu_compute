@@ -2666,6 +2666,9 @@ def served_adapter(job_id: str, adapter_id: str, node_id: str, request: Request)
             status_code=404,
             detail=f"{adapter_id} is not a finished adapter over {job.model_name}")
     adapter = found[0][0]
+    # Any finished adapter over the model may be named, a private job's too.
+    if _private(adapter):
+        _lab_only(node_id, PRIVATE_TIER_1)
     out = _shard_dir(adapter.job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
     try:
         merge_artefact_to(_jobs, adapter, out)
@@ -2991,10 +2994,7 @@ def download_resume(
     step: int | None = None,
     node_id: str = "",
 ) -> Response:
-    # Any enrolled worker, not a named one: a re-plan can hand this job's stages
-    # to any machine in the pool, and the one that needs the checkpoint is
-    # whichever the solver just chose.
-    auth.verify_worker(request)
+    caller = auth.verify_worker(request, node_id)
     """The checkpoint a recovering job continues from.
 
     Separate from `/adapter`, which is the finished artefact. They answer
@@ -3005,6 +3005,16 @@ def download_resume(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # The submitter's weights (D2), so not any enrolled worker's: a stage of
+    # the job, whichever machine the solver just chose, and a Tier 1 verifier
+    # recomputing a claim (D16). A private job's go to lab machines only (D12).
+    if _private(job):
+        _lab_only(caller, PRIVATE_TIER_1)
+    elif _jobs.held_by(job, caller) is None:
+        _lab_only(caller, (
+            f"{caller} holds no stage of job {job_id}: its checkpoint goes to "
+            f"the job's stages and to Tier 1 verifiers (D2, D16)"
+        ))
     # Streamed from disk when it is there. A full-weight resume file is the
     # whole model, and `Response(content=...)` holds all of it while the socket
     # drains - on an orchestrator that has already merged it once.
@@ -3015,8 +3025,7 @@ def download_resume(
     # not got to it, so what is served is never the point before it.
     settle_freezes(_jobs, job_id)
     # The asker's own moments where the weights are the sync's: they carry
-    # none, and a stage keeps its own across a sync. Named, not checked, as the
-    # rest of this route: any enrolled worker may fetch a checkpoint.
+    # none, and a stage keeps its own across a sync. `node_id` is the token's.
     on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
         or _jobs.resume_checkpoint_path(job, kind, step)
     # Not the step it resumes at: its own shard from the step before is.
@@ -3122,6 +3131,58 @@ def job_challenges(
     return {"job_id": job_id, "challenges": _jobs.challenges(job, limit, seed)}
 
 
+# Who may rule on a claim (D16).
+VERIFY_TIER_1 = (
+    "verification is Tier 1 work (D16): a verdict decides whether "
+    "somebody is paid, so it comes from a machine an administrator controls"
+)
+# What a private job holds (D12).
+PRIVATE_TIER_1 = (
+    "this belongs to a job that runs on Tier 1 machines only (D12): its "
+    "data and its weights go to lab machines and to no others"
+)
+
+
+def _is_lab(node_id: str) -> bool:
+    """Whether the registry has `node_id` as a Tier 1 machine.
+
+    The registry's tier, never the caller's word: a machine that joined by
+    invitation is held to the tier its device row was given (`register`).
+    """
+    report = _registry.report(node_id) if node_id else None
+    return report is not None and report.tier == TIER_LAB
+
+
+def _lab_only(node_id: str, detail: str) -> None:
+    """403 unless `node_id` is a Tier 1 machine. An open pool has no
+    identities to tell apart, so nothing is refused there."""
+    if auth.enabled() and not _is_lab(node_id):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _private(job: Job) -> bool:
+    """A job whose data and weights stay on lab machines (D12), the rule the
+    evaluator is chosen by too."""
+    return job.tier1_only or job.dataset_privacy != "public"
+
+
+def _uploaded_name(job: Job) -> str:
+    """The uploaded dataset (`file:<id>`) a job reads, or ''."""
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        source = str(json.loads(job.dataset).get("source", ""))
+        if source.startswith("file:"):
+            return source.removeprefix("file:")
+    return ""
+
+
+def _private_dataset(dataset_id: str) -> bool:
+    return any(_private(j) and _uploaded_name(j) == dataset_id for j in _jobs.all() if j.dataset)
+
+
+def _private_corpus(name: str) -> bool:
+    return any(_private(j) and j.corpus_name == name for j in _jobs.all())
+
+
 @router.get("/verify/work")
 def verification_work(request: Request, limit: int = 1, seed: int = 0) -> dict[str, Any]:
     """A spot-check for an idle machine to run (#33, D14).
@@ -3133,16 +3194,7 @@ def verification_work(request: Request, limit: int = 1, seed: int = 0) -> dict[s
     being checked.
     """
     node_id = auth.verify_worker(request)
-    report = _registry.report(node_id) if node_id else None
-    if report is not None and report.tier != TIER_LAB:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "verification is Tier 1 work (D16): a verdict decides whether "
-                "somebody is paid, so it comes from a machine an administrator "
-                "controls"
-            ),
-        )
+    _lab_only(node_id, VERIFY_TIER_1)
     return {"work": _jobs.verification_work(limit, seed)}
 
 
@@ -3161,6 +3213,9 @@ def submit_verdict(
     # whole point is that somebody other than the claimant recomputed this.
     # `verify_worker` returns whoever the token belongs to.
     verifier = auth.verify_worker(request)
+    # The same rule as the work it answers: a verdict zeroes a stage's pay
+    # (`meter`), and the last one recorded stands.
+    _lab_only(verifier, VERIFY_TIER_1)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -3290,8 +3345,10 @@ async def upload_dataset(request: Request) -> dict[str, Any]:
 
 @router.get("/datasets/{dataset_id}")
 def download_dataset(dataset_id: str, request: Request) -> Response:
-    auth.verify_worker(request)
+    node = auth.verify_worker(request)
     """The corpus itself, for a worker that was assigned a job naming it."""
+    if _private_dataset(dataset_id):
+        _lab_only(node, PRIVATE_TIER_1)
     directory = _dataset_dir()
     try:
         path = (directory / dataset_id).resolve()
@@ -3592,8 +3649,11 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
     A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out` with
     its size, not in `files`: a standby knows it does not hold that job.
     """
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     store = _standby(request)
+    # A laptop may stand in (D37), and holds no private job's files (D12): it
+    # is told it does not hold that job, as for one too large to copy.
+    lab = not auth.enabled() or _is_lab(node)
     files: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
     for job in _jobs.all():
@@ -3601,45 +3661,45 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
             continue
         found = [(f, held) for f in _job_files(store, job.job_id) if (held := _size_and_digest(f))]
         total = sum(size for _, (size, _) in found)
-        if total > REPLICA_JOB_MAX_BYTES:
+        if total > REPLICA_JOB_MAX_BYTES or (_private(job) and not lab):
             left_out.append({"job_id": job.job_id, "bytes": total})
             continue
         files.extend(
             {"path": f"shards/{job.job_id}/{f.name}", "bytes": size, "sha256": digest}
             for f, (size, digest) in found
         )
-    for f in _uploaded_datasets():
+    for f in _uploaded_datasets(private=lab):
         if held := _size_and_digest(f):
             files.append({"path": f"datasets/{f.name}", "bytes": held[0], "sha256": held[1]})
     return {"files": files, "left_out": left_out}
 
 
-def _uploaded_datasets() -> list[Path]:
+def _uploaded_datasets(private: bool = True) -> list[Path]:
     """The uploaded datasets (`file:<id>`) of every job that is not over,
     which a stand-in could not lease new windows of without (U2). Each is
-    capped at `MAX_DATASET_BYTES` when it is uploaded."""
+    capped at `MAX_DATASET_BYTES` when it is uploaded. `private=False` leaves
+    out any a private job reads (D12)."""
     out: dict[str, Path] = {}
     directory = _dataset_dir()
     for job in _jobs.all():
         if job.state in TERMINAL or not job.dataset:
             continue
-        with contextlib.suppress(ValueError, AttributeError):
-            source = str(json.loads(job.dataset).get("source", ""))
-            if source.startswith("file:"):
-                # Found by listing the folder and never by joining the name to it.
-                name = source.removeprefix("file:")
-                match = [f for f in directory.glob("*.jsonl") if f.name == name and f.is_file()]
-                if match:
-                    out[name] = match[0]
+        name = _uploaded_name(job)
+        if name and (private or not _private_dataset(name)):
+            # Found by listing the folder and never by joining the name to it.
+            match = [f for f in directory.glob("*.jsonl") if f.name == name and f.is_file()]
+            if match:
+                out[name] = match[0]
     return [out[n] for n in sorted(out)]
 
 
 @router.get("/replica/datasets/{dataset_id}")
 def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Response:
     """One of the uploaded datasets `/replica/files` lists, with its digest."""
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     _standby(request)
-    match = [f for f in _uploaded_datasets() if f.name == dataset_id]
+    lab = not auth.enabled() or _is_lab(node)
+    match = [f for f in _uploaded_datasets(private=lab) if f.name == dataset_id]
     if not match:
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id} of an unfinished job")
     return FileResponse(match[0], media_type="application/x-ndjson",
@@ -3649,9 +3709,11 @@ def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Res
 @router.get("/replica/files/{job_id}/{name}")
 def replica_file(job_id: str, name: str, request: Request, node_id: str = "") -> Response:
     """One of the files `/replica/files` lists, with its digest."""
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     store = _standby(request)
     job = _jobs.get(job_id)
+    if job is not None and _private(job):
+        _lab_only(node, PRIVATE_TIER_1)
     # Found by listing the folder and never by joining the name to it, which
     # is what keeps a name from being a path.
     match = [f for f in _job_files(store, job_id) if f.name == name] if job else []
@@ -3775,6 +3837,8 @@ def fetch_corpus(
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    if _private_corpus(name):
+        _lab_only(node, PRIVATE_TIER_1)
     if probe:
         return JSONResponse(
             status_code=200 if path.exists() else 202,
@@ -3788,6 +3852,9 @@ def fetch_corpus(
             headers={"x-dscp-sha256": path.with_suffix(".sha256").read_text().strip()},
         )
     now = time.monotonic()
+    # A Tier 2 machine is told to build and holds no claim: what it builds it
+    # keeps (`share_corpus`), so nobody waits on it.
+    claims = not auth.enabled() or _is_lab(node)
     with _corpus_lock:
         # A lapsed claim is one nobody holds; kept, there was one per name
         # ever asked for (D15). The coordinator's own build never lapses.
@@ -3799,7 +3866,8 @@ def fetch_corpus(
             # A build started here may be this corpus; it says within seconds.
             holder = COORDINATOR
         elif not holder or holder == node or now - since > CORPUS_CLAIM_S:
-            _corpus_claims[name] = (node, now)
+            if claims:
+                _corpus_claims[name] = (node, now)
             holder = node
     state = "build" if holder == node else "wait"
     log.info("corpus asked for", corpus=name, node_id=node, state=state, builder=holder)
@@ -3831,6 +3899,8 @@ def fetch_span(
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    if _private_corpus(name):
+        _lab_only(node, PRIVATE_TIER_1)
 
     def told(state: str) -> Response:
         return JSONResponse(status_code=202, content={"state": state})
@@ -3996,6 +4066,8 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
                     _corpus_claims[candidate] = (COORDINATOR, float("inf"))
                 _corpus_pending -= 1
                 pending = False
+            # Named before the file is there to be asked for (D12).
+            _jobs.name_corpus(job_id, candidate)
             if taken:
                 # It is here already, or a machine is building it: one is enough.
                 proc.terminate()
@@ -4031,14 +4103,30 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
 
 
 @router.put("/corpora/{name}")
-async def share_corpus(name: str, request: Request, node_id: str = "") -> dict[str, Any]:
+async def share_corpus(
+    name: str, request: Request, node_id: str = "", job_id: str = "",
+) -> dict[str, Any]:
     """Take a built corpus from the machine that built it.
 
     The first one stored stays: the name already fixes the bytes, so a second
     upload could only be the same file or a wrong one.
+
+    From a Tier 1 machine only. Nothing here can tell the right bytes from
+    wrong ones, the name being a hash of the inputs and not of the file, and
+    every group of every job on the dataset trains on what is stored: one
+    laptop's upload would choose all of their data. A Tier 2 machine builds
+    its own and keeps it. `job_id` is the job it was built for, named before
+    the file is, so a private job's corpus is never served unmarked (D12).
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    _lab_only(node, (
+        "a corpus every group trains on is taken from a Tier 1 machine only: "
+        "its bytes cannot be checked against its name, so a Tier 2 machine "
+        "builds its own and keeps it"
+    ))
+    if job_id:
+        _jobs.name_corpus(job_id, name)
     if path.exists():
         return {"stored": False, "bytes": path.stat().st_size}
     path.parent.mkdir(parents=True, exist_ok=True)

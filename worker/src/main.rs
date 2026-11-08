@@ -4600,12 +4600,15 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 /// A warning when it fails, never an error: the job has its corpus and runs.
 /// What is lost is the next machine's shortcut.
 fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
-    if shutting_down() {
+    // The pool takes a corpus from a Tier 1 machine only: nothing can check
+    // the bytes against the name, and every group trains on what it stores.
+    if shutting_down() || tier != 1 {
         return;
     }
     let name = v["corpus"].as_str().unwrap_or_default();
+    let job_id = v["job_id"].as_str().unwrap_or_default();
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
-    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, &path)) {
+    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, job_id, &path)) {
         Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
         Ok(None) => {}
         Err(e) => {

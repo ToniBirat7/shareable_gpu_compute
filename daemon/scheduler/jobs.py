@@ -434,6 +434,7 @@ class Job:
     # address it in the same global order the workers do.
     corpus_windows: int = 0
     corpus_seed: int = 0
+    corpus_name: str = ""
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -767,6 +768,7 @@ class JobQueue:
                 },
                 corpus_windows=int(row.get("corpus_windows") or 0),
                 corpus_seed=int(row.get("corpus_seed") or 0),
+                corpus_name=str(row.get("corpus_name") or ""),
                 # Restored rather than reset. `restarts` is a budget already
                 # spent and `resume_step` is where the run got to; defaulting
                 # them silently gives a restarted orchestrator a fresh restart
@@ -2676,6 +2678,21 @@ class JobQueue:
         return resume
 
     @guarded
+    def name_corpus(self, job_id: str, name: str) -> None:
+        """The corpus file a job reads, from whatever learnt it first: a stage's
+        report, a machine sending it, this coordinator building it. What a
+        private job's corpus is refused to a Tier 2 machine by (D12)."""
+        job = self._jobs.get(job_id)
+        if job is not None:
+            self._name_corpus(job, name)
+
+    @guarded
+    def _name_corpus(self, job: Job, name: str) -> None:
+        if name and not job.corpus_name:
+            job.corpus_name = name
+            self._persist(job)
+
+    @guarded
     def note_corpus(self, job: Job, event: dict[str, Any]) -> None:
         """Record what a stage-0 worker said the corpus is.
 
@@ -2683,6 +2700,7 @@ class JobQueue:
         tokeniser, which lives in the runtime. Taking it from the worker is the
         same shape as taking free VRAM from a heartbeat.
         """
+        self._name_corpus(job, str(event.get("corpus") or ""))
         windows = int(event.get("windows", 0) or 0)
         if windows <= 0:
             return
