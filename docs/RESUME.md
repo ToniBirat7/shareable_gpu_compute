@@ -6,6 +6,13 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~05:00: second merge of `claude/next`**, after a review of its two fixes.
+D99 fixed (`ee8c2b26`, `89c59756`): a float16 job placed on a card with no tensor cores (GTX 16-series, MX450, MX550) carries a warning, and so does its dry run.
+D80's scale half fixed (`73b9e6a3`, `dc208065`): a float16 tensor whose int8 scales would underflow went out as zeros and is now sent as it is; one such block sends the whole tensor, so int8 at a float16 boundary mostly sends float16.
+Seen on the two machines, redeployed on this build: the D99 warning on a real float16 job, and D98, a serving job submitted while node-b evaluated a finished job waited for it ("which job 59bcb32ecfb7 holds") and was placed when it ended, then answered with the base model and the adapter.
+New owner rows: D100, a pipeline is split by memory only, and the measurement to split by speed already exists (`account.compute_s`: node-a sat idle 98% of a float16 run); D101, after the cable a stage dials a tunnel host before a direct Wi-Fi address (47 against 152 Mbps measured), which is D28's order.
+`/` is at 3.9 GB free and nothing on the allowed list frees any: the Docker build cache left is another project's and not dangling.
+
 **2026-11-09 early morning: `claude/next` is merged into master** (`afdef12f`, then `2b1671d0` and the docs after it), with every branch of the stack below in it.
 Checked on `claude/next`: `netns_pilot` 13 of 13, the takeover, chaos 5 3 of 3, chaos 8 5 of 5 (its check fixed for T28, `387e37f1`), the pipeline pair, pytest 2540, dashboard pages 67 of 67, desktop pages 19 of 19, cargo, Windows and macOS clippy; on master `verify.sh --fast` all stages ok, twice.
 Two real machines then found three defects the harnesses had passed, each fixed with a red test: T29 (a float16 pipeline's later stage warmed up in bfloat16 and failed), D97 (a stage that lost its link on a machine that still answers got the job rejected; now it sleeps on its checkpoint) and D98 (a job waiting for a machine running a finished job's evaluation was refused once the evaluation loaded).
