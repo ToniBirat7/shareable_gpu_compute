@@ -2498,7 +2498,9 @@ async def upload_adapter(
     rank: int = 8,
     alpha: int = 16,
     targets: str = "q_proj,v_proj",
-    step: int = -1,
+    # -1 is the run's final shard; below it, each step left a file no row
+    # names (input review, 2026-11-09).
+    step: int = Query(-1, ge=-1),
     kind: Literal["adapter", "optimizer"] = "adapter",
 ) -> dict[str, Any]:
     """One stage's LoRA weights, as raw safetensors bytes.
@@ -2523,7 +2525,9 @@ async def upload_adapter(
     # Named by step, so the previous checkpoint survives the next one: the
     # store keeps it as `<kind>-prev` for a rollback, and deletes the one
     # before it (`Store._rotate`).
-    dest = _shard_dir(job_id) / f"{kind}-{node_id}-{step}.safetensors"
+    # `@` is in no node name: with `-`, `a` at step -1 and `a-` at step 1 were
+    # one file.
+    dest = _shard_dir(job_id) / f"{kind}-{node_id}@{step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
     began = time.monotonic()

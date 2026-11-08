@@ -1486,8 +1486,8 @@ async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_
         content=lora_shard(layers),
     )
     assert gone.status_code == 409
-    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}-*"))
-    assert names == [f"adapter-{node}-19.safetensors"], "the recorded one stays, the refused one goes"
+    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}@*"))
+    assert names == [f"adapter-{node}@19.safetensors"], "the recorded one stays, the refused one goes"
 
 
 async def test_a_partial_adapter_is_refused_rather_than_served(client, tmp_path):

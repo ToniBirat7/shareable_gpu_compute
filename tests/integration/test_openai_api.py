@@ -823,7 +823,10 @@ async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
         job_id, first = await _serve(c)
         key_id, _ = await _key(c, "asha")
         s = get_serving()
-        ask = s.ask(job_id, {}, key_id)
+        # A request as one arrives: the counts are held to its size and its
+        # `max_tokens` (input review, 2026-11-09).
+        ask = s.ask(job_id, {"messages": [{"role": "user", "content": "x" * 40}],
+                             "max_tokens": 16}, key_id)
         s.take(job_id, first)
         s.drop(ask)
         await c.post(f"/api/v1/jobs/{job_id}/progress", json={"node_id": first, "events": [

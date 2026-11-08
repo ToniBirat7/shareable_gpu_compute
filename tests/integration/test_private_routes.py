@@ -360,3 +360,19 @@ async def test_a_first_stages_token_count_is_held_to_the_request(monkeypatch, sa
     assert 0 <= completion <= 64 and 0 <= prompt <= len(json.dumps(payload).encode())
     if counted is not None:
         assert (prompt, completion) == counted
+
+
+async def test_an_adapter_at_a_negative_step_is_refused(client):
+    """Each negative step left a file no row names, up to 4 GiB each, and `a`
+    at step -5 and `a-` at step 5 were one file name (input review,
+    2026-11-09)."""
+    lab_token = await lab(client)
+    job = await public_job(client)
+    for step in (-2, -5):
+        r = await client.post(f"/api/v1/jobs/{job}/adapter?node_id=lab0&step={step}",
+                              content=b"\0" * 64, headers=bearer(lab_token))
+        assert r.status_code == 422, (step, r.status_code)
+    from daemon.api import orchestrator as orch
+
+    folder = orch._shard_dir(job)
+    assert not folder.exists() or not list(folder.iterdir())
