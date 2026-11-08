@@ -1298,8 +1298,15 @@ across a boundary therefore do not connect - `deploy.sh` moving the trainer with
 what keeps them in step.
 
 `srv.bind(("0.0.0.0", port))` with no check meant **whoever reached 47600 first was the upstream
-stage**. Now each end proves it holds a token derived from the job and group both ends already
-have, and the listener refuses anything else before reading a single tensor.
+stage**. Now each end proves it holds the boundary's token, and the listener refuses anything else
+before reading a single tensor.
+
+**The token is one boundary's** (D79, since 2026-11-09): `wire.link_key`, an HMAC keyed from the
+pool's data-plane key over `dscp-link:<job>:<group>:<boundary>:<upstream node>:<downstream node>`.
+The coordinator makes it and sends each stage only its own two, as `link_up` and `link_down` in the
+assignment; the worker hands them to the trainer as `DSCP_LINK_UP` and `DSCP_LINK_DOWN`, never on its
+command line. Until then every stage was sent the pool's key and derived a token from the job and
+group, so any enrolled machine holding a stage of any job could derive every other job's.
 
 **The token itself is never sent** (since 2026-10-05; until then each end showed it to the other,
 so watching one connection was enough to be a stage of that job afterwards). The dialler sends a
