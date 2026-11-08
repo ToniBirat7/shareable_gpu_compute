@@ -871,7 +871,11 @@ def run_scenario_5_takeover_reclaim(run_dir: Path) -> dict[str, bool]:
 
         # Wait for job to finish on reclaimed coordinator
         cluster.log("Waiting for job to finish under reclaimed coordinator")
-        deadline = time.monotonic() + 90
+        # The reclaimed coordinator knows no token the stand-in issued, and a
+        # machine registers again only at its next heartbeat (30 s, W33); then
+        # the job trains out its steps. 90 s left it done one second after the
+        # window in two runs of three (2026-11-08).
+        deadline = time.monotonic() + 180
         job_finished = False
         while time.monotonic() < deadline:
             req = urllib.request.Request(
