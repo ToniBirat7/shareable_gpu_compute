@@ -191,8 +191,10 @@ class StageProgress:
     bytes_received: int = 0
     error: str = ""
     # "machine" when the error is the machine's and not the job's - its card
-    # needs a reset - which another machine would not repeat. Anything else
-    # is "", and is taken to be the job's, as every error was before.
+    # needs a reset - which another machine would not repeat; "link" when the
+    # stage lost its peer's socket, which a machine that still answers comes
+    # back from. Anything else is "", and is taken to be the job's, as every
+    # error was before.
     fault: str = ""
     # From the `ready` event. The orchestrator meters credit in FLOPs and cannot
     # derive these: batch size and microbatch count are the trainer's arguments,
@@ -575,7 +577,8 @@ class JobProgress:
             # The job's reason when it fails, so on the dashboard and in the
             # operator's terminal: a laptop's words, bounded and printable.
             sp.error = printable(event.get("error", "unspecified"), ERROR_TEXT_MAX)
-            sp.fault = "machine" if event.get("fault") == "machine" else ""
+            fault = event.get("fault")
+            sp.fault = fault if fault in ("machine", "link") else ""
             return True
         return False
 

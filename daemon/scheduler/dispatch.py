@@ -767,7 +767,15 @@ class Dispatcher:
             # rather than merely announce itself.
             if self._recover_groups(job, t, report, why, set(broken)):
                 return
-            if not self._recover(job, t, report, why, avoid=set(broken)):
+            # A stage that lost its link on a machine that still answers is a
+            # pool to wait for, as a silent trainer's is: a cable pulled for
+            # 90 s under a pipeline closed node-b's channel while it heartbeat
+            # on over Wi-Fi, and the re-plan without it rejected the job
+            # (2026-11-09). Any other error is the job's or the machine's, and
+            # a job error waits for nothing (I22).
+            answering = set(broken) <= live and all(
+                job.progress.stages[n].fault == "link" for n in broken)
+            if not self._recover(job, t, report, why, avoid=set(broken), silent=answering):
                 self._fail(job, report, why)
             return
 
@@ -1345,8 +1353,9 @@ class Dispatcher:
         to freeze, and was failed.
 
         `silent` is a stall whose machines still answer, left out in `avoid`
-        and held out by the caller: nothing else holding the job is again a
-        pool to wait for, at the checkpoint just frozen.
+        and held out by the caller, or a stage that lost its link on a machine
+        that still answers: nothing else holding the job is again a pool to
+        wait for, at the checkpoint just frozen.
         """
         if job.serves:
             last = self.served_recovered_at.get(job.job_id)
