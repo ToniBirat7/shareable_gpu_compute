@@ -290,3 +290,28 @@ async def test_each_boundary_has_a_key_only_its_two_ends_are_given(client):
     assert not first["link_up"] and not second["link_down"]
     pool_key = auth.data_plane_secret()
     assert pool_key and all(pool_key not in json.dumps(a) for a in got.values())
+
+
+async def test_a_machine_in_no_job_cannot_name_its_corpus(client):
+    """A `corpus` event was folded before the membership check and the first
+    name wins: a laptop named a private job's corpus, and the real one was
+    never marked private (input review, 2026-11-09)."""
+    lab_token = await lab(client)
+    token = await laptop(client)
+    job, _ = await private_job(client)
+    r = await client.post(f"/api/v1/jobs/{job}/progress", json={
+        "node_id": "laptop",
+        "events": [{"event": "corpus", "corpus": OTHER, "windows": 5, "seed": 7}],
+    }, headers=bearer(token))
+    assert r.status_code == 409, r.text
+    from daemon.api import orchestrator as orch
+
+    held = orch._jobs.get(job)
+    assert (held.corpus_name, held.corpus_windows) == ("", 0)
+    # The job's own first stage does name it.
+    r = await client.post(f"/api/v1/jobs/{job}/progress", json={
+        "node_id": "lab0",
+        "events": [{"event": "corpus", "corpus": CORPUS, "windows": 600, "seed": 1234}],
+    }, headers=bearer(lab_token))
+    assert r.status_code == 200, r.text
+    assert (held.corpus_name, held.corpus_windows) == (CORPUS, 600)

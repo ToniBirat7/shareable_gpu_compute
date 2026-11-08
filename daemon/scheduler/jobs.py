@@ -1695,8 +1695,13 @@ class JobQueue:
         through a recovery attempt rather than one that assumed it was pointless.
         """
         events = [clean_event(e) for e in events]
+        # Only a group's first stage reads the corpus, and only one of this
+        # job's: folded before `_apply` refused the stranger, a laptop in no
+        # job named a private job's corpus first, and the first name wins
+        # (input review, 2026-11-09).
+        reader = job.progress.stages.get(node_id)
         for e in events:
-            if e.get("event") == "corpus":
+            if e.get("event") == "corpus" and reader is not None and reader.stage_index == 0:
                 self.note_corpus(job, dict(e))
                 self._carve_unleased(job, node_id, dict(e))
         applied = sum(1 for e in events if self._apply(job, node_id, e))

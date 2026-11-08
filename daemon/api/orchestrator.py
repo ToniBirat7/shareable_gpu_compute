@@ -3936,6 +3936,16 @@ def fetch_corpus(
     return JSONResponse(status_code=202, content={"state": state, "builder": holder})
 
 
+def _job_windows(job: Job) -> tuple[int, int]:
+    """The window width and seed a job's trainers read its corpus at."""
+    try:
+        seed = DatasetSpec.from_json(json.loads(job.dataset)).seed if job.dataset else -1
+    except (ValueError, TypeError, KeyError):
+        seed = -1
+    return job.seq_len + 1, seed
+
+
+
 @router.get("/corpora/{name}/span")
 def fetch_span(
     name: str, request: Request, node_id: str = "", job_id: str = "",
@@ -3990,8 +4000,10 @@ def fetch_span(
                     gid = _jobs.group_of(job, node) if job is not None else None
                     if job is None or gid is None:
                         return told("whole")
-                    if job.corpus_windows <= 0:
+                    if job.corpus_windows <= 0 and (width, seed) == _job_windows(job):
                         # Built here, so no stage has reported its size yet.
+                        # At the job's own width and seed only: the query is
+                        # the asker's, and the first count is the ledger's.
                         _jobs.note_corpus(job, {"windows": corpus.windows(width), "seed": seed})
                     lease = _jobs.lease_for(job, gid, node)
                     if lease is None:
