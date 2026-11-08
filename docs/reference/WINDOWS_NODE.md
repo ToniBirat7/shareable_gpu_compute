@@ -1,0 +1,77 @@
+# A Windows laptop as a test node
+
+How a Windows machine with an NVIDIA card is made reachable from node-a for testing: SSH over the tailnet and over a direct cable, everything of DSCP on one data drive.
+Written from node-b (`desktop-9f8d44g`, GTX 1650 Ti 4 GB, Windows 11), set up on 2026-11-08.
+
+## What Tailscale does and does not do here
+
+Tailscale's own SSH server (`tailscale up --ssh`) runs on Linux and macOS only.
+On Windows the tailnet carries the connection and Windows' built-in OpenSSH Server answers it.
+So "SSH over Tailscale" to a Windows machine is: Tailscale installed and logged in, plus OpenSSH Server, plus a key.
+
+## On the Windows machine, once, in an administrator PowerShell
+
+1. **Tailscale.** Install it from tailscale.com, log in to the same tailnet as node-a, and note the address it shows (`tailscale ip -4`; node-b is `100.121.29.124`).
+2. **OpenSSH Server.**
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Start-Service sshd
+   Set-Service sshd -StartupType Automatic
+   ```
+   Automatic start is right on a test node; the no-autostart rule is node-a's only.
+3. **The key.** For a user in the Administrators group (node-b's `prabe` is), OpenSSH reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own `.ssh` folder, and ignores the file unless only SYSTEM and Administrators can read it:
+   ```powershell
+   Add-Content C:\ProgramData\ssh\administrators_authorized_keys '<node-a public key, one line>'
+   icacls C:\ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
+   ```
+   A user outside Administrators uses `C:\Users\<name>\.ssh\authorized_keys` instead.
+4. **Passwords off**, once a key works: in `C:\ProgramData\ssh\sshd_config` set `PasswordAuthentication no`, then `Restart-Service sshd`.
+5. **The shell.** OpenSSH starts `cmd.exe` unless told otherwise. node-b uses PowerShell:
+   ```powershell
+   New-ItemProperty HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -PropertyType String -Force
+   ```
+   Commands sent from node-a are then PowerShell: separate them with `;`, never `&` or `&&` (Windows PowerShell 5.1 has neither).
+6. **The cable.** A direct cable has no DHCP, so both ends take a link-local `169.254.x.y` address by themselves, and Windows files the network as unidentified.
+   Make it Private so its firewall profile is the trusted one:
+   ```powershell
+   Set-NetConnectionProfile -InterfaceAlias Ethernet -NetworkCategory Private
+   ```
+7. **DSCP's ports.** The coordinator, the agent and the trainers listen inside TCP 47599-47650 (47599-47620 for the coordinator and the first card, a block of 22 per further card).
+   One rule, for the cable, the LAN and the tailnet only:
+   ```powershell
+   New-NetFirewallRule -Name dscp-tests -DisplayName "DSCP (cable, LAN, tailnet)" -Direction Inbound -Protocol TCP -LocalPort 47599-47650 -RemoteAddress 169.254.0.0/16,192.168.0.0/16,100.64.0.0/10 -Action Allow -Profile Any
+   ```
+   Pool discovery also uses UDP on the coordinator's port; add the same rule with `-Protocol UDP -LocalPort 47615` on a machine that will run a coordinator.
+8. **Power.** A laptop that sleeps on AC power drops out of a night's run: `powercfg /change standby-timeout-ac 0`.
+   node-b's is already 0.
+9. **One drive.** Everything of DSCP lives under `D:\Shareable-GPU`: `bin\` for the binary, `home\` as `DSCP_HOME` (runtime, models, corpora, caches), `tmp\` for TEMP and TMP.
+   Nothing is written to `C:`.
+   Every command run for DSCP sets the three first:
+   ```powershell
+   $env:DSCP_HOME='D:\Shareable-GPU\home'; $env:TEMP='D:\Shareable-GPU\tmp'; $env:TMP='D:\Shareable-GPU\tmp'
+   ```
+
+## On node-a
+
+`~/.ssh/config`, one entry per path:
+
+```
+Host win
+    HostName 100.121.29.124
+    User prabe
+    IdentityFile ~/.ssh/id_ed25519
+
+Host win-cable
+    HostName 169.254.237.120
+    User prabe
+    IdentityFile ~/.ssh/id_ed25519
+```
+
+`ssh win 'nvidia-smi'` answers over the tailnet from anywhere; `ssh win-cable` only while the cable is in.
+Files go with `scp file win:D:/Shareable-GPU/bin/` (forward slashes work).
+
+## Checking it
+
+- `ssh win 'hostname; nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv'`
+- `ssh win 'Get-NetAdapter | ? Status -eq Up | ft Name,LinkSpeed'`: the cable at 1 Gbps, Wi-Fi, Tailscale.
+- Throughput over the cable: measured on 2026-11-08 at 939 to 947 Mbps over TCP, 2.2 ms round trip, so the link runs at line rate.

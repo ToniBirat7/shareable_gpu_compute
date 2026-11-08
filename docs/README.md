@@ -33,6 +33,7 @@ what it rejected and why.
 | Ship it to a machine | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md), [`design/DISTRIBUTION_STRATEGY.md`](design/DISTRIBUTION_STRATEGY.md), [`spikes/SPIKE3_RESULTS.md`](spikes/SPIKE3_RESULTS.md) |
 | Actually run it, or install a worker | [`reference/DEPLOYMENT.md`](reference/DEPLOYMENT.md) |
 | Do the first two-machine day on the office network | [`reference/OFFICE_DAY.md`](reference/OFFICE_DAY.md) |
+| Make a Windows laptop a test node over the tailnet and a cable | [`reference/WINDOWS_NODE.md`](reference/WINDOWS_NODE.md) |
 
 ## How the documents relate
 
@@ -173,6 +174,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
 | [`CABLE_TEST.md`](reference/CABLE_TEST.md) | How to prove, with two laptops, that a cable carries DSCP's data and how much faster it is than Wi-Fi (O11) |
 | [`OFFICE_DAY.md`](reference/OFFICE_DAY.md) | Runbook for the two-machine hardware acceptance day on the office network |
+| [`WINDOWS_NODE.md`](reference/WINDOWS_NODE.md) | A Windows laptop as a test node: OpenSSH over Tailscale and a cable, firewall, one data drive |
 
 ## Where the code lives
 

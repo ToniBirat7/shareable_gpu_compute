@@ -403,7 +403,16 @@ fn mac_sleeps(said: &str) -> Option<bool> {
         .map(|minutes| minutes > 0)
 }
 
+// On Windows the first block of each of these answers (W41): with none, a
+// Windows machine's doctor said "unknown" for all four, its storage report
+// had no free space, and `disk-low` never fired there.
+#[cfg_attr(windows, allow(unreachable_code))]
 fn uptime_seconds() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // SAFETY: no arguments; milliseconds since the machine started.
+        return Some(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000);
+    }
     if let Some(boot) = mac_said("sysctl", &["-n", "kern.boottime"]).as_deref().and_then(mac_boot_second) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         return now.checked_sub(boot);
@@ -411,7 +420,18 @@ fn uptime_seconds() -> Option<u64> {
     std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse::<f64>().ok().map(|s| s as u64)
 }
 
+#[cfg_attr(windows, allow(unreachable_code))]
 fn ram_total_gb() -> Option<f64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: zero is a valid MEMORYSTATUSEX; its length is set before the
+        // one call that fills it.
+        let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: one call filling a structure this function owns.
+        return (unsafe { GlobalMemoryStatusEx(&mut st) } != 0).then(|| st.ullTotalPhys as f64 / 1e9);
+    }
     if let Some(bytes) = mac_said("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse::<u64>().ok()) {
         return Some(bytes as f64 / 1e9);
     }
@@ -423,7 +443,25 @@ fn ram_total_gb() -> Option<f64> {
     Some(kb as f64 / 1_000_000.0)
 }
 
+/// `SYSTEM_POWER_STATUS.BatteryFlag`: 128 is "no system battery", 255 "cannot
+/// tell".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_battery(flag: u8) -> Option<bool> {
+    match flag {
+        255 => None,
+        f => Some(f & 128 == 0),
+    }
+}
+
 fn has_battery() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        // SAFETY: zero is a valid SYSTEM_POWER_STATUS.
+        let mut st: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        // SAFETY: one call filling a structure this function owns.
+        return (unsafe { GetSystemPowerStatus(&mut st) } != 0).then_some(st.BatteryFlag).and_then(windows_battery);
+    }
     #[cfg(target_os = "linux")]
     {
         let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
@@ -1343,7 +1381,24 @@ fn measure_storage() {
     }
 }
 
+#[cfg_attr(windows, allow(unreachable_code))]
 fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut free, mut total, mut all_free) = (0u64, 0u64, 0u64);
+        // SAFETY: a NUL-terminated path and three integers this function owns.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                &mut total,
+                &mut all_free,
+            )
+        };
+        return (ok != 0).then(|| (free as f64 / 1e9, total as f64 / 1e9));
+    }
     let out = Command::new("df").args(["-kP"]).arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let row = text.lines().nth(1)?;
@@ -5991,6 +6046,15 @@ mod tests {
         let got: serde_json::Value = serde_json::from_slice(&std::fs::read(inbox.join("next.json")).unwrap()).unwrap();
         assert_eq!(got["id"], "r2");
         std::fs::remove_dir_all(&inbox).unwrap();
+    }
+
+    #[test]
+    fn a_windows_battery_flag_says_whether_there_is_one() {
+        // 128 is "no system battery" (node-b's desktop twin), 255 "cannot tell".
+        assert_eq!(windows_battery(128), Some(false));
+        assert_eq!(windows_battery(255), None);
+        assert_eq!(windows_battery(0), Some(true));
+        assert_eq!(windows_battery(8), Some(true));
     }
 
     #[test]
