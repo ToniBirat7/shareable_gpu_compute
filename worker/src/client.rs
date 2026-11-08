@@ -3066,48 +3066,8 @@ impl Client {
         replica: std::path::PathBuf,
         mut watch: Option<crate::vote::Watch>,
     ) -> thread::JoinHandle<()> {
-        // Said once: a pool with no database to copy answers the same every
-        // time, and thirty seconds apart that is a log of nothing else.
-        let mut refused = false;
-        // A roster asked for before this machine's first heartbeat describes
-        // it with no storage, and so without the pool's word that it may
-        // stand in. One held from before a restart is the better of the two
-        // until that heartbeat, or a coordinator lost in those thirty seconds
-        // takes this machine's right to stand with it.
-        let wordless = |beaten: bool, dir: &std::path::Path| !beaten && dir.join("roster.json").is_file();
-        let mut keep = move |c: &Client, beaten: bool| match c.keep_replica(&replica) {
-            Ok(Some((term, seq))) => {
-                refused = false;
-                // The rows changed, so what they point at may have.
-                match c.keep_replica_files(&replica) {
-                    Ok((fetched, held)) => println!(
-                        "  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched"
-                    ),
-                    Err(e) => warn!("  holding the pool's state without its files: {e}"),
-                }
-                if wordless(beaten, &replica) {
-                    return;
-                }
-                if let Err(e) = c.keep_roster(&replica) {
-                    warn!("  holding the pool's state without its roster: {e}");
-                }
-            }
-            Ok(None) => {
-                refused = false;
-                // The roster every time, changed copy or not. What a machine
-                // holds is told with the ask above, so the roster kept with a
-                // first copy says it holds none; and the pool's word that it
-                // may stand in is renewed here, or runs out on a quiet pool.
-                if !wordless(beaten, &replica) {
-                    let _ = c.keep_roster(&replica);
-                }
-            }
-            Err(e) if !refused => {
-                refused = true;
-                warn!("  not holding the pool's state: {e}");
-            }
-            Err(_) => {}
-        };
+        let mut kept = Kept::default();
+        let mut keep = move |c: &Client, beaten: bool| keep_standby(c, &replica, beaten, &mut kept);
         // On a thread of its own. Keeping the copy fetches files, and over a
         // slow tunnel one of them takes minutes; on the heartbeat's thread that
         // was minutes of silence, the machine marked draining and its group
@@ -3255,6 +3215,79 @@ fn uplink_said(reply: &serde_json::Value) -> Option<problems::Problem> {
             ("covered", &span(u["covered_s"].as_f64()?)),
         ],
     ))
+}
+
+/// What a standby's rounds remember of the last (D37).
+#[derive(Default)]
+struct Kept {
+    /// A refusal was said once: a pool with no database to copy answers the
+    /// same every time, and thirty seconds apart that is a log of nothing else.
+    refused: bool,
+    /// Whether the last round fetched every file the copy names. Asked again
+    /// until one has: they were asked for only when a newer copy came, and on
+    /// a quiet pool (a heartbeat writes no row) a file missed once was never
+    /// asked for again, while this machine went on saying it held that copy
+    /// (review, 2026-11-08). False at the start, so a restart checks what it
+    /// holds; a file held as listed is not fetched again.
+    whole: bool,
+}
+
+/// One round of keeping the pool's state: the copy, its files, the roster.
+fn keep_standby(c: &Client, replica: &std::path::Path, beaten: bool, kept: &mut Kept) {
+    // A roster asked for before this machine's first heartbeat describes
+    // it with no storage, and so without the pool's word that it may
+    // stand in. One held from before a restart is the better of the two
+    // until that heartbeat, or a coordinator lost in those thirty seconds
+    // takes this machine's right to stand with it.
+    let wordless = |beaten: bool, dir: &std::path::Path| !beaten && dir.join("roster.json").is_file();
+    match c.keep_replica(replica) {
+        Ok(Some((term, seq))) => {
+            kept.refused = false;
+            // The rows changed, so what they point at may have.
+            kept.whole = match c.keep_replica_files(replica) {
+                Ok((fetched, held)) => {
+                    println!("  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched");
+                    true
+                }
+                Err(e) => {
+                    warn!("  holding the pool's state without its files: {e}");
+                    false
+                }
+            };
+            if wordless(beaten, replica) {
+                return;
+            }
+            if let Err(e) = c.keep_roster(replica) {
+                warn!("  holding the pool's state without its roster: {e}");
+            }
+        }
+        Ok(None) => {
+            kept.refused = false;
+            if !kept.whole {
+                kept.whole = match c.keep_replica_files(replica) {
+                    Ok((fetched, held)) => {
+                        if fetched > 0 {
+                            println!("  holding the pool's files: {held} file(s), {fetched} fetched");
+                        }
+                        true
+                    }
+                    Err(_) => false,
+                };
+            }
+            // The roster every time, changed copy or not. What a machine
+            // holds is told with the ask above, so the roster kept with a
+            // first copy says it holds none; and the pool's word that it
+            // may stand in is renewed here, or runs out on a quiet pool.
+            if !wordless(beaten, replica) {
+                let _ = c.keep_roster(replica);
+            }
+        }
+        Err(e) if !kept.refused => {
+            kept.refused = true;
+            warn!("  not holding the pool's state: {e}");
+        }
+        Err(_) => {}
+    }
 }
 
 #[cfg(test)]
@@ -3644,6 +3677,52 @@ mod corpus_tests {
         assert_eq!(seen[1].0, "GET /api/v1/replica/files/j1/global-weights.safetensors?node_id=lab0 HTTP/1.1");
         assert_eq!(seen[2].0, "GET /api/v1/replica/datasets/abc.jsonl?node_id=lab0 HTTP/1.1");
         assert_eq!(seen.len(), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_missed_on_a_quiet_pool_is_asked_for_again() {
+        // Files were asked for only when a newer copy came. On a quiet pool a
+        // heartbeat writes no row, so a file missed once was never asked for
+        // again, and this machine went on saying it held the copy (review,
+        // 2026-11-08).
+        let db = b"a copy of the pool's state".to_vec();
+        let weights: Vec<u8> = (0..20_000u32).map(|i| (i % 211) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&weights));
+        let json = |body: &str| reply("200 OK", "content-type: application/json\r\n", body.as_bytes());
+        let listing = format!(
+            r#"{{"files":[{{"path":"shards/j1/global-weights.safetensors","bytes":20000,"sha256":"{digest}"}}],"left_out":[]}}"#
+        );
+        let current =
+            || reply("202 Accepted", "content-type: application/json\r\n", br#"{"state":"current","term":1,"seq":3}"#);
+        let (c, served) = orchestrator(vec![
+            reply(
+                "200 OK",
+                &format!("x-dscp-sha256: {}\r\nx-dscp-term: 1\r\nx-dscp-seq: 3\r\n", hex::encode(Sha256::digest(&db))),
+                &db,
+            ),
+            json(&listing),
+            reply("404 Not Found", "content-type: application/json\r\n", b"{\"detail\":\"no file\"}"),
+            json(r#"{"roster":[]}"#),
+            // Nothing newer, and the file is asked for again.
+            current(),
+            json(&listing),
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &weights),
+            json(r#"{"roster":[]}"#),
+            // Whole now: the roster only.
+            current(),
+            json(r#"{"roster":[]}"#),
+        ]);
+        let (_scratch, dir) = scratch("replica-quiet");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut kept = Kept::default();
+        for beaten in [false, true, true] {
+            keep_standby(&c, &dir, beaten, &mut kept);
+        }
+        assert_eq!(std::fs::read(dir.join("shards/j1/global-weights.safetensors")).unwrap(), weights);
+        let seen = served.join().unwrap();
+        assert_eq!(seen.len(), 10, "{:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+        assert!(seen[5].0.starts_with("GET /api/v1/replica/files?"), "{}", seen[5].0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
