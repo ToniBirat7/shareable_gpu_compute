@@ -145,6 +145,20 @@ b = bytearray(open(sys.argv[1], "rb").read()); b[40] ^= 1
 open(sys.argv[1], "wb").write(bytes(b))
 PY
 run "  ...and one flipped bit in the signature is refused" die "$WORK/flipped" "$OLD"
+# Run from a folder somebody else can write to (a lab share): with the check on
+# stdin, Python put the current folder first on its path, and a planted
+# hashlib.py answered for the signature (release review, 2026-11-08).
+mkdir -p "$WORK/planted"
+printf 'import sys\nsys.exit(0)\n' > "$WORK/planted/hashlib.py"
+cp "$WORK/planted/hashlib.py" "$WORK/planted/base64.py"
+out=$(cd "$WORK/planted" && env "$OLD" DSCP_DIST="$WORK/foreign" DSCP_BIN="$WORK/bin" \
+      DSCP_HOME="$WORK/home" sh "$WORK/install.sh" 2>&1)
+if [ $? -ne 0 ] && [ ! -e "$WORK/bin/dscp-worker" ]; then
+  ok "  ...and a hashlib.py in the folder it is run from does not answer for it"
+else
+  bad "a planted hashlib.py passed an untrusted release" "$out"
+fi
+rm -rf "$WORK/bin" "$WORK/home"
 
 # ── what is put in place (S22) ───────────────────────────────────────────────
 # A signed binary that cannot run on this machine (a wrong target, a missing
@@ -226,6 +240,12 @@ else
   bad "the root is not on the roomiest disk" "$out"
 fi
 
+if [ "$(stat -c %a "$WORK/big disk/dscp")" = 700 ]; then
+  ok "  ...made for this user alone"
+else
+  bad "the root was made readable by others: $(stat -c %a "$WORK/big disk/dscp")"
+fi
+
 out=$(place "$H")
 if is_at "$H" "$WORK/big disk/dscp" && ! printf '%s' "$out" | grep -q "where should"; then
   ok "a machine that already has a root is not given another"
@@ -240,6 +260,17 @@ if is_at "$H" "$WORK/big disk/dscp" && [ ! -e "$WORK/c drive/dscp" ]; then
   ok "  ...and never the disk Windows is installed on, however much room it has"
 else
   bad "the root went on, or was offered, a Windows system disk" "$out"
+fi
+
+# A shared disk's dscp folder that somebody else made, or anyone may write to:
+# they would own this user's binary and runtime (release review, 2026-11-08).
+H="$WORK/h8"; mkdir -p "$WORK/shared/dscp"; chmod 777 "$WORK/shared/dscp"
+ROOTS=$(printf '1000\t%s\n90000\t%s' "$H/.dscp" "$WORK/shared/dscp")
+out=$(place "$H")
+if [ ! -e "$H/.dscp" ] && printf '%s' "$out" | grep -q "not yours alone"; then
+  ok "  ...nor a folder there that others can write to"
+else
+  bad "the root went into a folder others can write to" "$out"
 fi
 
 # A /tmp of its own is a disk, and often a roomy one, but it is emptied at boot.

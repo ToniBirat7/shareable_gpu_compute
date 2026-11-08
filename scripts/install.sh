@@ -239,7 +239,10 @@ refuse() {
 # DSCP_INSECURE=1 as its only way in. Exit 0 good, 1 bad, anything else could
 # not check.
 ed25519_verify() {  # <public key PEM> <message> <signature>
-  "$py" - "$@" <<'PY'
+  # -I: with the check on stdin, Python puts the current folder first on its
+  # path, and a hashlib.py planted in a shared folder the installer is run
+  # from answered for the signature (release review, 2026-11-08).
+  "$py" -I - "$@" <<'PY'
 import base64, hashlib, sys
 p = 2**255 - 19
 q = 2**252 + 27742317777372353535851937790883648493
@@ -377,7 +380,15 @@ fi
 
 # ── install ──────────────────────────────────────────────────────────────────
 if [ -n "$root" ]; then
-  mkdir -p "$root" || die "cannot create $root"
+  # Made for this user alone, and never one somebody else made or anyone may
+  # write to: on a lab's shared disk, its owner would own this user's binary,
+  # runtime and private datasets (release review, 2026-11-08).
+  if [ -e "$root" ]; then
+    [ -O "$root" ] && [ -z "$(find "$root" -prune -perm -0002 -print)" ] || die "$root already exists and is not yours alone (another user owns it, or anyone may write to it).
+       Choose another place, or remove it first."
+  else
+    mkdir -p "$(dirname "$root")" && mkdir -m 700 "$root" || die "cannot create $root"
+  fi
   ln -s "$root" "$link" || die "cannot link $link to $root"
 fi
 chmod +x "$tmp/$asset"
