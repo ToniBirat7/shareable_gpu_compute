@@ -185,12 +185,12 @@ pub fn digest_file(path: &Path) -> Result<String, String> {
 /// Put `staged` where `target` is, as nearly atomically as the filesystem
 /// allows, and never leave the caller with neither.
 ///
-/// `rename(2)` will not replace a non-empty directory, so an existing target is
-/// moved aside first and deleted after. That is two syscalls rather than one,
-/// and the window between them is the one moment where `target` does not exist.
-/// It is microseconds wide and it is recoverable: the displaced copy is still
-/// on disk under a `.old-` name, and `sweep_stale` clears whatever a crash in
-/// that window left behind.
+/// `rename(2)` will not replace a non-empty directory, so an existing target
+/// directory is moved aside first and deleted after. That is two syscalls
+/// rather than one, and the window between them is the one moment where
+/// `target` does not exist. It is microseconds wide and it is recoverable: the
+/// displaced copy is still on disk under a `.old-` name, and `sweep_stale` puts
+/// it back when a crash in that window left nothing at the target's name.
 ///
 /// Both paths must be on the same filesystem, which is why every caller stages
 /// inside the target's own parent directory rather than in `/tmp`.
@@ -203,6 +203,13 @@ pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
         target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         std::process::id()
     ));
+    // A file is replaced by one `rename(2)`, which leaves no moment with
+    // neither. Only a directory, which `rename` will not replace, and Windows,
+    // which will not rename over a running binary, are moved aside first.
+    if cfg!(unix) && staged.is_file() && !target.is_dir() {
+        return std::fs::rename(staged, target)
+            .map_err(|e| format!("cannot move {} into place at {}: {e}", staged.display(), target.display()));
+    }
     let had_target = target.exists();
     if had_target {
         std::fs::rename(target, &displaced).map_err(|e| format!("cannot move {} aside: {e}", target.display()))?;
@@ -241,11 +248,27 @@ pub fn sweep_stale(dir: &Path) -> usize {
         if !name.starts_with(".staging-") && !name.starts_with(".old-") {
             continue;
         }
-        let maker = name.rsplit('-').next().and_then(|p| p.parse::<u32>().ok());
-        if maker.is_some_and(|p| p != std::process::id() && alive(p)) {
+        // Ours end in the process that made them. A name that does not is
+        // another program's in a shared folder (the binary's own, `~/.local/bin`),
+        // and is left alone (release review, 2026-11-08).
+        let Some((stem, maker)) = name.rsplit_once('-').and_then(|(s, p)| Some((s, p.parse::<u32>().ok()?))) else {
+            continue;
+        };
+        if maker != std::process::id() && alive(maker) {
             continue;
         }
         let path = entry.path();
+        // A crash between moving the target aside and moving its replacement
+        // in leaves nothing at the target's name: what was moved aside goes
+        // back rather than being deleted with the copy that could restore it.
+        if let Some(target) = stem.strip_prefix(".old-").filter(|t| !t.is_empty()) {
+            let at = dir.join(target);
+            if !at.exists() && std::fs::rename(&path, &at).is_ok() {
+                println!("  put back {target}, moved aside by an interrupted run");
+                cleared += 1;
+                continue;
+            }
+        }
         let freed = path.is_dir();
         let _ = if freed { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         println!("  cleared a leftover from an interrupted run: {name}");
@@ -1011,6 +1034,33 @@ mod tests {
         assert!(root.join(&live).exists(), "a build in progress was deleted");
         assert!(!root.join(".staging-4194999").exists());
         assert!(!root.join(".old-runtime-4194998").exists());
+        // Nothing stands where it was moved aside from: it is put back.
+        assert!(root.join("runtime/bin").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_sweep_puts_back_what_a_crash_left_aside_and_leaves_what_is_not_ours() {
+        // A crash between moving the binary aside and moving the new one in
+        // left neither at its name, and the sweep deleted the copy that could
+        // have restored it; it also deleted any `.staging-` or `.old-` file of
+        // another program's in the folder (release review, 2026-11-08).
+        let root = std::env::temp_dir().join(format!("dscp-sweep-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".old-dscp-worker-4194997"), b"the working binary").unwrap();
+        std::fs::write(root.join(".old-notes-4194996"), b"replaced").unwrap();
+        std::fs::write(root.join("notes"), b"current").unwrap();
+        std::fs::write(root.join(".staging-area"), b"another program's").unwrap();
+
+        sweep_stale(&root);
+
+        assert_eq!(std::fs::read(root.join("dscp-worker")).unwrap(), b"the working binary");
+        assert_eq!(std::fs::read(root.join("notes")).unwrap(), b"current");
+        assert!(!root.join(".old-notes-4194996").exists());
+        assert!(root.join(".staging-area").exists(), "not ours: its name ends in no process");
 
         let _ = std::fs::remove_dir_all(&root);
     }
