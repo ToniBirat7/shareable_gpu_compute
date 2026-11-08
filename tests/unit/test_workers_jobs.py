@@ -13,6 +13,8 @@ queue and a gang-scheduling problem under churn.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from daemon.node.workers import PROBING_S, WorkerRegistry, WorkerReport
@@ -1140,13 +1142,13 @@ def test_a_stage_that_left_gets_its_moments_back_when_it_returns(tmp_path):
     queue.clear_group_shards(job, {"g1s0"})
     assert "g1s0" not in queue.store.adapter_history(job.job_id, "optimizer")
     own = queue.own_moments_path(job, "g1s0", 80)
-    assert own is not None and own[0] == tmp_path / "g1s0-59.optim.safetensors" and own[0].exists()
+    assert own is not None and own[0] == tmp_path / "moments-g1s0-59.optim.safetensors" and own[0].exists()
     assert not (tmp_path / "g1s0-39.optim.safetensors").exists()
 
     queue.clear_shards(job)
     assert queue.store.adapter_history(job.job_id, "optimizer") == {}
     own = queue.own_moments_path(job, "g0s1", 80)
-    assert own is not None and own[0] == tmp_path / "g0s1-59.optim.safetensors"
+    assert own is not None and own[0] == tmp_path / "moments-g0s1-59.optim.safetensors"
     assert queue.own_moments_path(job, "g1s0", 80) is not None
 
     # Back, it trains and checkpoints, leaves again: one kept file, the newest.
@@ -1158,8 +1160,53 @@ def test_a_stage_that_left_gets_its_moments_back_when_it_returns(tmp_path):
     queue.store.put_sync(job.job_id, outer_step=6, weights=b"w" * 64, momentum=b"m" * 16,
                          drift=0.0, groups=[0, 1], at=0.0)
     own = queue.own_moments_path(job, "g1s0", 120)
-    assert own is not None and own[0] == f
-    assert not (tmp_path / "g1s0-59.optim.safetensors").exists()
+    assert own is not None and own[0] == tmp_path / "moments-g1s0-99.optim.safetensors"
+    assert not (tmp_path / "moments-g1s0-59.optim.safetensors").exists()
+
+
+def test_kept_moments_have_a_name_of_their_own_and_go_when_the_stage_sends_new_ones(tmp_path):
+    """Kept under the shard's own name, a rollback's re-upload of that step
+    landed on the kept file and a later rotation deleted it while the kept
+    row still named it; and nothing ever removed one (review, 2026-11-08)."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 20
+    queue.store.put_sync(job.job_id, outer_step=4, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+
+    def send(step: int) -> Path:
+        f = tmp_path / f"optimizer-g1s0-{step}.safetensors"
+        f.write_bytes(shard([0, 1]) + bytes([step]))
+        queue.record_adapter(job, "g1s0", rank=8, alpha=16, targets="q", step=step,
+                             kind="optimizer", path=str(f), size=f.stat().st_size)
+        return f
+
+    send(59)
+    queue.clear_group_shards(job, {"g1s0"})
+    kept = queue.own_moments_path(job, "g1s0", 80)
+    assert kept is not None and kept[0].name != "optimizer-g1s0-59.safetensors"
+    held = kept[0].read_bytes()
+    # The same step sent again lands on its own name and leaves the kept file be.
+    send(59)
+    assert kept[0].read_bytes() == held
+    # Back and checkpointing: the kept moments are not needed and are gone.
+    send(79)
+    assert queue.store.kept_moments(job.job_id, "g1s0") is None
+    assert not kept[0].exists()
+
+
+def test_a_kept_file_that_is_gone_falls_back_to_the_stage_s_older_moments(tmp_path):
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 20
+    queue.store.put_sync(job.job_id, outer_step=4, weights=b"w" * 64, momentum=b"m" * 16,
+                         drift=0.0, groups=[0, 1], at=0.0)
+    for step in (39, 59):
+        f = tmp_path / f"g1s0-{step}.optim.safetensors"
+        f.write_bytes(shard([0, 1]))
+        queue.record_adapter(job, "g1s0", rank=8, alpha=16, targets="q", step=step,
+                             kind="optimizer", path=str(f), size=f.stat().st_size)
+    (tmp_path / "g1s0-59.optim.safetensors").unlink()
+    own = queue.own_moments_path(job, "g1s0", 80)
+    assert own is not None and own[0].name == "g1s0-39.optim.safetensors"
 
 
 def test_one_group_still_needs_every_stage(tmp_path):

@@ -3702,9 +3702,10 @@ class JobQueue:
             return None
         rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
         kept = self.store.kept_moments(job.job_id, node_id)
-        held = [r for r in [*rows, *([kept] if kept else [])] if int(r["step"]) < at and r["path"]]
+        held = [r for r in [*rows, *([kept] if kept else [])]
+                if int(r["step"]) < at and r["path"] and Path(r["path"]).exists()]
         row = max(held, key=lambda r: int(r["step"]), default=None)
-        if row is None or not Path(row["path"]).exists():
+        if row is None:
             return None
         return Path(row["path"]), at
 

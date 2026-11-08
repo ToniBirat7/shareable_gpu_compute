@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -1891,6 +1892,8 @@ class Store:
                 (job_id, node_id, b"" if path else blob, path, tensors, n, rank,
                  alpha, targets, step, kind, at),
             )
+            if kind == "optimizer":
+                self._retire_moments(job_id, node_id)
             self._db.commit()
 
     def _rotate(self, job_id: str, node_id: str, kind: str, step: int, path: str) -> None:
@@ -2440,24 +2443,54 @@ class Store:
 
     def _keep_moments(self, job_id: str, nodes: list[str]) -> None:
         """Each machine's newest moments become its kept ones, replacing the
-        last it had. Under the lock, before a clear deletes the rest."""
+        last it had. Under the lock, before a clear deletes the rest.
+
+        Under a name of their own: an upload is named for its stage and step,
+        and a machine rewound to that step sends it again, so a kept file left
+        under the shard's name was overwritten by it and later deleted by its
+        rotation while the kept row still named it (review, 2026-11-08).
+        """
         for node in nodes:
             cur = self._db.execute(
                 "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
                 (job_id, node)).fetchone()
             if cur is None or not cur["path"]:
                 continue
+            src = Path(cur["path"])
+            dest = src.with_name(f"{KEPT_MOMENTS}-{src.name}")
+            try:
+                os.replace(src, dest)
+            except OSError:
+                continue
             old = self._db.execute(
                 "SELECT path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
                 (job_id, node, KEPT_MOMENTS)).fetchone()
             if old is not None:
-                self._unlink_unless(old["path"], cur["path"])
+                self._unlink_unless(old["path"], str(dest))
             self._db.execute(
                 "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
                 (job_id, node, KEPT_MOMENTS))
             self._db.execute(
-                "UPDATE adapters SET kind = ? WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
-                (KEPT_MOMENTS, job_id, node))
+                "UPDATE adapters SET kind = ?, path = ? "
+                "WHERE job_id = ? AND node_id = ? AND kind = 'optimizer'",
+                (KEPT_MOMENTS, str(dest), job_id, node))
+
+    def _retire_moments(self, job_id: str, node_id: str) -> None:
+        """Drop a machine's kept moments once both its shards are at or past
+        them: a rollback reaches the older of the two at most, so nothing
+        reads kept ones from before it. Under the lock."""
+        kept = self._db.execute(
+            "SELECT step, path FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+            (job_id, node_id, KEPT_MOMENTS)).fetchone()
+        prev = self._db.execute(
+            "SELECT step FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+            (job_id, node_id, "optimizer" + PREV)).fetchone()
+        if kept is None or prev is None or int(prev["step"]) < int(kept["step"]):
+            return
+        self._db.execute(
+            "DELETE FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+            (job_id, node_id, KEPT_MOMENTS))
+        self._unlink_unless(kept["path"])
 
     def kept_moments(self, job_id: str, node_id: str) -> dict[str, Any] | None:
         """The moments a machine's last clear kept (`_keep_moments`): `step`, `path`."""
