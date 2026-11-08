@@ -62,16 +62,27 @@ class Lease:
     start: int
     end: int
     issued_at: float
+    # Positions its holder counts as read before `start`: a lease issued
+    # mid-interval is read from the resume's offset in, so it is handed out
+    # as starting `lead` earlier and holds only what the interval has left;
+    # the `lead` positions before it went back to the free list (`issue`).
+    lead: int = 0
 
     @property
     def size(self) -> int:
         return self.end - self.start
+
+    @property
+    def read_from(self) -> int:
+        """Where its holder's addressing begins: every span handed out starts here."""
+        return self.start - self.lead
 
     def as_json(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id, "group_id": self.group_id,
             "node_id": self.node_id, "epoch": self.epoch,
             "start": self.start, "end": self.end, "issued_at": self.issued_at,
+            "lead": self.lead,
         }
 
 
@@ -100,7 +111,8 @@ class Ledger:
     # ───────────────────────── issuing ─────────────────────────
 
     def issue(
-        self, job_id: str, group_id: int, node_id: str, size: int, at: float
+        self, job_id: str, group_id: int, node_id: str, size: int, at: float,
+        lead: int = 0,
     ) -> Lease:
         """The next range for this group. Reclaimed ranges first.
 
@@ -119,8 +131,11 @@ class Ledger:
                 f"[{held[0].start}, {held[0].end}) of epoch {held[0].epoch}"
             )
 
-        if self.free:
-            epoch, start, end = self.free.pop(0)
+        # A holder starting `lead` in reads nothing of a range no longer than
+        # that, so it takes the first one it can read past its lead.
+        usable = [i for i, (_, a, b) in enumerate(self.free) if b - a > lead]
+        if usable:
+            epoch, start, end = self.free.pop(usable[0])
             if end - start > size:
                 # Split, and keep the remainder at the front so a reclaimed range
                 # is drained before the cursor moves on.
@@ -137,9 +152,15 @@ class Ledger:
                 self.cursor = 0
                 self.epoch += 1
 
+        # The head a holder starting `lead` in never reads goes back first in
+        # line, for the next group to ask; the lease holds the rest.
+        lead = max(0, min(lead, end - start - 1))
+        if lead:
+            self.free.insert(0, (epoch, start, start + lead))
+            start += lead
         lease = Lease(
             job_id=job_id, group_id=group_id, node_id=node_id,
-            epoch=epoch, start=start, end=end, issued_at=at,
+            epoch=epoch, start=start, end=end, issued_at=at, lead=lead,
         )
         self.outstanding[(epoch, start)] = lease
         return lease
@@ -229,7 +250,7 @@ class Ledger:
                 job_id=str(entry["job_id"]), group_id=int(entry["group_id"]),
                 node_id=str(entry["node_id"]), epoch=int(entry["epoch"]),
                 start=int(entry["start"]), end=int(entry["end"]),
-                issued_at=float(entry["issued_at"]),
+                issued_at=float(entry["issued_at"]), lead=int(entry.get("lead", 0)),
             )
             led.outstanding[(lease.epoch, lease.start)] = lease
         return led

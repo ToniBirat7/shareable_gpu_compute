@@ -819,3 +819,20 @@ def test_a_spike_in_the_replay_after_a_rollback_rolls_back_again(tmp_path):
     job.progress.stages[node].step = 59
     _spike(q, job, node, 65)
     assert [d["rewound_to"] for d in q.rollback_spiked_groups(job)] == [60]
+
+
+def test_a_second_rollback_retires_every_window_the_trainer_steps_past(monkeypatch):
+    """The trainer is told the skip so far, and only the new part was recorded:
+    two rollbacks of 50 skipped 100 steps' windows and retired 50 (review,
+    2026-11-08)."""
+    q = JobQueue(pool())
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _rewindable(monkeypatch, 10)
+    q.note_corpus(job, {"windows": 100_000, "seed": 5})
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    _spike(q, job, node, 31)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    per_step = max(1, job.microbatches * job.batch)
+    assert q._schedules[job.job_id].done() == 100 * per_step

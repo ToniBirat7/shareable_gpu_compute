@@ -357,8 +357,10 @@ def test_a_replaced_machine_is_still_paid_for_what_it_ran(running_three_groups):
         reg.record_link("lab9", other, 25.0)
         reg.record_link(other, "lab9", 25.0)
 
+    job.group_skip[2] = 5       # a rollback the old group took (review, 2026-11-08)
     ok, why = q.replan_group(job, 2, avoid=["lab2"], resume_step=20, now=CLOCK)
     assert ok, why
+    assert 2 not in job.group_skip, "the replacement would step past windows the old one read"
     # Gone from the store too: a restart brought it back, to be paid again
     # and to count in its old group's median (review, 2026-11-08).
     restored = JobQueue(reg, store).get(job.job_id)

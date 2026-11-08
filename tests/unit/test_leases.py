@@ -447,3 +447,43 @@ def test_the_ledger_survives_an_orchestrator_restart():
 
     assert third is not None
     assert third.start == second.end, "the cursor came back at zero"
+
+
+def _read_by(q, job, reg, node, at):
+    """The positions a stage's trainer reads of its lease, by the trainer's own
+    arithmetic (`into_lease`, `skipped_into_lease` at no skip)."""
+    from daemon.scheduler import rates
+
+    a = q.assignment_for(node, reg, at=at)
+    assert a is not None and a.span_start >= 0, a
+    per_step = max(1, job.microbatches * job.batch)
+    into = rates.updates_before(max(0, a.resume_step) % job.sync_every, a.rate) * per_step
+    return a.group_id, (a.span_start + into, a.span_end)
+
+
+def test_a_whole_job_plan_mid_interval_leaves_no_position_leased_unread():
+    """A wake or a recovery resumes every group at its frozen step, mid-interval,
+    and re-plans the whole job. A group kept its lease at the rate it no longer
+    had, and a lease issued then was read from the resume's offset in: the head
+    or the tail was marked trained and nobody read it (review, 2026-11-08)."""
+    from daemon.scheduler.jobs import JobState
+
+    q, job, reg = _queue_with_corpus(windows=100_000)
+    assert job.sync_every > 0
+    first = {sp.group_id: n for n, sp in job.progress.stages.items() if sp.stage_index == 0}
+    job.group_rates[0] = 2.0
+    for n in first.values():
+        q.assignment_for(n, reg, at=300.0)
+
+    job.state = JobState.HIBERNATING
+    job.resume_step = job.sync_every + job.sync_every // 2
+    for t in (330.0, 360.0, 390.0, 400.0):
+        for n in [f"lab{i}" for i in range(4)]:
+            reg.heartbeat(n, vram_free_gb=8.0, at=t)
+    woke = q.plan(job, now=400.0, soft=True)
+    assert woke.state is JobState.PLANNED, woke.reason
+    led = q.ledger_for(job)
+    for n in sorted({n for n, sp in job.progress.stages.items() if sp.stage_index == 0}):
+        gid, read = _read_by(q, job, reg, n, 400.0)
+        [lease] = [x for x in led.outstanding.values() if x.group_id == gid]
+        assert read == (lease.start, lease.end), f"group {gid} reads {read} of {lease}"

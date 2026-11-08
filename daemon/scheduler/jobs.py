@@ -1612,6 +1612,13 @@ class JobQueue:
         # evening before was born excused at the wake, its syncs were counted
         # as missed and the job ended at the other group's last step (review,
         # 2026-11-08).
+        # And every lease, whole: each was sized at a rate just cleared and read
+        # from a boundary the new plan does not start at. Duplicate over gap,
+        # which is D25's trade (review, 2026-11-08).
+        led = self.ledger_for(job)
+        if led is not None:
+            for gid in sorted({x.group_id for x in led.outstanding.values()}):
+                self.release_lease(job, gid)
         job.excused_groups.clear()
         job.group_missed_syncs.clear()
         job.group_rates.clear()
@@ -2165,7 +2172,7 @@ class JobQueue:
                     # rather than inside `assignments_for_plan` because issuing
                     # a lease is a write, and that function is called wherever
                     # somebody wants to know the shape of a plan.
-                    lease = self.lease_for(job, a.group_id, a.node_id)
+                    lease = self.lease_for(job, a.group_id, a.node_id, start_step=a.resume_step)
                     if lease is None:
                         return a
                     # `replace` and not assignment: `Assignment` is frozen, and
@@ -2173,7 +2180,7 @@ class JobQueue:
                     # a value somebody can edit after the fact is a plan two
                     # machines can disagree about.
                     return dataclasses.replace(
-                        a, span_start=lease.start, span_end=lease.end,
+                        a, span_start=lease.read_from, span_end=lease.end,
                         span_epoch=lease.epoch,
                     )
         return None
@@ -2558,7 +2565,10 @@ class JobQueue:
             audit().warning(
                 "loss spike rollback", job_id=job.job_id, **record,
             )
-            self._skip_windows(job, group_id, checkpoint, skip_steps)
+            # The whole skip the trainer is told, not this rollback's part of
+            # it: a second rollback recorded half of what was stepped past
+            # (review, 2026-11-08).
+            self._skip_windows(job, group_id, checkpoint, job.group_skip[group_id])
         if done:
             self._persist(job)
         return done
@@ -2596,7 +2606,7 @@ class JobQueue:
                                      job.group_rates.get(group_id, 1.0)) * per_step
                 if job.sync_every > 0 else max(0, resume_step) * per_step
             )
-            lo = min(held[0].end, held[0].start + into)
+            lo = min(held[0].end, held[0].read_from + into)
             hi = min(held[0].end, lo + skip_steps * per_step)
         else:
             lo = max(0, resume_step) * per_step
@@ -2760,7 +2770,8 @@ class JobQueue:
 
     @guarded
     def lease_for(
-        self, job: Job, group_id: int, node_id: str, at: float | None = None
+        self, job: Job, group_id: int, node_id: str, at: float | None = None,
+        start_step: int = -1,
     ) -> Lease | None:
         """This group's current range of positions, issuing one if it has none.
 
@@ -2774,10 +2785,20 @@ class JobQueue:
         held = [x for x in led.outstanding.values() if x.group_id == group_id]
         if held:
             return held[0]
+        # Issued mid-interval, at a resume: the trainer reads its lease from
+        # the resume's offset in (`into_lease`), so it holds only what the
+        # interval has left and is handed out as starting that far earlier.
+        # Issued whole, its head was marked trained and nobody read it
+        # (review, 2026-11-08).
+        lead = 0
+        if job.sync_every > 0 and start_step > 0 and start_step % job.sync_every:
+            lead = rates.updates_before(
+                start_step % job.sync_every, job.group_rates.get(group_id, 1.0),
+            ) * max(1, job.microbatches * job.batch)
         try:
             lease = led.issue(
                 job.job_id, group_id, node_id, self.interval_windows(job, group_id),
-                time.time() if at is None else at,
+                time.time() if at is None else at, lead=lead,
             )
         except LeaseError as exc:
             log.error(
@@ -4364,6 +4385,9 @@ class JobQueue:
             self.store.delete_stages(job.job_id, sorted(set(before) - set(after)))
 
         job.group_resume[group_id] = resume_step
+        # The old group's rollback skip is no offset for its replacement, which
+        # reads the lease from the boundary (review, 2026-11-08).
+        self._forget_skip(job, group_id)
         job.group_restarts[group_id] = job.group_restarts.get(group_id, 0) + 1
         # Its shards belong to a stage set that no longer exists and to a layer
         # split that may have moved. The other groups' shards are untouched,

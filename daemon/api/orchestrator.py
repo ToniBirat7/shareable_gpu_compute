@@ -2816,7 +2816,7 @@ def download_sync(
         headers["x-dscp-rate"] = str(_jobs.rate_of(job, gid))
         lease = _jobs.lease_for(job, gid, node_id)
         if lease is not None:
-            headers["x-dscp-span-start"] = str(lease.start)
+            headers["x-dscp-span-start"] = str(lease.read_from)
             headers["x-dscp-span-end"] = str(lease.end)
             headers["x-dscp-span-epoch"] = str(lease.epoch)
 
@@ -2980,7 +2980,7 @@ def peer_served(job_id: str, outer_step: int, request: Request, node_id: str) ->
             served["rate"] = _jobs.rate_of(job, gid)
             lease = _jobs.lease_for(job, gid, node_id)
             if lease is not None:
-                served["span"] = [lease.start, lease.end, lease.epoch]
+                served["span"] = [lease.read_from, lease.end, lease.epoch]
     return Response(content=json.dumps(served), media_type="application/json")
 
 
@@ -3864,7 +3864,7 @@ def fetch_span(
                     lease = _jobs.lease_for(job, gid, node)
                     if lease is None:
                         return told("whole")
-                    start, end, epoch = lease.start, lease.end, lease.epoch
+                    start, end, epoch = lease.read_from, lease.end, lease.epoch
                 # A span that is most of the corpus saves nothing and is built in memory.
                 if (end - start) * 2 > corpus.windows(width):
                     return told("whole")

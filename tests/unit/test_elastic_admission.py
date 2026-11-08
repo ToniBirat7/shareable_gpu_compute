@@ -615,8 +615,10 @@ def test_the_dispatcher_takes_back_the_lease_of_a_group_a_new_plan_does_not_have
     assert job.state is JobState.RUNNING
     Dispatcher(reg, q).tick(now=CLOCK + 120.0)
     led = q.ledger_for(job)
-    assert {x.group_id for x in led.outstanding.values()} == {0}
-    assert (lost.epoch, lost.start, lost.end) in set(led.free)
+    # No group the new plan lacks holds one; a whole-job plan gives every
+    # lease back, to be issued again at the step each group resumes at.
+    assert {x.group_id for x in led.outstanding.values()} <= set(q.groups(job))
+    assert any(e == lost.epoch and a <= lost.start and lost.end <= b for e, a, b in led.free)
 
 
 def test_a_lease_whose_group_still_reports_is_kept_past_the_timeout(running_two_groups):
