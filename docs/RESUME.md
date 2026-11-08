@@ -1,10 +1,20 @@
-# Where we stopped: 2026-11-08 night
+# Where we stopped: 2026-11-09 early morning
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
+
+**Overnight 2026-11-08 to 09: nine review areas, eight stacked branches, nothing merged yet.**
+Master is still `8e48d84b`.
+Each branch sits on the one before it, and `claude/ui` (worktree `claude-wt/ui`) holds them all: `claude/backlog-1` (D48 to D53) < `claude/auth` (D54 to D57) < `claude/succession` (D58 to D65) < `claude/handover-done` (D37 done proof, T19 to T22) < `claude/serving` (I23 to I25) < `claude/planner` (D66 to D75, I26 to I28, T23) < `claude/accounting` (D76 to D78, T24 to T26) < `claude/ui` (U46, U47, S26 to S28).
+Each row in `BACKLOG.md` names its commit and the test that failed first.
+The worst of the night: a worker set its own pay (D76), a stranger on the data port could end or hold a stage before the handshake (D74), a Tier 2 laptop could read private jobs' data and rule on spot-checks (D54 to D57), a laptop's strings reached the operator's terminal as escape sequences (U46), and the installer's Python signature check could be answered by a planted `hashlib.py` (S26).
+Checked by harness: every branch up to `claude/handover-done` passed `netns_pilot` 13 of 13 with no 500, the takeover 7 of 7 and its chaos scenarios; `serve_check` 5 of 5 on `claude/serving`; `claude/planner` at `2a9f7020` passed the pilot 13 of 13, the takeover and chaos 5 (chaos 8 and the pipeline pair were running); `claude/accounting` passed `verify.sh --fast` 16 of 16 and its pilot was queued (`dscp/acct-pilot.sh`, summaries under `dscp/tmp/*-pilot/summary.log`); `claude/ui` passed pytest 2485, cargo 298, Windows and macOS cross-lint, `test_install.sh` 30 of 30 and the pages 66 of 66.
+Next: when `acct-pilot` is green, run a pilot on `claude/ui`, merge `claude/ui` into master, `verify.sh --fast`, push, and CI on the Windows and macOS runners.
+Open from the reviews: D79 (link keys per boundary, made by the coordinator), D81 and D82 (with D20), T27 (pin a Hub dataset's revision), T28 (the first interval trained twice), S29 (the Windows installer's replace), and the owner's rows under *Decisions worth revisiting*, including D62 and rollback through align (S23).
+`/` is at about 2 GB free: what grows there is other projects' (`~/.cache/pa-sakha`, the shared uv cache, JobPilot's build cache), not DSCP's.
 
 
 **0.12.11 is built, signed and verified, not yet public** (tag `v0.12.11` at `1ea03518`; `dist/` and `dscp/releases/v0.12.11` on New Volume; `verify.sh --fast` 12 of 12; carries W30, I21, I22, uplink placement and the Mac fixes).
