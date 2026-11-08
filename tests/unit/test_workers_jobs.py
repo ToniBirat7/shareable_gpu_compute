@@ -449,6 +449,10 @@ def test_a_plan_over_unmeasured_links_says_so():
 @pytest.mark.parametrize(("gpu", "dtype", "warned"), [
     ("NVIDIA GeForce GTX 1650 Ti", "float16", True),
     ("NVIDIA GeForce GTX 1660 SUPER", "float16", True),
+    ("NVIDIA GeForce GTX 1660Ti", "float16", True),
+    ("NVIDIA GeForce MX450", "float16", True),
+    ("NVIDIA GeForce MX550", "float16", True),
+    ("NVIDIA GeForce RTX 2060", "float16", False),
     ("NVIDIA GeForce GTX 1650 Ti", "bfloat16", False),
     ("NVIDIA GeForce RTX 3060 Laptop GPU", "float16", False),
 ])
@@ -462,7 +466,11 @@ def test_float16_on_a_card_with_no_tensor_cores_is_warned_of(gpu, dtype, warned)
     t = populate(reg, [dataclasses.replace(lab(i), gpu_name=gpu) for i in range(4)])
     all_links(reg)
     q = JobQueue(reg)
-    job = q.plan(q.submit("m", model(), dtype=dtype), now=t)
+    job = q.submit("m", model(), dtype=dtype)
+    # A dry run says what the submission will (review, 2026-11-09).
+    told = [w for w in q.preview(job, now=t)["warnings"] if "tensor cores" in w]
+    assert bool(told) is warned, told
+    job = q.plan(job, now=t)
     assert job.state is JobState.PLANNED, job.reason
     said = [w for w in job.warnings if "tensor cores" in w]
     assert bool(said) is warned, job.warnings

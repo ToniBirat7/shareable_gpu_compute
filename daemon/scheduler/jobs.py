@@ -651,8 +651,10 @@ def _as_its_tensors_say(path: Path, rank: int, targets: str) -> tuple[int, str]:
     return ranks.pop(), ",".join(held)
 
 
-# The Turing cards cut without tensor cores (TU116, TU117). D99.
-_NO_TENSOR_CORES = re.compile(r"\bGTX 16\d\d\b")
+# The Turing cards cut without tensor cores, by the names nvidia-smi gives
+# them: the GTX 16-series (TU116, TU117, measured on node-b) and the laptop
+# MX450 and MX550 (TU117, the same die). D99.
+_NO_TENSOR_CORES = re.compile(r"\bGTX 16\d\d|\bMX[45]50\b")
 
 
 def _unpinned_hub_dataset(job: Job) -> str:
@@ -1158,13 +1160,15 @@ class JobQueue:
         return credit_own_footprint(job, peers)
 
     @guarded
-    def _slow_half_precision(self, plan: Plan) -> list[str]:
-        """One line per GTX 16-series card in `plan`: it has no tensor cores,
-        and its float16 matmuls ran at a quarter of bfloat16's speed on node-b
+    def _slow_half_precision(self, job: Job, plan: Plan) -> list[str]:
+        """For a float16 job, one line per card in `plan` with no tensor cores,
+        whose float16 matmuls ran at a quarter of bfloat16's speed on node-b
         (0.42 against 1.65 TFLOPS; a pipeline step 39.3 s against 11.0, D99).
         The name is the test because the compute capability is not one: an RTX
         20-series card is sm_75 too, and has them."""
-        said = []
+        said: list[str] = []
+        if job.dtype != "float16":
+            return said
         for node in dict.fromkeys(_plan_nodes(plan)):
             rep = self.registry.report(node)
             gpu = rep.gpu_name if rep is not None else ""
@@ -1421,7 +1425,7 @@ class JobQueue:
         ]
         try:
             plan = self._solve(job, peers)
-            warnings = list(plan.warnings)
+            warnings = [*plan.warnings, *self._slow_half_precision(job, plan)]
         except TopologyError as exc:
             try:
                 plan = self._solve(job, [
@@ -1433,10 +1437,12 @@ class JobQueue:
                 if waits is not None:
                     reason, said, later = waits
                     return {"fits": True, "waits": True, "reason": reason, "problem": said,
-                            "plan": later, "warnings": list(later.warnings), "credits": owed}
+                            "plan": later, "credits": owed,
+                            "warnings": [*later.warnings, *self._slow_half_precision(job, later)]}
                 return no(f"nothing left that can hold this job: {anchor_exc}",
                           _said(anchor_exc), owed)
-            warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}"]
+            warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}",
+                        *self._slow_half_precision(job, plan)]
         else:
             short, said = self._disk_shortfall(job, plan)
             if short:
@@ -1662,8 +1668,7 @@ class JobQueue:
                 f"{unpinned} names no revision, so machines that build it on different "
                 f"days may train on different data; name a revision to pin it"
             )
-        if job.dtype == "float16":
-            warnings.extend(self._slow_half_precision(plan))
+        warnings.extend(self._slow_half_precision(job, plan))
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)
