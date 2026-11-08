@@ -728,3 +728,58 @@ def test_a_group_of_one_stage_has_no_link_to_be_unmeasured():
     assert two.has_unmeasured_links
     assert math.isinf(two.slowest_boundary_seconds())
 
+
+
+def test_a_pinned_plan_with_a_machine_that_holds_no_layer_is_refused_not_crashed():
+    """Dividing by a stage's capacity of zero raised `ZeroDivisionError` past
+    the depth search: the submission failed with a 500, and the job, left
+    queued, raised on every dispatcher pass after it (review, 2026-11-08)."""
+    peers = [Peer("s", 1, 8.0, 12.7), Peer("l1", 2, 4.0, 12.7), Peer("l2", 2, 4.0, 12.7),
+             Peer("l3", 2, 4.0, 12.7), Peer("t", 2, 1.0, 12.7)]
+    model = uniform_model(12, 1.4, lm_head_bytes=int(0.5 * GB))
+    try:
+        plan = solve(peers, fast_links(peers), model, submitter_id="s", pinned_first_k=1)
+    except TopologyError:
+        return
+    assert sum(st.layer_end - st.layer_start for st in plan.groups[0].stages) == 12
+
+
+def test_machines_that_cannot_hold_a_layer_do_not_sink_a_plan_that_fits():
+    """Every machine was packed into some group, so two cards that cannot
+    hold one layer made a pool that fits the job on two good machines refuse
+    it at every depth (review, 2026-11-08)."""
+    good = [Peer("a", 1, 8.0, 12.7), Peer("b", 1, 8.0, 12.7)]
+    weak = [Peer("c", 1, 1.0, 12.7), Peer("d", 1, 1.0, 12.7)]
+    model = uniform_model(12, 1.0)
+    alone = solve(good, fast_links(good), model)
+    peers = good + weak
+    plan = solve(peers, fast_links(peers), model)
+    assert {s.node_id for g in plan.groups for s in g.stages} == {"a", "b"}
+    assert plan.stages_per_group == alone.stages_per_group
+
+
+def test_the_pin_goes_where_the_submitter_is():
+    """It went on group 0's first machine: here machine A held the first two
+    layers and the submitter, in group 1, held none pinned (review,
+    2026-11-08)."""
+    peers = [Peer("A", 1, 10.0, 12.7), Peer("B", 1, 9.0, 12.7), Peer("C", 1, 8.0, 12.7),
+             Peer("S", 1, 7.0, 12.7)]
+    plan = solve(peers, fast_links(peers), uniform_model(8, 1.0),
+                 submitter_id="S", pinned_first_k=2)
+    for g in plan.groups:
+        first = g.stages[0]
+        if first.node_id == "S":
+            assert (first.layer_start, first.layer_end) == (0, 2)
+        else:
+            assert "S" not in {s.node_id for s in g.stages}
+    assert "S" in {s.node_id for g in plan.groups for s in g.stages}
+
+
+def test_the_boundary_time_shown_is_for_a_micro_batch():
+    """Sized at batch 1 and two bytes, it was two to four times too short for
+    a batch of four or a float32 job (review, 2026-11-08)."""
+    peers = pool(2, vram=4.0)
+    m = uniform_model(16, 0.4)
+    one = solve(peers, fast_links(peers), m, seq_len=512, batch=1)
+    four = solve(peers, fast_links(peers), m, seq_len=512, batch=4)
+    assert four.activation_bytes == 4 * one.activation_bytes

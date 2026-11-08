@@ -211,6 +211,62 @@ def test_one_bad_job_does_not_stop_the_loop_seeing_the_others():
     assert d.tick(now=300.0) is not None
 
 
+def test_a_job_that_raises_leaves_the_jobs_after_it_tended():
+    """A planner crash on one job (a `ZeroDivisionError` on a pinned plan)
+    raised out of the pass, and every job after it in the list went untended
+    on every tick (review, 2026-11-08)."""
+    reg, ids = pool(upto=300.0)
+    q = JobQueue(reg)
+    bad, good = q.submit("m", model()), q.submit("m", model())
+    for j in (bad, good):
+        q.admit(j, now=300.0)
+    planning = q.plan
+
+    def plan(job, **kw):
+        if job is bad:
+            raise ZeroDivisionError("float division by zero")
+        return planning(job, **kw)
+
+    q.plan = plan  # type: ignore[method-assign]
+    report = Dispatcher(reg, q).tick(now=300.0)
+    assert report.planned == [good.job_id]
+
+
+def test_a_job_planned_on_tier_1_alone_still_syncs_its_groups():
+    """The Tier 1 fallback returned before the sync was set: two groups on
+    four lab machines trained apart with `sync_every == 0`, and the job could
+    never take a group on (review, 2026-11-08)."""
+    from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY
+    from daemon.scheduler.topology import TopologyError
+
+    reg, ids = pool(4, upto=300.0)
+    laptops = [f"laptop{i}" for i in range(4)]
+    for i, node in enumerate(laptops):
+        reg.register(WorkerReport(node_id=node, tier=2, vram_free_gb=1.0, tflops=12.7,
+                                  host=f"192.168.10.{40 + i}"), at=0.0)
+    beat(reg, laptops, 300.0)
+    everyone = ids + laptops
+    for a in everyone:
+        for b in everyone:
+            if a != b:
+                reg.record_link(a, b, 25.0)
+    q = JobQueue(reg)
+    fast_enough = q._fast_enough
+
+    def wide_pool_fails(job, peers, *a, **kw):
+        # However the wider pool fails, the fallback is what is under test.
+        if any(p.node_id.startswith("laptop") for p in peers):
+            raise TopologyError("the wider pool cannot hold this job")
+        return fast_enough(job, peers, *a, **kw)
+
+    q._fast_enough = wide_pool_fails  # type: ignore[method-assign]
+    job = q.plan(q.submit("m", model(12, 1.0)), now=300.0)
+    assert job.state is JobState.PLANNED
+    assert any("Tier 1 alone" in w for w in job.warnings), job.warnings
+    assert job.plan.num_groups > 1
+    assert job.sync_every == DEFAULT_SYNC_EVERY
+
+
 # ───────────────────────── recovery (D13) ─────────────────────────
 
 

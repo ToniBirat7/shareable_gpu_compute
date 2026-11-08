@@ -298,3 +298,32 @@ def test_an_unprobed_pool_orders_exactly_as_it_did():
     }
     assert _order_by_link(members, links, {}) == _order_by_link(members, links, None)
     assert _order_by_link(members, links) == _order_by_link(members, links, {})
+
+
+def test_planning_a_job_hands_the_planner_the_ports_measured_closed(monkeypatch):
+    """`JobQueue` never passed the measured ports to the planner, so every
+    boundary was taken to be openable when it ordered a group, and #34 reached
+    only `_link_owners`: a stage could be placed across a boundary closed both
+    ways and hang on connect (review, 2026-11-08)."""
+    from daemon.scheduler import jobs
+    from daemon.scheduler.jobs import JobQueue, JobState
+    from daemon.scheduler.topology import ModelProfile
+
+    reg = WorkerRegistry()
+    for n in ("node-a", "node-b"):
+        reg.register(report(n), at=0.0)
+        reg.heartbeat(n, at=30.0)
+    reg.record_port("node-a", "node-b", BASE, ok=False)
+    seen: list[object] = []
+    real = jobs.solve
+
+    def spy(*args, **kw):
+        seen.append(kw.get("ports"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(jobs, "solve", spy)
+    model = ModelProfile(name="m", hidden_size=2048, per_layer_bytes=(int(1e9),) * 4,
+                         per_layer_kv_bytes=(0,) * 4, embedding_bytes=0, lm_head_bytes=0)
+    q = JobQueue(reg)
+    assert q.plan(q.submit("m", model), now=30.0).state is JobState.PLANNED
+    assert seen and all(p == reg.ports() for p in seen), seen

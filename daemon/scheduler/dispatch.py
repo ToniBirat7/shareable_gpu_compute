@@ -483,33 +483,13 @@ class Dispatcher:
             self._quiet_since.pop(node, None)
 
         for job in self.queue.all():
-            if job.state in (JobState.REJECTED, JobState.DONE, JobState.FAILED):
-                continue
-
-            if job.state in (JobState.QUEUED, JobState.ADMITTED):
-                # Admission may still refuse it, and that is a real answer, not
-                # a reason to keep the job around hoping for volunteers (D16).
-                if self.queue.plan(job, now=t).state is JobState.PLANNED:
-                    report.planned.append(job.job_id)
-                continue
-
-            if job.state is JobState.PLANNED:
-                self._tend_planned(job, live, t, report)
-                continue
-
-            if job.state is JobState.HIBERNATING:
-                # The only state with no clock in it. Nothing here can fail a
-                # job, spend a restart, or condemn a machine; the one question
-                # is whether the pool can hold it again yet.
-                self._tend_hibernating(job, live, t, report)
-                continue
-
-            if job.state is JobState.DRAINING:
-                self._tend_draining(job, live, t, report, excused)
-                continue
-
-            if job.state is JobState.RUNNING:
-                self._tend_running(job, live, t, report, excused)
+            # One job that raises is that job's problem: unguarded, every job
+            # after it in the list went untended on every pass, no stall
+            # found and no wake (review, 2026-11-08).
+            try:
+                self._tend(job, live, t, report, excused)
+            except Exception:  # noqa: BLE001 - logged, and the others are tended
+                log.error("a job could not be tended", job_id=job.job_id, exc_info=True)
 
         self.ticks += 1
         self.last_tick_at = time.monotonic()
@@ -585,6 +565,38 @@ class Dispatcher:
                 "could not record the session change",
                 node_id=node_id, why=f"{type(exc).__name__}: {exc}",
             )
+
+    def _tend(
+        self, job: Job, live: set[str], t: float, report: DispatchReport, excused: set[str],
+    ) -> None:
+        """One job's part of a pass."""
+        if job.state in (JobState.REJECTED, JobState.DONE, JobState.FAILED):
+            return
+
+        if job.state in (JobState.QUEUED, JobState.ADMITTED):
+            # Admission may still refuse it, and that is a real answer, not
+            # a reason to keep the job around hoping for volunteers (D16).
+            if self.queue.plan(job, now=t).state is JobState.PLANNED:
+                report.planned.append(job.job_id)
+            return
+
+        if job.state is JobState.PLANNED:
+            self._tend_planned(job, live, t, report)
+            return
+
+        if job.state is JobState.HIBERNATING:
+            # The only state with no clock in it. Nothing here can fail a
+            # job, spend a restart, or condemn a machine; the one question
+            # is whether the pool can hold it again yet.
+            self._tend_hibernating(job, live, t, report)
+            return
+
+        if job.state is JobState.DRAINING:
+            self._tend_draining(job, live, t, report, excused)
+            return
+
+        if job.state is JobState.RUNNING:
+            self._tend_running(job, live, t, report, excused)
 
     def _tend_planned(
         self, job: Job, live: set[str], t: float, report: DispatchReport

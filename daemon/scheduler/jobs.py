@@ -1023,6 +1023,10 @@ class JobQueue:
             peers,
             self.registry.links(),
             job.profile,
+            # The ports measured closed: without them every boundary was taken
+            # to be openable, and a stage was placed across one that is not
+            # and hung on connect (#34, review, 2026-11-08).
+            ports=self.registry.ports(),
             seq_len=job.seq_len,
             submitter_id=job.submitter_id,
             pinned_first_k=job.pinned_first_k,
@@ -1473,6 +1477,7 @@ class JobQueue:
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
             if p.node_id not in avoid and p.node_id not in held
         ]
+        alone = ""
         try:
             plan, slow = self._fast_enough(
                 job, peers, lambda some: self._solve(job, some), keep_slow=True,
@@ -1485,10 +1490,10 @@ class JobQueue:
             # rather than assumed, because letting the solver's exception escape
             # turns a pool that got smaller into a 500.
             try:
-                fallback = self._solve(job, [
+                plan, slow = self._fast_enough(job, [
                     p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
                     if p.node_id not in avoid and p.node_id not in held
-                ])
+                ], lambda some: self._solve(job, some), keep_slow=True)
             except TopologyError as anchor_exc:
                 waits = self._waits_for(job, now, avoid, held)
                 if waits is not None:
@@ -1498,21 +1503,17 @@ class JobQueue:
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,
                     _said(anchor_exc),
                 )
-            job.state = JobState.PLANNED
-            readings = self._checkpoint_readings(job)
-            self._settle_outgoing(job)
-            job.plan = fallback
-            self._size_checkpoints(job, fallback, readings)
-            job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
-            self._no_longer_waiting(job)
-            self._register_stages(job)
+            # And from here the same as any plan: it returned early, so a job
+            # planned this way got no outer sync between its groups, could
+            # never grow, and was not checked for the disk a pre-train's
+            # weights need here (review, 2026-11-08).
+            alone = f"planned on Tier 1 alone: {exc}"
             log.warning(
                 "job planned on Tier 1 alone",
                 job_id=job.job_id, why=str(exc),
-                groups=fallback.num_groups, stages_per_group=fallback.stages_per_group,
-                nodes=_plan_nodes(fallback),
+                groups=plan.num_groups, stages_per_group=plan.stages_per_group,
+                nodes=_plan_nodes(plan),
             )
-            return job
 
         short, said = self._disk_shortfall(job, plan)
         if short:
@@ -1551,6 +1552,8 @@ class JobQueue:
                 "the boundary time for this plan is unknown, not zero"
             )
         warnings.extend(f"left out: {s.said(n)}" for n, s in sorted(slow.items()))
+        if alone:
+            warnings.append(alone)
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)
@@ -4350,6 +4353,11 @@ class JobQueue:
                 some,
                 self.registry.links(),
                 job.profile,
+                ports=self.registry.ports(),
+                # Group 0 keeps the submitter's pin when it is the one replaced
+                # (D12); a replacement planned without it dropped the pin.
+                submitter_id=job.submitter_id if group_id == 0 else None,
+                pinned_first_k=job.pinned_first_k if group_id == 0 else 0,
                 seq_len=job.seq_len,
                 max_groups=1,
                 batch=job.batch,
@@ -4487,6 +4495,7 @@ class JobQueue:
                 some,
                 self.registry.links(),
                 job.profile,
+                ports=self.registry.ports(),
                 seq_len=job.seq_len,
                 max_groups=1,
                 batch=job.batch,

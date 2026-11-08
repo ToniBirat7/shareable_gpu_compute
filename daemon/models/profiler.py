@@ -402,8 +402,18 @@ def profile_config(
     # it: the stored tensors are projection outputs, and a projection is
     # `heads * head_dim` wide however wide the residual stream is.
     attn_width = heads * hd
+    # A routed token passes through `num_experts_per_tok` experts and the shared
+    # one, and each keeps its own intermediate activations for the backward:
+    # Mixtral stores two MLPs' worth per token, Qwen2-MoE four small ones plus
+    # one as wide as a dense MLP. One charge covers every layer, so a model
+    # mixing dense and routed layers is charged the wider of the two.
+    act_inter = inter
+    if n_experts:
+        top_k = cfg.get("num_experts_per_tok")
+        routed = (top_k if isinstance(top_k, int) and top_k > 0 else 1) * expert_inter + shared_inter
+        act_inter = max(routed, inter) if dense_layers else routed
     act_per_token = int(
-        (ACT_ATTENTION_TERMS * attn_width + ACT_INTERMEDIATE_TERMS * inter) * cb
+        (ACT_ATTENTION_TERMS * attn_width + ACT_INTERMEDIATE_TERMS * act_inter) * cb
     )
     # Logits are `tokens x vocab`, and they are the largest single tensor in the
     # run - the reason the last stage is not interchangeable with the first.
