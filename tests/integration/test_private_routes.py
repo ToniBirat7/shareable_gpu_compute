@@ -261,3 +261,32 @@ async def test_what_a_laptop_says_about_itself_is_bounded_and_printable(client):
     orch._jobs.get(job).progress.accept(stage, {"event": "error", "error": "\x1b[2J" + "e" * 10_000})
     said = orch._jobs.get(job).progress.stages[stage].error
     assert "\x1b" not in said and len(said) <= 2000
+
+
+async def test_each_boundary_has_a_key_only_its_two_ends_are_given(client):
+    """Every stage was sent the pool's data-plane key and derived its link
+    token from it, so any enrolled laptop, holding a stage of any job, could
+    derive every other job's tokens and be a private job's peer (D79, wire
+    review, 2026-11-08)."""
+    from daemon.api import auth
+
+    tokens: dict[str, str] = {}
+    for i in range(2):
+        r = await client.post("/api/v1/workers/register", json={
+            "node_id": f"lab{i}", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+            "tflops": 12.7, "gpu_name": "RTX 3060", "host": f"10.0.0.{i + 1}",
+        }, headers=bearer(SECRET))
+        assert r.status_code == 200, r.text
+        tokens[f"lab{i}"] = r.json()["token"]
+    config = json.loads((CONFIG.parent / "qwen3-8b.json").read_text())
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": "Qwen3-8B", "config": config, "seq_len": 256, "dtype": "bfloat16",
+    }, headers=bearer(OPERATOR))
+    assert r.status_code == 200 and r.json()["plan"]["stages_per_group"] == 2, r.text
+    got = {n: (await client.get(f"/api/v1/workers/{n}/assignment", headers=bearer(t))).json()
+           for n, t in tokens.items()}
+    first, second = sorted(got.values(), key=lambda a: a["stage_index"])
+    assert first["link_down"] and first["link_down"] == second["link_up"]
+    assert not first["link_up"] and not second["link_down"]
+    pool_key = auth.data_plane_secret()
+    assert pool_key and all(pool_key not in json.dumps(a) for a in got.values())

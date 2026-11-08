@@ -3854,14 +3854,16 @@ fn launch_eval(
     Ok(())
 }
 
-/// Give the trainer the secret its data-plane token is derived from, in its
-/// environment rather than on its command line (W2): any user on a shared lab
-/// machine reads every process's `/proc/<pid>/cmdline`, and from the secret
-/// derives the token of every group and can be a stage. A process's
-/// environment is readable by its own user only.
-fn hand_data_plane_key(cmd: &mut Command, secret: &str) {
-    if !secret.is_empty() {
-        cmd.env("DSCP_JOB_SECRET", secret);
+/// Give the trainer its boundaries' tokens, in its environment rather than on
+/// its command line (W2): any user on a shared lab machine reads every
+/// process's `/proc/<pid>/cmdline`. A process's environment is readable by its
+/// own user only. Each token is one boundary's, made by the coordinator for
+/// the two machines at its ends (D79).
+fn hand_link_keys(cmd: &mut Command, up: &str, down: &str) {
+    for (name, key) in [("DSCP_LINK_UP", up), ("DSCP_LINK_DOWN", down)] {
+        if !key.is_empty() {
+            cmd.env(name, key);
+        }
     }
 }
 
@@ -3973,7 +3975,7 @@ fn trainer_command(
     if a.holds_head {
         cmd.arg("--holds-head");
     }
-    hand_data_plane_key(&mut cmd, &a.job_secret);
+    hand_link_keys(&mut cmd, &a.link_up, &a.link_down);
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }
@@ -6127,17 +6129,23 @@ mod tests {
     }
 
     #[test]
-    fn the_data_plane_key_is_never_on_the_trainers_command_line() {
+    fn the_link_keys_are_never_on_the_trainers_command_line() {
         let mut cmd = Command::new("python3");
         cmd.arg("trainer.py");
-        hand_data_plane_key(&mut cmd, "s3cret");
-        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("s3cret")));
+        hand_link_keys(&mut cmd, "up-key", "down-key");
+        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("-key")));
         let env: Vec<_> = cmd.get_envs().collect();
-        assert_eq!(env, [(std::ffi::OsStr::new("DSCP_JOB_SECRET"), Some(std::ffi::OsStr::new("s3cret")))]);
+        assert_eq!(
+            env,
+            [
+                (std::ffi::OsStr::new("DSCP_LINK_DOWN"), Some(std::ffi::OsStr::new("down-key"))),
+                (std::ffi::OsStr::new("DSCP_LINK_UP"), Some(std::ffi::OsStr::new("up-key"))),
+            ]
+        );
 
-        let mut none = Command::new("python3");
-        hand_data_plane_key(&mut none, "");
-        assert_eq!(none.get_envs().count(), 0);
+        let mut first = Command::new("python3");
+        hand_link_keys(&mut first, "", "down-key");
+        assert_eq!(first.get_envs().count(), 1);
     }
 
     #[test]

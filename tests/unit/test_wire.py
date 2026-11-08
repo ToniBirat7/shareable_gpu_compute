@@ -606,3 +606,20 @@ def test_a_handshake_trickled_a_byte_at_a_time_ends_at_its_deadline():
     a.close()
     b.close()
     assert took < 2.0, f"a 1 s handshake lasted {took:.1f} s"
+
+
+def test_a_link_key_names_its_boundary_and_both_its_ends():
+    """One pool-wide key was sent to every stage of every job, and each derived
+    its group's token from it: any enrolled machine could be any boundary's
+    peer, a private job's included (D79). A boundary's key is the coordinator's
+    to make, for the two machines at its ends."""
+    from daemon.net.wire import link_key
+
+    k = link_key("pool", "job1", 0, 1, "lab0", "lab1")
+    assert k == link_key("pool", "job1", 0, 1, "lab0", "lab1")
+    for other in (link_key("pool", "job1", 0, 2, "lab0", "lab1"),
+                  link_key("pool", "job1", 1, 1, "lab0", "lab1"),
+                  link_key("pool", "job2", 0, 1, "lab0", "lab1"),
+                  link_key("pool", "job1", 0, 1, "laptop", "lab1"),
+                  link_key("other", "job1", 0, 1, "lab0", "lab1")):
+        assert other != k

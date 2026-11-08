@@ -455,10 +455,14 @@ pub struct Assignment {
     /// not would be averaged in at a different point in their schedule.
     #[serde(default)]
     pub sync_every: u32,
-    /// What both ends of this job's boundaries derive their handshake from.
-    /// Empty on an open pool, which leaves the sockets as they were.
+    /// The tokens this stage's two boundaries handshake with (D79): made by
+    /// the coordinator for the two machines at each boundary, so nothing here
+    /// derives another boundary's. Empty on an open pool, and for the end a
+    /// stage does not have.
     #[serde(default)]
-    pub job_secret: String,
+    pub link_up: String,
+    #[serde(default)]
+    pub link_down: String,
     #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]

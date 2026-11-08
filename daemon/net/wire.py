@@ -477,6 +477,24 @@ def job_token(secret: str, job_id: str, group_id: int) -> str:
     return hmac.new(secret.encode(), f"{job_id}:{group_id}".encode(), sha256).hexdigest()
 
 
+def link_key(pool_key: str, job_id: str, group_id: int, boundary: int,
+             upstream: str, downstream: str) -> str:
+    """The token one boundary's two ends handshake with, made by the coordinator.
+
+    `job_token` is derived from a key every stage holds, so any enrolled
+    machine holding a stage of any job could derive every other job's tokens
+    and be a private job's peer (D79, wire review, 2026-11-08). This one names
+    the boundary and the two machines at its ends, and the coordinator sends it
+    to those two only: a stage restarted on the same machines gets the same
+    key, and nobody else gets it at all.
+    """
+    import hmac
+    from hashlib import sha256
+
+    said = f"dscp-link:{job_id}:{group_id}:{boundary}:{upstream}:{downstream}".encode()
+    return hmac.new(pool_key.encode(), said, sha256).hexdigest()
+
+
 def _proof(token: str, role: str, dialler: str, listener: str) -> str:
     """`dialler` and `listener` are each end's nonce and, after a colon, the
     key it offered or nothing. The offer is under the MAC so that nobody in

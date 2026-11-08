@@ -64,7 +64,7 @@ from daemon.models.boundary import (  # noqa: E402
 from daemon.models.manifest import positional  # noqa: E402
 from daemon.net import codec, paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
-from daemon.net.wire import job_token, mark_interactive  # noqa: E402
+from daemon.net.wire import mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 from daemon.scheduler import rates  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
@@ -3190,14 +3190,13 @@ def train(args, device: torch.device) -> int:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
 
-    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
-    if not token:
-        note("  data plane is unauthenticated: no DSCP_JOB_SECRET, so any host that "
+    if not (args.link_up or args.link_down) and args.total_stages > 1:
+        note("  data plane is unauthenticated: no link keys, so any host that "
              "reaches the port can be a stage")
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}", side="upstream")
+                   args.link_up, args.job_id, f"stage{args.stage_idx}", side="upstream")
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}", side="downstream")
+                     args.link_down, args.job_id, f"stage{args.stage_idx}", side="downstream")
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
     if not last and down is None:
@@ -3920,12 +3919,11 @@ def generate(args: Any, device: torch.device) -> int:
          total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
          mode="generate", prompts=len(mine), device=str(device.type))
 
-    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}", side="upstream",
+                   args.link_up, args.job_id, f"stage{args.stage_idx}", side="upstream",
                    interactive=True)
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}", side="downstream",
+                     args.link_down, args.job_id, f"stage{args.stage_idx}", side="downstream",
                      interactive=True)
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
@@ -4386,12 +4384,13 @@ def settle_mode(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 def main() -> int:
     ap = build_parser()
     args = ap.parse_args()
-    # The secret this job's data-plane token is derived from. In the environment,
-    # which only this user can read, never on the command line, which every
-    # user on the machine can (W2); taken out of it so nothing this starts
-    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
-    # port first is the upstream stage.
-    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
+    # This stage's two boundaries' tokens (D79). In the environment, which only
+    # this user can read, never on the command line, which every user on the
+    # machine can (W2); taken out of it so nothing this starts inherits them.
+    # Empty leaves the sockets unauthenticated: whoever reaches the port first
+    # is the upstream stage.
+    args.link_up = os.environ.pop("DSCP_LINK_UP", "")
+    args.link_down = os.environ.pop("DSCP_LINK_DOWN", "")
 
     settle_mode(ap, args)
 

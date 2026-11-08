@@ -76,7 +76,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
-from daemon.net.wire import MAX_FRAME
+from daemon.net.wire import MAX_FRAME, link_key
 from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -1210,12 +1210,30 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
-        # What both ends of this job's boundaries derive their handshake from.
-        # Sent only to a worker that has already proved which node it is, and
-        # only for a stage it actually holds - which is what the check above
-        # this line establishes. Empty on an open pool.
-        "job_secret": auth.data_plane_secret(),
+        # D79. The token each of this stage's two boundaries handshakes with,
+        # and nothing a third machine could derive one from. Sent only to a
+        # worker that has proved which node it is, for a stage it holds. Empty
+        # on an open pool, and for the end a stage does not have.
+        **dict(zip(("link_up", "link_down"), _link_keys(a), strict=True)),
     }
+
+
+def _link_keys(a: Any) -> tuple[str, str]:
+    """The keys of the boundaries before and after `a`'s stage (D79)."""
+    pool_key = auth.data_plane_secret()
+    job = _jobs.get(a.job_id)
+    group = next((g for g in job.plan.groups if g.group_id == a.group_id), None) \
+        if pool_key and job is not None and job.plan is not None else None
+    if group is None:
+        return "", ""
+    nodes = [s.node_id for s in group.stages]
+
+    def key(b: int) -> str:
+        if not 0 <= b < len(nodes) - 1:
+            return ""
+        return link_key(pool_key, a.job_id, a.group_id, b, nodes[b], nodes[b + 1])
+
+    return key(a.stage_index - 1), key(a.stage_index)
 
 
 class DetachBody(BaseModel):
