@@ -6,6 +6,12 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~05:40: third merge of `claude/next`: pre-training across the two machines, and D102.**
+SmolLM2-135M from scratch, node-b layers 0 to 24 and node-a 24 to 30 on the cable, the cable cut at step 37 after the step-20 checkpoint: the job resumed from step 20 and finished 60 steps.
+It also found D102, fixed in `54e0e957` with a red test: node-a's stage of the old launch timed out on the dead socket a minute after the re-plan, its error was read as the new launch failing, and it spent a second restart and moved the job to node-b, the slower card. A machine re-placed in a job is now answered 409 until it fetches its new stage; rerun live, the job recovered once and stayed on node-a.
+Open from the same runs: D103 (owner's call on D28's order: a path a probe measured while the cable was down is dialled before the cable once it is back, until a re-probe ten idle minutes later) and D104 (a stage outlives its own error by up to a minute, now bounded by D102's 409 to about 30 s; not yet traced).
+Before cutting a cable in a test, check that the run is on it: node-a's `dscp-cable` profile drops its address on every cut, and a run on the tunnel proves nothing about the cable.
+
 **2026-11-09 ~05:00: second merge of `claude/next`**, after a review of its two fixes.
 D99 fixed (`ee8c2b26`, `89c59756`): a float16 job placed on a card with no tensor cores (GTX 16-series, MX450, MX550) carries a warning, and so does its dry run.
 D80's scale half fixed (`73b9e6a3`, `dc208065`): a float16 tensor whose int8 scales would underflow went out as zeros and is now sent as it is; one such block sends the whole tensor, so int8 at a float16 boundary mostly sends float16.
