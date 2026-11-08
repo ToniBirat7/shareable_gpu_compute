@@ -2014,6 +2014,28 @@ def update_is_finite(grad_norm: float, loss: float | None) -> bool:
     return math.isfinite(grad_norm) and (loss is None or math.isfinite(loss))
 
 
+def labels_in_range(labels: Any, vocab: int) -> None:
+    """Refuse labels from the wire that no row of the head can score.
+
+    The last stage takes them from the stage before it, which may be a Tier 2
+    laptop. Out of range, cross-entropy on CUDA is a device-side assert: the
+    honest stage's CUDA context is gone, where a refusal ends one link
+    (wire review, 2026-11-08). Checked on the CPU copy, before it is moved.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+    from daemon.net.wire import WireError
+
+    if not isinstance(labels, torch.Tensor) or labels.is_floating_point() or labels.is_complex():
+        raise WireError(f"labels are not integer token ids: {getattr(labels, 'dtype', type(labels))}")
+    if labels.numel() == 0:
+        return
+    scored = labels[labels != IGNORE_INDEX]
+    if scored.numel() and (int(scored.min()) < 0 or int(scored.max()) >= vocab):
+        raise WireError(
+            f"labels run {int(scored.min())}..{int(scored.max())}, outside a vocabulary of {vocab}"
+        )
+
+
 def chunked_loss(
     model: Any, hidden: torch.Tensor, labels: torch.Tensor, chunk: int
 ) -> torch.Tensor:
@@ -3224,6 +3246,8 @@ def train(args, device: torch.device) -> int:
                     else:
                         assert up is not None
                         arrived = timed_take(acct, up, "h", "labels")
+                        if last:
+                            labels_in_range(arrived["labels"], model.config.vocab_size)
                         with acct.spend("codec", settle=True):
                             got = codec.decode(arrived, device)
                         x = got["h"].requires_grad_(True)

@@ -2879,3 +2879,19 @@ def test_weight_decay_leaves_norms_biases_and_the_ends_alone():
     assert decayed == {id(lin.weight)}
     assert sum(len(g["params"]) for g in groups) == 4
     assert len(trainer.decay_groups(trainable, 0.0, set())) == 1
+
+
+def test_labels_no_row_of_the_head_can_score_are_refused_before_the_loss():
+    """The last stage took labels from the stage before it unchecked: out of
+    range, CUDA's cross-entropy is a device-side assert that takes the honest
+    stage's context with it (wire review, 2026-11-08)."""
+    import torch
+
+    from daemon.data.corpus import IGNORE_INDEX
+    from daemon.net.wire import WireError
+
+    trainer.labels_in_range(torch.tensor([[1, 2, IGNORE_INDEX, 99]]), 100)
+    trainer.labels_in_range(torch.full((2, 4), IGNORE_INDEX), 100)
+    for bad in (torch.tensor([[1, 100]]), torch.tensor([[-5, 1]]), torch.tensor([[1.0, 2.0]])):
+        with pytest.raises(WireError):
+            trainer.labels_in_range(bad, 100)
