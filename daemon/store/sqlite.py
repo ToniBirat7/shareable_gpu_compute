@@ -751,24 +751,33 @@ class Store:
         A row names its file by the whole path it was written to, and that path
         is another machine's when this database is a copy a standby kept (D37),
         or another folder's when the home was moved. A file of the same name
-        under this database's `shards/<job>/` is that file. A row whose file is
-        in neither place is left as it is, to fail where it is read and say so.
+        under this database's `shards/<job>/` is that file.
+
+        Every row ends up naming a file under `shards/`, there or not: the
+        routes serve a row's file as it stands, and a copy a standby was given
+        by a coordinator that is not to be trusted could name any file on this
+        machine (trust review, 2026-11-08). One whose file is not there fails
+        where it is read and says so; one that cannot be placed there is
+        cleared.
         """
         if self.path == ":memory:":
             return 0
-        here = Path(self.path).resolve().parent / "shards"
+        here = (Path(self.path).resolve().parent / "shards").resolve()
         moved = 0
         for table, column in self.FILE_COLUMNS:
             rows = self._db.execute(
                 f"SELECT rowid, job_id, {column} AS path FROM {table} WHERE {column} != ''"
             ).fetchall()
             for row in rows:
-                mine = here / row["job_id"] / Path(row["path"]).name
-                if str(mine) != row["path"] and not Path(row["path"]).exists() and mine.exists():
-                    self._db.execute(
-                        f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (str(mine), row["rowid"])
-                    )
-                    moved += 1
+                if Path(row["path"]).resolve().is_relative_to(here):
+                    continue
+                mine = (here / row["job_id"] / Path(row["path"]).name).resolve()
+                placed = mine.is_relative_to(here) and len(mine.relative_to(here).parts) == 2
+                self._db.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                    (str(mine) if placed else "", row["rowid"]),
+                )
+                moved += 1
         return moved
 
     # Columns added after a database may already exist in the wild. `CREATE

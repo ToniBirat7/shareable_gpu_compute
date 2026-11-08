@@ -45,6 +45,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 /// A whole corpus over the slowest link measured (6 MB/s of Wi-Fi) at the
 /// largest size the pool carries, with room.
+/// What a download leaves free on the disk at least: past this a fetch is
+/// refused rather than filling the disk the machine itself runs on.
+const FETCH_FLOOR_BYTES: u64 = 1_000_000_000;
+
 const CORPUS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The orchestrator's `MAX_DATASET_BYTES`. Checked here too, so a corpus it
 /// would refuse is not sent to find that out.
@@ -353,6 +357,14 @@ pub enum WorkAssignment {
 
 fn default_stage_kind() -> String {
     "stage".to_string()
+}
+
+/// One part of a path on every platform, for a name from the network that is
+/// joined onto a folder here: no separator, no drive or stream (`:`), not
+/// empty, `.` or `..`. Checking for `/` alone is the Linux rule; on Windows
+/// `\Users\a\...` and `C:x` replace the folder they are joined to.
+pub fn one_part(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
 }
 
 /// Refuses a job id or model name that is not a plain name under this
@@ -2753,7 +2765,7 @@ impl Client {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
             .unwrap_or_default();
-        let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\']);
+        let plain = one_part;
         let mut now = std::collections::BTreeMap::new();
         let mut fetched = 0;
         let (mut missed, mut first) = (0, None::<String>);
@@ -2941,6 +2953,20 @@ impl Client {
         if let Some(dir) = into.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
         }
+        // The length is the bound: the body stops there, so a coordinator
+        // cannot stream into this disk until it is full, and one that names
+        // no length, or more than the disk holds, is refused before a byte.
+        let Some(coming) = resp.content_length() else {
+            return Err(Failed::Refused(format!("the {what} came with no length, so nothing bounds it")));
+        };
+        if let Some((free, _)) = into.parent().and_then(crate::disk_free_gb) {
+            let free = (free * 1e9) as u64;
+            if coming.saturating_add(FETCH_FLOOR_BYTES) > free {
+                return Err(Failed::Refused(format!(
+                    "the {what} is {coming} bytes and this disk has {free} free; it would leave less than {FETCH_FLOOR_BYTES}"
+                )));
+            }
+        }
         let disk = |e: std::io::Error| Failed::Refused(format!("cannot write {temp:?}: {e}"));
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -2948,7 +2974,7 @@ impl Client {
         // 206 continues the part; a 200 is the whole file, whatever was asked.
         let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
         let shown = shown_as(what).filter(|_| self.shows);
-        let size = resp.content_length().map(|n| if resumed { have + n } else { n });
+        let size = Some(if resumed { have + coming } else { coming });
         let mut said: Option<Instant> = None;
         let mut file = if resumed {
             let mut kept = std::fs::File::open(temp).map_err(disk)?;
@@ -3333,6 +3359,29 @@ mod assignment_tests {
 #[cfg(test)]
 mod bulk_tests {
     use super::*;
+
+    #[test]
+    fn a_name_joined_onto_a_folder_is_one_part_on_every_platform() {
+        for ok in ["0123abcd", "adapter-lab0.safetensors", "Lab PC 3", "a.b"] {
+            assert!(one_part(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "../x",
+            "/abs",
+            "\\Users\\a\\Startup\\x.cmd",
+            "..\\x",
+            "C:x",
+            "C:\\x",
+            "x:stream",
+            "a\0b",
+        ] {
+            assert!(!one_part(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn work_that_names_a_path_outside_this_machines_folders_is_refused() {
@@ -3881,6 +3930,42 @@ mod corpus_tests {
         let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
         assert!(err.contains("416"), "{err}");
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_download_with_no_length_is_refused_before_a_byte_is_kept() {
+        // Nothing but the server stopping bounded a fetch, so a coordinator
+        // could fill a laptop's disk (trust review, 2026-11-08).
+        let body = vec![7u8; 4096];
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nconnection: close\r\nx-dscp-sha256: {}\r\n\r\n",
+            hex::encode(Sha256::digest(&body))
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        let (_scratch, into) = scratch("unbounded");
+        let (c, served) = orchestrator(vec![raw]);
+        let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
+        assert!(err.contains("no length"), "{err}");
+        assert!(!into.exists() && !into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_larger_than_the_disk_is_refused_before_a_byte_is_kept() {
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\nx-dscp-sha256: {}\r\n\r\n",
+            1u64 << 50,
+            "00".repeat(32)
+        )
+        .into_bytes();
+        let (_scratch, into) = scratch("huge");
+        let (c, served) = orchestrator(vec![raw]);
+        let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
+        assert!(err.contains("free"), "{err}");
+        assert!(!into.with_extension("part").exists());
+        served.join().unwrap();
     }
 
     #[test]

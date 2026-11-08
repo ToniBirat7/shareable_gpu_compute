@@ -4497,10 +4497,7 @@ fn carry_corpus(
         // What it is built from, if that is an upload the pool holds.
         if let (Some(id), Some(dir)) = (
             // A name, never a path: it is joined to this machine's folder.
-            v["source"]
-                .as_str()
-                .and_then(|s| s.strip_prefix("file:"))
-                .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains("..")),
+            v["source"].as_str().and_then(|s| s.strip_prefix("file:")).filter(|id| client::one_part(id)),
             v["dataset_dir"].as_str(),
         ) {
             match client::Client::new(base, node_id, tier, data_port())

@@ -337,7 +337,10 @@ def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):
     store.put_resume("j1", b"", step=3, at=time.time(), path="/somebody/elses/disk/resume.safetensors")
     store.close()
     again = Store(tmp_path / "pool.db")
-    assert str(again.resume_path("j1")[0]) == "/somebody/elses/disk/resume.safetensors"
+    # Named where it would be here, never somebody else's path: the routes
+    # serve a row's file as it stands (trust review, 2026-11-08).
+    assert again.resume_path("j1")[0] == (tmp_path / "shards" / "j1" / "resume.safetensors").resolve()
+    assert again.resume_step("j1") is None
 
 
 # ───────────── who is here, and the order they would coordinate in (step 3) ─────────────

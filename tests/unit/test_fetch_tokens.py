@@ -23,7 +23,7 @@ REPO = "org/tiny"
 def hub(monkeypatch):
     """`(base, seen, gated)`: seen is `[(path, authorization)]` per request."""
     seen: list[tuple[str, str]] = []
-    gated = {"on": False}
+    gated = {"on": False, "siblings": [], "blob": WEIGHTS}
 
     class Hub(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -38,7 +38,7 @@ def hub(monkeypatch):
                 body = json.dumps({"id": REPO, "sha": "a" * 40, "siblings": [{
                     "rfilename": "model.safetensors", "size": len(WEIGHTS),
                     "lfs": {"sha256": hashlib.sha256(WEIGHTS).hexdigest(), "size": len(WEIGHTS)},
-                }]}).encode()
+                }, *gated["siblings"]]}).encode()
                 self.send_response(200)
             elif "/resolve/" in self.path:
                 # As the Hub does: the bytes come from elsewhere, by a signed URL.
@@ -48,7 +48,7 @@ def hub(monkeypatch):
                 self.end_headers()
                 return
             else:
-                body = WEIGHTS
+                body = gated["blob"]
                 self.send_response(200)
             self.send_header("content-length", str(len(body)))
             self.end_headers()
@@ -119,3 +119,35 @@ def test_every_file_comes_from_the_commit_the_listing_named(hub, tmp_path):
     got = [p for p, _ in seen if "/resolve/" in p]
     assert got == [f"/{REPO}/resolve/{'a' * 40}/model.safetensors"], got
     assert json.loads((tmp_path / "tiny" / fetch.MANIFEST).read_text())["revision"] == "a" * 40
+
+
+@pytest.mark.parametrize("name", ["../escaped.json", "a/../../escaped.json", "/abs/escaped.json",
+                                  "C:/escaped.json", "a\\..\\escaped.json", "./x.json", "a//b.json"])
+def test_a_listing_cannot_name_a_file_outside_the_models_folder(hub, tmp_path, name):
+    """`model_dir / f.name` took the listing's name as given, and with
+    `DSCP_ORCHESTRATOR` set the listing is the coordinator's plain-http mirror:
+    `../../pool.json` rewrote the pool's addresses (trust review, 2026-11-08)."""
+    _, seen, gated = hub
+    gated["siblings"] = [{"rfilename": name, "size": 2}]
+    root = tmp_path / "home" / "models"
+    with pytest.raises(fetch.FetchError, match="outside"):
+        fetch.fetch(REPO, root, name="tiny")
+    assert not [p for p, _ in seen if "/resolve/" in p], seen
+    assert not list(tmp_path.rglob("escaped.json"))
+
+
+def test_a_file_is_not_written_past_its_listed_size(hub, tmp_path):
+    """Nothing bounded a download but the server stopping, so a mirror could
+    fill a laptop's disk (trust review, 2026-11-08)."""
+    _, _, gated = hub
+    gated["blob"] = WEIGHTS * 64
+    with pytest.raises(fetch.FetchError, match="expected"):
+        fetch.fetch(REPO, tmp_path, name="tiny")
+    assert not [p for p in tmp_path.rglob("*") if p.is_file() and p.stat().st_size > len(WEIGHTS)]
+
+
+def test_a_listing_that_gives_no_size_is_refused(hub, tmp_path):
+    _, _, gated = hub
+    gated["siblings"] = [{"rfilename": "config.json"}]
+    with pytest.raises(fetch.FetchError, match="size"):
+        fetch.fetch(REPO, tmp_path, name="tiny")
