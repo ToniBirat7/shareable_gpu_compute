@@ -246,7 +246,12 @@ def encode_tensors(tensors: dict[str, Any]) -> bytes:
 def decode_tensors(payload: bytes | bytearray) -> dict[str, Any]:
     import safetensors.torch as st
 
-    return st.load(bytes(payload))
+    try:
+        return st.load(bytes(payload))
+    except Exception as exc:  # noqa: BLE001 - the library's own error types
+        # Bytes from a peer that do not parse are a refusal like any other
+        # frame's, not an error type nothing on a data link catches.
+        raise WireError(f"kind 1 frame is not safetensors: {type(exc).__name__}") from exc
 
 
 # Kind 4. Little-endian throughout, because every machine DSCP runs on is.

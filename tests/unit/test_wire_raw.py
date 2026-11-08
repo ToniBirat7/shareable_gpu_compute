@@ -203,3 +203,11 @@ def test_a_manifest_that_lies_is_refused(payload, match):
     """The manifest is a peer's claim. Nothing it says is used unchecked."""
     with pytest.raises(wire.WireError, match=match):
         wire.decode_raw(payload)
+
+
+def test_a_kind_1_frame_that_is_not_safetensors_is_a_wire_error():
+    """Kind 1 is still read from an older stage, and a payload that does not
+    parse raised the safetensors library's own error, which nothing on a data
+    link catches as a refusal (wire review, 2026-11-08)."""
+    with pytest.raises(wire.WireError):
+        wire.decode_payload(wire.KIND_TENSORS, bytearray(b"\xff" * 64))
