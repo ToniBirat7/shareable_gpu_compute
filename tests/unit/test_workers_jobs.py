@@ -1209,6 +1209,21 @@ def test_a_kept_file_that_is_gone_falls_back_to_the_stage_s_older_moments(tmp_pa
     assert own is not None and own[0].name == "g1s0-39.optim.safetensors"
 
 
+def test_a_stage_asking_again_is_not_promised_a_step_its_group_holds_no_checkpoint_at(tmp_path):
+    """The lowest of each stage's newest shard said the group could resume at
+    40 where one stage held 79 and 59 and the other 39 alone: no freeze can
+    make that point, so the stage launched at step 40 on fresh weights (the
+    worker starts fresh when the fetch fails). The same rule as
+    `checkpoint_step`: a step every stage of the group holds (review, 2026-11-08)."""
+    queue, job, shard = two_group_job(tmp_path)
+    for step in (39, 59, 79):
+        queue.record_adapter(job, "g0s0", shard([0, 1]), rank=8, alpha=16, targets="q", step=step)
+    queue.record_adapter(job, "g0s1", shard([2, 3]), rank=8, alpha=16, targets="q", step=39)
+    assert queue._rejoin_step(job, 0) == -1  # noqa: SLF001
+    queue.record_adapter(job, "g0s1", shard([2, 3]), rank=8, alpha=16, targets="q", step=59)
+    assert queue._rejoin_step(job, 0) == 60  # noqa: SLF001
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError

@@ -3741,16 +3741,19 @@ class JobQueue:
         group, which is what a rollback and a recovery want. A stage rejoining
         its own group wants its own group: resuming it at another group's
         further-on checkpoint would hand it weights it never trained toward.
+
+        A step every stage holds, by `checkpoint_step`'s rule: the lowest of
+        each one's newest promised 40 where one held 79 and 59 and the other
+        39 alone, a point no freeze makes, and the stage ran on fresh weights.
         """
         if self.store is None:
             return -1
         nodes = self.groups(job).get(group_id) or []
         if not nodes:
             return -1
-        have = {r["node_id"]: int(r["step"]) for r in self.store.adapter_meta(job.job_id)}
-        if not all(n in have for n in nodes):
-            return -1
-        return min(have[n] for n in nodes)
+        history = self.store.adapter_history(job.job_id)
+        have = [{int(r["step"]) for r in history.get(n, [])} for n in nodes]
+        return max(set.intersection(*have), default=-1)
 
     @guarded
     def groups(self, job: Job) -> dict[int, list[str]]:
