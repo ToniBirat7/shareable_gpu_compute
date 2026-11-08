@@ -663,8 +663,39 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path, want
     // Renaming over a running executable is fine on Linux: the kernel keeps the
     // old inode alive for this process, and the next launch gets the new one.
     replace_atomically(&staged, exe)?;
+    refresh_other_name(exe)?;
     keep(&kept(&crate::home()), &sums, &sig);
     Ok(said)
+}
+
+/// The other name this binary is installed under, when that is a copy and
+/// not a link. Windows has no link a user can make, so the installer puts
+/// `dscp.exe` and `dscp-worker.exe` side by side, and replacing only the one
+/// running left the other at the old release (S29).
+fn other_name(exe: &Path) -> Option<PathBuf> {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let other = match exe.file_name()?.to_str()?.strip_suffix(suffix)? {
+        "dscp" => "dscp-worker",
+        "dscp-worker" => "dscp",
+        _ => return None,
+    };
+    let at = exe.with_file_name(format!("{other}{suffix}"));
+    std::fs::symlink_metadata(&at).ok()?.file_type().is_file().then_some(at)
+}
+
+/// The same bytes at the other name, put in place as the first were.
+fn refresh_other_name(exe: &Path) -> Result<(), String> {
+    let Some(other) = other_name(exe) else {
+        return Ok(());
+    };
+    let name = other.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let staged = other.with_file_name(format!(".staging-{name}-{}", std::process::id()));
+    let failed = |e: String| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{} is upgraded, and its copy {} is not: {e}", exe.display(), other.display())
+    };
+    std::fs::copy(exe, &staged).map_err(|e| failed(e.to_string()))?;
+    replace_atomically(&staged, &other).map_err(failed)
 }
 
 /// Where a machine keeps the signed list of the release it runs.
@@ -826,6 +857,38 @@ mod tests {
         let err = get_bytes(&http().unwrap(), &url).unwrap_err();
         assert!(err.contains("longer than"), "{err}");
         assert_eq!(read_capped(&b"small"[..], 16, "x").unwrap(), b"small");
+    }
+
+    #[test]
+    fn an_upgrade_reaches_the_copy_under_the_other_name() {
+        let dir = std::env::temp_dir().join(format!("dscp-s29-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = |n: &str| dir.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(exe("dscp-worker"), b"new").unwrap();
+        std::fs::write(exe("dscp"), b"old").unwrap();
+        refresh_other_name(&exe("dscp-worker")).unwrap();
+        assert_eq!(std::fs::read(exe("dscp")).unwrap(), b"new");
+        // Run as `dscp`, the other way round.
+        std::fs::write(exe("dscp"), b"newer").unwrap();
+        refresh_other_name(&exe("dscp")).unwrap();
+        assert_eq!(std::fs::read(exe("dscp-worker")).unwrap(), b"newer");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        // Any other name, or none beside it, is left alone.
+        std::fs::write(dir.join("tool"), b"x").unwrap();
+        assert!(other_name(&dir.join("tool")).is_none());
+        std::fs::remove_file(exe("dscp")).unwrap();
+        refresh_other_name(&exe("dscp-worker")).unwrap();
+        assert!(!exe("dscp").exists());
+        #[cfg(unix)]
+        {
+            // A link already follows: it is left a link.
+            std::os::unix::fs::symlink("dscp-worker", exe("dscp")).unwrap();
+            refresh_other_name(&exe("dscp-worker")).unwrap();
+            assert!(std::fs::symlink_metadata(exe("dscp")).unwrap().file_type().is_symlink());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
