@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import unicodedata
 from typing import Any
 
 import httpx
@@ -1245,7 +1246,8 @@ def _diagnostics(args: argparse.Namespace) -> None:
 
         try:
             while True:
-                print("\033[2J\033[H", end="")  # clear screen, cursor home
+                # Clear screen, cursor home: written past `_Printable`.
+                getattr(sys.stdout, "raw", sys.stdout).write("\033[2J\033[H")
                 try:
                     _diagnostics_once(_base(args))
                 except Exception as exc:
@@ -1529,7 +1531,31 @@ def main() -> None:
         "wait-ready": _wait_ready,
         "infer": _infer,
     }
-    dispatch[args.command](args)
+    # Nearly everything printed came from the server, and much of what the
+    # server holds a laptop chose: its GPU's name, its stage's error text. A
+    # terminal runs the escape sequences in them, so nothing written here
+    # carries one but the screen clear this program writes itself (UI review,
+    # 2026-11-08).
+    sys.stdout, sys.stderr = _Printable(sys.stdout), _Printable(sys.stderr)
+    try:
+        dispatch[args.command](args)
+    finally:
+        sys.stdout, sys.stderr = sys.stdout.raw, sys.stderr.raw
+
+
+class _Printable:
+    """A text stream that drops control and format characters, newline and tab kept."""
+
+    def __init__(self, raw: Any) -> None:
+        self.raw = raw
+
+    def write(self, text: str) -> int:
+        self.raw.write("".join(
+            c for c in text if c in "\n\t" or not unicodedata.category(c).startswith("C")))
+        return len(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.raw, name)
 
 
 if __name__ == "__main__":

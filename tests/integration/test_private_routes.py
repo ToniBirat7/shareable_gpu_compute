@@ -231,3 +231,33 @@ async def test_a_corpus_a_running_job_reads_is_not_trimmed_for_another(client, m
     assert orch._jobs.get(first).corpus_name == CORPUS
     assert orch._corpus_path(CORPUS).exists(), "the first job's corpus went"
     assert orch._corpus_path(OTHER).exists()
+
+
+async def test_what_a_laptop_says_about_itself_is_bounded_and_printable(client):
+    """gpu_name, runtime, host and compute_capability had no limit: a laptop
+    registered a 2,000,045-character gpu_name of terminal escapes, kept in a
+    session row at every registration and shown by `/workers` to anyone (UI
+    review, 2026-11-08)."""
+    from daemon.api import orchestrator as orch
+
+    await lab(client)
+    token = await laptop(client)
+    r = await client.post("/api/v1/workers/register", json={
+        "node_id": "laptop", "tier": 2, "vram_free_gb": 5.0, "vram_total_gb": 6.0,
+        "gpu_name": "x" * 2_000_000,
+    }, headers=bearer(token))
+    assert r.status_code == 422, r.text[:200]
+    r = await client.post("/api/v1/workers/register", json={
+        "node_id": "laptop", "tier": 2, "vram_free_gb": 5.0, "vram_total_gb": 6.0,
+        "gpu_name": "RTX\x1b[2J 3060\x07",
+    }, headers=bearer(token))
+    assert r.status_code == 200, r.text
+    listed = (await client.get("/api/v1/workers")).json()["workers"]
+    assert [w["gpu_name"] for w in listed if w["node_id"] == "laptop"] == ["RTX[2J 3060"]
+
+    # And what its stage says went wrong, which becomes the job's reason.
+    job = await public_job(client)
+    stage = next(iter(orch._jobs.get(job).progress.stages))
+    orch._jobs.get(job).progress.accept(stage, {"event": "error", "error": "\x1b[2J" + "e" * 10_000})
+    said = orch._jobs.get(job).progress.stages[stage].error
+    assert "\x1b" not in said and len(said) <= 2000

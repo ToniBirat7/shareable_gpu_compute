@@ -71,7 +71,10 @@ def _token(value: Any) -> str:
     `reason="peer closed the socket"` cannot be mistaken for three more fields.
     """
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    if text and not any(c.isspace() for c in text):
+    # Printable and without spaces stays bare. Anything else is quoted, which
+    # also writes a control character as `\u001b` rather than handing a
+    # terminal an escape sequence another machine chose (UI review, 2026-11-08).
+    if text and text.isprintable() and not any(c.isspace() for c in text):
         return text
     return json.dumps(text, default=str)
 

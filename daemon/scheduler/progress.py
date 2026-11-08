@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from daemon.utils.account import PARTS, STEP_PARTS
+from daemon.utils.text import printable
 
 # Points kept per group before the curve is thinned. 512 draws smoothly at any
 # chart size, and a run long enough to exceed it is thinned rather than cropped.
@@ -315,6 +316,8 @@ def _account(raw: Any) -> dict[str, float]:
 # event comes from a worker and is stored.
 _LINK_FIELDS = ("role", "peer", "via")
 _LINK_TEXT_MAX = 128
+# What a stage may say went wrong with it.
+ERROR_TEXT_MAX = 2000
 
 
 def over_cable(link: dict[str, Any]) -> bool:
@@ -538,7 +541,7 @@ class JobProgress:
             return True
         if kind == "adapter_failed":
             # Not a run failure. The training happened; only the write did not.
-            sp.adapter_error = str(event.get("error", "unspecified"))
+            sp.adapter_error = printable(event.get("error", "unspecified"), ERROR_TEXT_MAX)
             return True
         if kind == "path":
             side = str(event.get("side", ""))
@@ -555,7 +558,9 @@ class JobProgress:
             return True
         if kind == "error":
             sp.state = "error"
-            sp.error = str(event.get("error", "unspecified"))
+            # The job's reason when it fails, so on the dashboard and in the
+            # operator's terminal: a laptop's words, bounded and printable.
+            sp.error = printable(event.get("error", "unspecified"), ERROR_TEXT_MAX)
             sp.fault = "machine" if event.get("fault") == "machine" else ""
             return True
         return False

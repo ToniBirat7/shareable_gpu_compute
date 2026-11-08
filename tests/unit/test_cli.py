@@ -1743,3 +1743,22 @@ def test_what_changes_a_node_carries_the_operator_token_when_one_is_set(monkeypa
     with patch("httpx.patch", side_effect=_fake_patch):
         _run("config-set", "min_peers=2")
     assert sent == [{"authorization": "Bearer operator-only"}, {}]
+
+
+ESCAPES = "\x1b]8;;https://evil.example/\x1b\\RTX\x1b]8;;\x1b\\\x1b[2J\x1b[H\x07"
+
+
+def test_a_laptops_strings_reach_the_terminal_without_their_escapes():
+    """A Tier 2 laptop chooses its gpu_name and its stage's error text, and
+    `dscp workers` and `dscp jobs` printed them raw: forged hyperlinks, a
+    cleared screen, a clipboard write on terminals that allow it (UI review,
+    2026-11-08)."""
+    workers = {"workers": [{"node_id": "laptop", "tier": 2, "health": "ok",
+                            "vram_free_gb": 5.0, "gpu_name": ESCAPES}]}
+    jobs = {"jobs": [{"job_id": "j1", "state": "failed", "model_name": "m" + ESCAPES,
+                      "reason": "stage laptop: " + ESCAPES, "progress": {"stages": []}}]}
+    for argv, data in ((("workers",), workers), (("jobs",), jobs)):
+        with patch("httpx.get", return_value=_mock_response(data)):
+            out, _ = _run(*argv)
+        assert "\x1b" not in out and "\x07" not in out, repr(out)
+        assert "RTX" in out or "stage laptop" in out

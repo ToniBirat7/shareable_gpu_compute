@@ -219,3 +219,13 @@ def test_every_state_change_lands_on_the_audit_channel(caplog):
     final = [r for r in caplog.records if r.getMessage() == "job state changed"][-1]
     assert final.dscp_fields["reason"] == "wrong dataset"
     assert final.dscp_fields["steps_done"] == 2
+
+
+def test_a_console_line_carries_no_terminal_escapes():
+    """A value with no whitespace went to the console bare, escapes and all: a
+    device id posted to an unauthenticated route reached the operator's
+    terminal raw (UI review, 2026-11-08)."""
+    record = logging.LogRecord("dscp", logging.INFO, __file__, 1, "resume refused", None, None)
+    record.__dict__["dscp_fields"] = {"device_id": "\x1b[2J\x1b]52;c;cm0gLXJmIH4=\x07"}
+    line = TextFormatter().format(record)
+    assert "\x1b" not in line and "\x07" not in line, repr(line)

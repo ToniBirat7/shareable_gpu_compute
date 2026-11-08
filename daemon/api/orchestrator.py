@@ -43,11 +43,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -102,6 +102,7 @@ from daemon.scheduler.serving import Ask, Serving
 from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.text import printable
 
 log = get_logger(__name__)
 
@@ -288,22 +289,30 @@ def stop() -> None:
 # Module level: FastAPI cannot resolve body models defined inside a function.
 
 
+def _said(text: str) -> str:
+    """A string a worker reports about itself, without control characters."""
+    return printable(text, len(text))
+
+
 class RegisterBody(BaseModel):
     node_id: str
     tier: int = Field(ge=1, le=2)
     vram_free_gb: float = Field(ge=0)
     vram_total_gb: float = 0.0
     tflops: float = 0.0
-    gpu_name: str = ""
-    runtime: str = ""
+    # Each the worker's word, so bounded, and kept printable (`_said`): they
+    # are stored with every registration and shown to anyone (UI review,
+    # 2026-11-08).
+    gpu_name: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
+    runtime: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
     # The worker's own version. Checked against the pool's below; a worker
     # from before this field says nothing, which is itself an answer.
     version: str = Field(default="", max_length=40)
     # Reported, not taken from the HTTP connection: a worker behind NAT sees a
     # different source address than the one its peers must dial.
-    host: str = ""
+    host: Annotated[str, Field(max_length=255), AfterValidator(_said)] = ""
     port: int = 47600
-    compute_capability: str = ""
+    compute_capability: Annotated[str, Field(max_length=16), AfterValidator(_said)] = ""
     # D24. Which enrolled device this worker is. Optional, and checked rather
     # than believed: a pool with no keys leaves it empty and behaves exactly as
     # it did, which is what makes turning identity on unable to break a running
@@ -4422,7 +4431,7 @@ class EnrolBody(BaseModel):
     fingerprint: str = ""
     node_id: str = ""
     tier: int = 2
-    gpu_name: str = ""
+    gpu_name: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
     vram_total_mb: int = 0
 
 
