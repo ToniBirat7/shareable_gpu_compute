@@ -82,6 +82,12 @@ def test_a_float16_gradient_too_small_for_a_float16_scale_is_sent_as_it_is():
     enc = codec.encode({"t": x}, ("t",))
     assert enc["t"] is x and len(enc) == 1
     assert torch.equal(codec.decode(enc)["t"], x)
+    # One tiny block among ordinary ones sends the whole tensor as it is: a
+    # frame has one encoding per name.
+    mixed = torch.randn(2, 4, 64).to(torch.float16)
+    mixed[1, 2, :32] = 1e-6
+    enc = codec.encode({"t": mixed}, ("t",))
+    assert enc["t"] is mixed and torch.equal(codec.decode(enc)["t"], mixed)
     # Ordinary float16 values are still encoded.
     y = torch.randn(2, 4, 64).to(torch.float16)
     assert codec.encode({"t": y}, ("t",))["t"].dtype == torch.int8

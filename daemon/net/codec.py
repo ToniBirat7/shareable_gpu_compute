@@ -78,7 +78,11 @@ def encode(tensors: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
         # under about 8e-3 had an imprecise scale, and under about 4e-6 one of
         # zero, replaced by one: the block arrived as zeros. bfloat16 and
         # float32 reach 1e-38, so only a float16 pipeline's gradients get here
-        # (D80, 2026-11-09).
+        # (D80, 2026-11-09). One such block sends the whole tensor unencoded,
+        # since a frame has one encoding per name, and gradients are small: a
+        # float16 boundary with int8 asked for mostly sends float16. Correct,
+        # at twice the bytes; bfloat16 was the faster precision on every card
+        # measured, Turing included, and keeps the codec.
         if bool(((absmax > 0) & (absmax / _LEVELS < torch.finfo(t.dtype).tiny)).any()):
             out[name] = t
             continue
