@@ -568,6 +568,22 @@ MAX_ROLLBACKS = 5
 HOLDING_STATES = frozenset({"ready", "connected", "running"})
 
 
+def _evaluating(job: Job) -> bool:
+    """A finished job whose evaluator is still running its benchmarks."""
+    return bool(job.evaluator) and not job.eval_benchmarks and not job.eval_unavailable
+
+
+def eval_bytes(job: Job) -> int:
+    """What a finished job's evaluation loads on its one machine: the whole
+    model's weights, and a forward's fixed costs at the job's length."""
+    return (
+        sum(job.profile.per_layer_bytes) + job.profile.embedding_bytes
+        + job.profile.lm_head_bytes
+        + fixed_bytes(job.profile, idx=0, last=0, tokens=job.seq_len,
+                      loss_chunk=job.loss_chunk, generate=True)
+    )
+
+
 def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
     """Give a machine back the VRAM this job is already using on it.
 
@@ -1100,7 +1116,7 @@ class JobQueue:
                 continue
             if other.state is JobState.DONE:
                 self._check_evaluator_health(other)
-                if other.evaluator and not other.eval_benchmarks and not other.eval_unavailable:
+                if other.evaluator and _evaluating(other):
                     out.setdefault(other.evaluator, other.job_id)
                 continue
             if other.plan is None or other.state not in (
@@ -1129,7 +1145,26 @@ class JobQueue:
                 JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
             ):
                 peers = credit_own_footprint(other, peers)
+            elif other.job_id != job.job_id and other.state is JobState.DONE and _evaluating(other):
+                # A finished job's benchmarks hold its evaluator's card, which
+                # reports what they left free: uncredited, a job waiting for
+                # that machine was refused on the next tick (2026-11-09).
+                peers = self._credit_evaluation(other, peers)
         return credit_own_footprint(job, peers)
+
+    @guarded
+    def _credit_evaluation(self, job: Job, peers: list[Peer]) -> list[Peer]:
+        """Give the evaluator back what `job`'s evaluation holds on it, no more
+        than its card."""
+        rep = self.registry.report(job.evaluator or "")
+        total = rep.vram_total_gb if rep is not None and rep.vram_total_gb else 0.0
+        out = []
+        for p in peers:
+            if p.node_id == job.evaluator:
+                free = p.vram_free_gb + eval_bytes(job) / 1e9
+                p = dataclasses.replace(p, vram_free_gb=min(free, total) if total else free)
+            out.append(p)
+        return out
 
     @guarded
     def _waits_for(
@@ -1953,22 +1988,7 @@ class JobQueue:
         if not member_nodes:
             return []
 
-        total_weight_bytes = (
-            sum(job.profile.per_layer_bytes)
-            + job.profile.embedding_bytes
-            + job.profile.lm_head_bytes
-        )
-        total_eval_bytes = (
-            total_weight_bytes
-            + fixed_bytes(
-                job.profile,
-                idx=0,
-                last=0,
-                tokens=job.seq_len,
-                loss_chunk=job.loss_chunk,
-                generate=True,
-            )
-        )
+        total_eval_bytes = eval_bytes(job)
 
         eligible: list[tuple[int, str]] = []
         for nid in member_nodes:

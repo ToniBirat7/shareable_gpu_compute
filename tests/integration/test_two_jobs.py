@@ -147,6 +147,18 @@ async def test_a_job_waits_for_a_machine_evaluating_a_finished_one(client):
     assert second["problem"]["code"] == "job-waits-for-machines"
     assert held[0] in second["reason"], second["reason"]
 
+    # While the benchmarks run the evaluator's card is mostly the model's, and
+    # it says so. Waiting is still the answer: node-b ran a finished 1.7B's
+    # evaluation and the serving job waiting for it was refused on the next
+    # tick, "1.30 GB across 1 peers" (node-a with node-b, 2026-11-09).
+    r = await client.post("/api/v1/workers/heartbeat",
+                          json={"node_id": held[0], "vram_free_gb": 0.5})
+    assert r.status_code == 200, r.text
+    tick()
+    waiting = (await client.get(f"/api/v1/jobs/{second['job_id']}")).json()
+    assert waiting["state"] == "admitted", waiting["reason"]
+    await client.post("/api/v1/workers/heartbeat", json={"node_id": held[0], "vram_free_gb": 8.0})
+
     # The benchmarks are in, the machine is free, and the next tick places it.
     done.eval_unavailable = "no benchmarks here"
     tick()
