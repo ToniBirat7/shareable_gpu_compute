@@ -1760,21 +1760,52 @@ fn fetch_python(
     let from_pool = pool.map(|p| format!("{p}/api/v1/runtime/{}", file.replace('+', "%2B")));
     let mut why = Vec::new();
     for (url, said) in from_pool.iter().map(|u| (u.as_str(), "the pool")).chain([(published, "GitHub")]) {
-        println!("  fetching Python {CPYTHON_VERSION} from {said} (about 70 MB, once per machine)");
-        let client =
-            if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
-        let fetched =
-            client.and_then(|c| release::download_to(&c, url, &part)).and_then(|_| release::digest_file(&part));
-        match fetched {
-            Ok(got) if got == want => {
-                return std::fs::rename(&part, tarball).map_err(|e| format!("cannot keep {}: {e}", tarball.display()));
-            }
-            Ok(got) => why.push(format!("{said}'s copy hashes to {got}, not {want}")),
-            Err(e) => why.push(format!("{said}: {e}")),
+        // GitHub's downloads answer 504 now and then, and one answer was the
+        // whole of it: the macOS runner then built on its own Python 3.9,
+        // which nothing locked installs on (CI, 2026-11-08). The pool's copy
+        // is asked once: it has the file or it does not.
+        let tries = if said == "GitHub" { PYTHON_TRIES } else { 1 };
+        for attempt in 1..=tries {
+            println!("  fetching Python {CPYTHON_VERSION} from {said} (about 70 MB, once per machine)");
+            let client =
+                if said == "the pool" { client::to_pool().and_then(release::for_downloads) } else { release::http() };
+            let fetched =
+                client.and_then(|c| release::download_to(&c, url, &part)).and_then(|_| release::digest_file(&part));
+            let _ = match fetched {
+                Ok(got) if got == want => {
+                    return std::fs::rename(&part, tarball)
+                        .map_err(|e| format!("cannot keep {}: {e}", tarball.display()));
+                }
+                Ok(got) => {
+                    why.push(format!("{said}'s copy hashes to {got}, not {want}"));
+                    std::fs::remove_file(&part)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&part);
+                    if attempt < tries && !shutting_down() {
+                        println!("  {e}; asking again in {} s", PYTHON_AGAIN.as_secs());
+                        thread::sleep(PYTHON_AGAIN);
+                        continue;
+                    }
+                    why.push(format!("{said}: {e}"));
+                    Ok(())
+                }
+            };
+            break;
         }
-        let _ = std::fs::remove_file(&part);
     }
     Err(why.join("; "))
+}
+
+/// Tries at the published Python, and the pause between them.
+const PYTHON_TRIES: u32 = 3;
+const PYTHON_AGAIN: Duration = Duration::from_secs(10);
+
+/// Whether `python --version` said a Python the locked packages install on.
+fn supported_python(said: &str) -> bool {
+    let version = said.trim().strip_prefix("Python ").unwrap_or_default();
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().ok());
+    matches!((parts.next(), parts.next()), (Some(Some(3)), Some(Some(minor))) if (10..=14).contains(&minor))
 }
 
 /// A Python at `staged` to build on: the pinned standalone one, or a venv
@@ -1817,10 +1848,18 @@ fn python_at(staged: &Path, pool: Option<&str>) -> Result<String, String> {
     Ok(format!("a venv over {} ({version})", base.display()))
 }
 
+/// This machine's own Python, 3.10 to 3.14. Not any `python3`: a Mac's is
+/// 3.9, which no locked package installs on, and building on it failed as
+/// "the package index has no build of it for this machine" (CI, 2026-11-08).
 fn base_interpreter() -> Option<PathBuf> {
     for cand in ["python3.12", "python3.13", "python3.11", "python3.10", "python3.14", "python3"] {
-        let ok = Command::new(cand).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
-        if ok {
+        let said = Command::new(cand).arg("--version").output().ok().filter(|o| o.status.success()).map(|o| {
+            // Python 3.3 and later write it to stdout; older ones to stderr.
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            text
+        });
+        if said.is_some_and(|s| supported_python(&s)) {
             return Some(PathBuf::from(cand));
         }
     }
@@ -3438,6 +3477,8 @@ fn answer_challenge(
     // Gone however the check ends: removed only on success, every failed
     // check left a copy of the weights behind (W15).
     let _discard = Discard(adapter.clone());
+    // And what a fetch of them that gave up kept.
+    let _discard_part = Discard(adapter.with_extension("part"));
     c.fetch_adapter_at(&ch.job_id, &adapter, ch.weights_at)?;
     // The windows the claim names, from the pool (D20): a leased stage
     // trained what it was handed, which a stream rebuilt from the step is not.
@@ -3595,8 +3636,11 @@ impl Drop for Discard {
 /// delivered, or ended at the orchestrator (cancelled or failed, W15b).
 fn clear_stage_files(dir: &Path, job_id: &str, stage: u32, over: bool) {
     let stem = format!("{job_id}-stage{stage}");
-    let mut gone =
-        vec![dir.join(format!("{job_id}-resume.safetensors")), dir.join(format!("{job_id}-resume.optim.safetensors"))];
+    // With what a resume fetch that gave up kept (`fetch_kept`, `.part`).
+    let mut gone = ["resume.safetensors", "resume.optim.safetensors", "resume.part", "resume.optim.part"]
+        .iter()
+        .map(|end| dir.join(format!("{job_id}-{end}")))
+        .collect::<Vec<_>>();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -4048,17 +4092,19 @@ fn trainer_command(
         cmd.arg("--start-step").arg(a.resume_step.to_string());
         let resume = home().join("adapters").join(format!("{}-resume.safetensors", a.job_id));
         let c = client::Client::new(base, node_id, tier, data_port())?;
+        if a.skip_steps > 0 {
+            // Past the windows a rollback retired. The run really is at
+            // `resume_step`; it just must not be handed the data that produced
+            // the spike again. A data position, as the step is, so whether the
+            // checkpoint arrives or not: only with it, a failed fetch fed the
+            // retired windows again (review, 2026-11-08).
+            println!("  skipping {} steps' windows after a rollback", a.skip_steps);
+            cmd.arg("--skip-steps").arg(a.skip_steps.to_string());
+        }
         match c.fetch_adapter(&a.job_id, &resume, "adapter", Some(a.resume_step)) {
             Ok(bytes) => {
                 println!("  resuming from step {} ({bytes} bytes)", a.resume_step);
                 cmd.arg("--adapter-in").arg(&resume);
-                if a.skip_steps > 0 {
-                    // Past the windows a rollback retired. The run really is at
-                    // `resume_step`; it just must not be handed the data that
-                    // produced the spike again.
-                    println!("  skipping {} steps' windows after a rollback", a.skip_steps);
-                    cmd.arg("--skip-steps").arg(a.skip_steps.to_string());
-                }
                 // Best effort, and a 404 is ordinary: a job checkpointed before
                 // moments were kept has none. Resuming without them is correct,
                 // just slower to settle.
@@ -5033,9 +5079,14 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         step,
         kind,
     };
-    let sent = match client::Client::new(base, node_id, tier, data_port())
-        .and_then(|c| c.upload_adapter(job_id, &path, &shard("adapter")))
-    {
+    // A checkpoint is no use once the job is over; the finished weights are
+    // its point, and are sent again until the agent itself stops.
+    let checkpoint = v["checkpoint"].as_bool().unwrap_or(false);
+    let go_on = || if checkpoint { keep_sending(ended) } else { !shutting_down() };
+    let deadline = Instant::now() + SYNC_WAIT;
+    let sent = match client::Client::new(base, node_id, tier, data_port()).and_then(|c| {
+        c.upload_adapter_until(job_id, &path, &shard("adapter"), deadline, &go_on).map_err(|e| e.to_string())
+    }) {
         Ok(what) => {
             println!("  adapter uploaded at step {step} ({what})");
             true
@@ -5056,9 +5107,9 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
             "{}.optim.safetensors",
             path.file_stem().and_then(|s| s.to_str()).unwrap_or("adapter")
         ));
-        match client::Client::new(base, node_id, tier, data_port())
-            .and_then(|c| c.upload_adapter(job_id, &optim, &shard("optimizer")))
-        {
+        match client::Client::new(base, node_id, tier, data_port()).and_then(|c| {
+            c.upload_adapter_until(job_id, &optim, &shard("optimizer"), deadline, &go_on).map_err(|e| e.to_string())
+        }) {
             Ok(_) => println!("  optimiser state uploaded at step {step}"),
             Err(e) => warn!("  optimiser state not uploaded, a resume will restart Adam: {e}"),
         }
@@ -6227,6 +6278,7 @@ mod tests {
             "gone-stage3.optim.safetensors",
             "gone-eval.json",
             "solo-resume.safetensors",
+            "solo-resume.part",
             "live-stage0.global-2.safetensors",
             "live-stage0.rng.json",
             "other-stage2.rng.json",
@@ -6265,6 +6317,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_python_the_locked_packages_install_on_is_built_on() {
+        assert!(supported_python("Python 3.12.15\n"));
+        assert!(supported_python("Python 3.10.0"));
+        assert!(supported_python("Python 3.14.1"));
+        assert!(!supported_python("Python 3.9.6"), "a Mac's own");
+        assert!(!supported_python("Python 3.15.0"));
+        assert!(!supported_python("Python 2.7.18"));
+        assert!(!supported_python(""));
+    }
+
+    #[test]
     fn a_stage_leaves_behind_only_what_a_later_run_reads() {
         let dir = std::env::temp_dir().join(format!("dscp-stage-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6272,6 +6335,9 @@ mod tests {
         let names = [
             "j-resume.safetensors",
             "j-resume.optim.safetensors",
+            // What a resume fetch that gave up kept (`fetch_kept`).
+            "j-resume.part",
+            "j-resume.optim.part",
             "j-stage1.ckpt-40.safetensors",
             "j-stage1.ckpt-40.optim.safetensors",
             "j-stage1.sync-3.safetensors",

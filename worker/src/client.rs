@@ -96,6 +96,10 @@ struct Ask<'a> {
 /// How many tries in a row an upload may make with nothing more of it kept.
 const UPLOAD_STALLS: u32 = 3;
 
+/// Between tries of an upload an outage interrupted. Each try hashes the
+/// whole file again, so not every half second (W14).
+const UPLOAD_AGAIN: Duration = Duration::from_secs(2);
+
 /// What asking for a served file came to.
 enum Fetched {
     /// It is on disk under its name: this many bytes.
@@ -2107,8 +2111,9 @@ impl Client {
     /// This is the artefact the job exists to produce (D2: the submitter owns
     /// these weights, not the machines that computed them), so a failure here
     /// is reported loudly even though the training itself succeeded.
-    pub fn upload_adapter(&self, job_id: &str, path: &std::path::Path, shard: &Shard) -> Result<String, String> {
-        let bytes = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
+    pub fn upload_adapter(&self, job_id: &str, path: &std::path::Path, shard: &Shard) -> Result<String, Failed> {
+        let bytes =
+            std::fs::metadata(path).map_err(|e| Failed::Refused(format!("cannot read {}: {e}", path.display())))?.len();
         let query = [
             ("rank", shard.rank.to_string()),
             ("alpha", shard.alpha.to_string()),
@@ -2116,8 +2121,32 @@ impl Client {
             ("step", shard.step.to_string()),
             ("kind", shard.kind.to_string()),
         ];
-        self.send_file("adapter upload", &format!("/jobs/{job_id}/adapter"), &query, path)?;
+        self.send_file_said("adapter upload", &format!("/jobs/{job_id}/adapter"), &query, path)?;
         Ok(format!("{bytes} bytes"))
+    }
+
+    /// `upload_adapter`, sent again after an outage until `deadline` or until
+    /// `go_on` says stop. An outage is a coordinator taking the pool over or
+    /// restarting (401 "register again", which the heartbeat answers within
+    /// seconds), or one too busy to answer: given up at the first one, the
+    /// finished weights stayed on this machine for good (review, 2026-11-08).
+    pub fn upload_adapter_until(
+        &self,
+        job_id: &str,
+        path: &std::path::Path,
+        shard: &Shard,
+        deadline: Instant,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<String, Failed> {
+        loop {
+            match self.upload_adapter(job_id, path, shard) {
+                Err(Failed::Cut(e)) if Instant::now() < deadline && go_on() => {
+                    warn!("  {e}; sending it again");
+                    thread::sleep(UPLOAD_AGAIN);
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Send a file with its SHA-256, and continue from what the orchestrator
@@ -2814,6 +2843,7 @@ impl Client {
         let temp = into.with_extension("part");
         let held = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let mut stalled = 0;
+        let mut outages = 0;
         loop {
             let before = held(&temp);
             let cut = match self.fetch_once(ask, into, &temp, placed) {
@@ -2822,9 +2852,17 @@ impl Client {
                 Err(Failed::Cut(e)) => e,
             };
             let now = held(&temp);
-            // Nothing kept is nothing to resume: the caller decides what next.
+            // Nothing kept is nothing to resume, and the caller decides what
+            // next; but an answer that was an outage is asked again first, a
+            // few seconds' worth: a takeover's new token is that far away.
             if now == 0 {
-                return Err(cut);
+                outages += 1;
+                if !cut.contains(" fetch answered ") || outages >= CORPUS_STALLS {
+                    return Err(cut);
+                }
+                warn!("  {cut}; asking again");
+                thread::sleep(CORPUS_RETRY);
+                continue;
             }
             stalled = if now > before { 0 } else { stalled + 1 };
             if stalled >= CORPUS_STALLS {
@@ -2874,10 +2912,18 @@ impl Client {
             return self.fetch_once(ask, into, temp, placed);
         }
         if !status.is_success() {
-            return Err(Failed::Refused(format!(
-                "{what} fetch rejected with {status}: {}",
-                resp.text().unwrap_or_default()
-            )));
+            let said = resp.text().unwrap_or_default();
+            // A coordinator taking the pool over (401 "register again") or
+            // too busy to answer: worth asking again, and a 401 wakes the
+            // heartbeat to register. Taken as an answer, a resume fetched
+            // during a takeover started the stage fresh (review, 2026-11-08).
+            if outage(status, device_refused()) {
+                if status == reqwest::StatusCode::UNAUTHORIZED {
+                    WAKE.forgotten();
+                }
+                return Err(Failed::Cut(format!("{what} fetch answered {status}: {said}")));
+            }
+            return Err(Failed::Refused(format!("{what} fetch rejected with {status}: {said}")));
         }
         let headers = resp.headers().clone();
         let want = headers.get("x-dscp-sha256").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
@@ -3897,6 +3943,22 @@ mod corpus_tests {
     }
 
     #[test]
+    fn a_resume_answered_by_an_outage_is_asked_for_again() {
+        // A coordinator taking the pool over between the assignment and the
+        // fetch: taken as its answer, the stage started from fresh weights.
+        let body: Vec<u8> = (0..20_000u32).map(|i| (i % 211) as u8).collect();
+        let digest = format!("x-dscp-sha256: {}\r\n", hex::encode(Sha256::digest(&body)));
+        let (_scratch, into) = scratch("resume-outage");
+        let into = into.with_file_name("j-resume.safetensors");
+        std::fs::create_dir_all(into.parent().unwrap()).unwrap();
+        let (c, served) =
+            orchestrator(vec![reply("503 Service Unavailable", "", b"busy"), reply("200 OK", &digest, &body)]);
+        assert_eq!(c.fetch_adapter("j", &into, "adapter", Some(40)), Ok(20_000));
+        assert_eq!(std::fs::read(&into).unwrap(), body);
+        assert_eq!(served.join().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_part_kept_from_another_file_is_asked_for_again_from_the_start() {
         // A slice of an earlier step, or a checkpoint since replaced: the range
         // is honoured, the whole does not hash, and it is fetched once more.
@@ -4072,13 +4134,32 @@ mod corpus_tests {
         let (c, served) =
             orchestrator(vec![reply("422 Unprocessable Entity", "", b"the body's SHA-256 is not the one declared")]);
         let shard = Shard { rank: 8, alpha: 16, targets: "q_proj".into(), step: 20, kind: "adapter" };
-        let err = c.upload_adapter("j", &path, &shard).unwrap_err();
+        let err = c.upload_adapter("j", &path, &shard).unwrap_err().to_string();
         assert!(err.starts_with("adapter upload rejected with 422"), "{err}");
         let seen = served.join().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].0.starts_with("POST /api/v1/jobs/j/adapter?node_id=lab0&rank=8&"), "{}", seen[0].0);
         assert!(seen[0].0.contains("step=20&kind=adapter") && seen[0].1 == b"lora weights");
         assert!(seen[0].2.contains("x-dscp-sha256: "));
+    }
+
+    #[test]
+    fn a_finished_adapter_an_outage_interrupted_is_sent_again() {
+        // A coordinator restarting or taking the pool over answers the upload
+        // with an outage, and the heartbeat registers again within seconds.
+        // Given up at the first answer, the weights never left the machine.
+        let (_scratch, path) = scratch("adapter-outage");
+        let path = path.with_file_name("adapter.safetensors");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"lora weights").unwrap();
+        let busy = || reply("503 Service Unavailable", "", b"busy");
+        let (c, served) = orchestrator(vec![busy(), busy(), reply("200 OK", "", b"{}")]);
+        let shard = Shard { rank: 8, alpha: 16, targets: "q_proj".into(), step: 99, kind: "adapter" };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        c.upload_adapter_until("j", &path, &shard, deadline, &|| true).unwrap();
+        let seen = served.join().unwrap();
+        assert!(seen.last().unwrap().0.starts_with("POST /api/v1/jobs/j/adapter?"), "{}", seen.last().unwrap().0);
+        assert_eq!(seen.last().unwrap().1, b"lora weights");
     }
 
     #[test]
