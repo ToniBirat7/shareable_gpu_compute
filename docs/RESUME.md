@@ -6,6 +6,13 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 early morning: `claude/next` is merged into master** (`afdef12f`, then `2b1671d0` and the docs after it), with every branch of the stack below in it.
+Checked on `claude/next`: `netns_pilot` 13 of 13, the takeover, chaos 5 3 of 3, chaos 8 5 of 5 (its check fixed for T28, `387e37f1`), the pipeline pair, pytest 2540, dashboard pages 67 of 67, desktop pages 19 of 19, cargo, Windows and macOS clippy; on master `verify.sh --fast` all stages ok, twice.
+Two real machines then found three defects the harnesses had passed, each fixed with a red test: T29 (a float16 pipeline's later stage warmed up in bfloat16 and failed), D97 (a stage that lost its link on a machine that still answers got the job rejected; now it sleeps on its checkpoint) and D98 (a job waiting for a machine running a finished job's evaluation was refused once the evaluation loaded).
+The run: SmolLM2-1.7B LoRA across node-b (layers 0 to 19) and node-a (19 to 24), data on the cable and control on Wi-Fi as D28 says, 40 steps, the cable cut for 90 s at step 24 and the pipeline re-dialled over the tailnet with no restart; then the model served across both at 4.6 to 6.8 tokens a second, its adapter attached per row.
+float16 is the slow precision on node-b's GTX 1650 Ti (no tensor cores): 39.3 s a step against 11.0 s in bfloat16 (GOTCHAS, BACKLOG D99).
+Owner rows added: a link lost before the first checkpoint still fails the job (*Decisions worth revisiting*), and node-a's `dscp-cable` profile has `autoconnect` off, so a cable blip leaves `enp3s0` with no address until `nmcli connection up dscp-cable` (`reference/WINDOWS_NODE.md`).
+
 **Overnight 2026-11-08 to 09: eleven review areas, thirteen stacked branches, nothing merged yet.**
 Master is `8e48d84b` plus this file's commits, not pushed.
 Each branch sits on the one before it, and `claude/next` (worktree `claude-wt/next`) holds them all: `claude/backlog-1` (D48 to D53) < `claude/auth` (D54 to D57) < `claude/succession` (D58 to D65) < `claude/handover-done` (D37 done proof, T19 to T22) < `claude/serving` (I23 to I25) < `claude/planner` (D66 to D75, I26 to I28, T23) < `claude/accounting` (D76 to D78, T24 to T26) < `claude/ui` (U46, U47, S26 to S28) < `claude/links` (D79, link keys per boundary) < `claude/win` (S29, T27's warning) < `claude/trust` (S30 to S34) < `claude/next`.
