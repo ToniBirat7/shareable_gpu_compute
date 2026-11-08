@@ -181,6 +181,36 @@ class Ledger:
             self.epoch += 1
         return epoch, start, end
 
+    def carve(self, epoch: int, start: int, end: int) -> None:
+        """Mark `[start, end)` of `epoch` spoken for, with no lease.
+
+        For what a group trained before there was a ledger: the group that
+        builds the corpus starts before anyone knows its size, reading from
+        where `groups` puts it, and the ledger made from its report handed
+        those positions out again (T28). What the cursor skips to get past
+        the range goes to `free`, so it leaves no hole; a part of it already
+        leased to another group stays leased, a duplicate, never a gap.
+        """
+        if not 0 <= start < end <= self.total:
+            raise LeaseError(f"[{start}, {end}) is not a range of {self.total} windows")
+        if epoch == self.epoch and start >= self.cursor:
+            if start > self.cursor:
+                self.free.append((epoch, self.cursor, start))
+            self.cursor = end
+            if self.cursor >= self.total:
+                self.cursor = 0
+                self.epoch += 1
+        kept: list[tuple[int, int, int]] = []
+        for e, a, b in self.free:
+            if e != epoch or b <= start or a >= end:
+                kept.append((e, a, b))
+                continue
+            if a < start:
+                kept.append((e, a, start))
+            if b > end:
+                kept.append((e, end, b))
+        self.free = sorted(kept)
+
     # ───────────────────────── returning ─────────────────────────
 
     def complete(self, lease: Lease) -> None:

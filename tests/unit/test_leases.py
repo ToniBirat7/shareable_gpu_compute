@@ -502,3 +502,55 @@ def test_a_lease_issued_mid_interval_near_an_epochs_end_holds_its_whole_lead():
     # And the tail is not lost: a holder with no lead takes it.
     tail = led.issue("j", 1, "lab1", 200, 0.0)
     assert (tail.epoch, tail.start, tail.end) == (0, 990, 1000)
+
+
+def test_what_a_group_trained_before_the_ledger_is_never_leased_again():
+    """The group that builds the corpus trains before anyone knows its size,
+    so with no lease, from `T * g // G`; the ledger made from its report then
+    handed those positions out again, an interval trained twice (T28, data
+    review, 2026-11-08). Its `corpus` event says what it is reading."""
+    q, job, _ = _queue_with_corpus(windows=0)
+    assert q.ledger_for(job) is None
+    builder = job.plan.groups[1].stages[0].node_id
+    q.record_progress(job, builder, [{
+        "event": "corpus", "windows": 1000, "seed": 7, "leased": False,
+        "span": [500, 1000], "span_epoch": 0, "resume_offset": 0,
+    }])
+    trained = (500, 500 + q.interval_windows(job, 1))
+    nodes = {0: job.plan.groups[0].stages[0].node_id, 1: builder}
+    led = q.ledger_for(job)
+    seen = [trained]
+    while led.epoch == 0:
+        for gid, node in nodes.items():
+            lease = q.lease_for(job, gid, node)
+            assert lease is not None
+            if lease.epoch == 0:
+                seen.append((lease.start, lease.end))
+            led.complete(lease)
+    # Every position of the first pass once: none twice, none never.
+    covered = sorted(seen)
+    assert covered[0][0] == 0 and covered[-1][1] == 1000, covered
+    assert all(a[1] == b[0] for a, b in zip(covered, covered[1:], strict=False)), covered
+
+
+def test_a_leased_groups_report_carves_nothing():
+    q, job, _ = _queue_with_corpus()
+    lease = q.lease_for(job, 0, job.plan.groups[0].stages[0].node_id)
+    before = (q.ledger_for(job).cursor, list(q.ledger_for(job).free))
+    q.record_progress(job, job.plan.groups[0].stages[0].node_id, [{
+        "event": "corpus", "windows": 1000, "seed": 7, "leased": True,
+        "span": [lease.start, lease.end], "span_epoch": 0, "resume_offset": 0,
+    }])
+    assert (q.ledger_for(job).cursor, list(q.ledger_for(job).free)) == before
+
+
+def test_carving_a_range_moves_the_cursor_past_it_and_keeps_the_gap():
+    from daemon.data.leases import Ledger
+
+    led = Ledger(total=100)
+    led.carve(0, 40, 60)
+    assert (led.cursor, led.free) == (60, [(0, 0, 40)])
+    led.carve(0, 10, 20)
+    assert led.free == [(0, 0, 10), (0, 20, 40)]
+    led.carve(0, 90, 100)
+    assert (led.epoch, led.cursor) == (1, 0) and (0, 60, 90) in led.free

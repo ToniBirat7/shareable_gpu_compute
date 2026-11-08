@@ -1698,6 +1698,7 @@ class JobQueue:
         for e in events:
             if e.get("event") == "corpus":
                 self.note_corpus(job, dict(e))
+                self._carve_unleased(job, node_id, dict(e))
         applied = sum(1 for e in events if self._apply(job, node_id, e))
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
@@ -2750,6 +2751,35 @@ class JobQueue:
             return
         job.corpus_windows = windows
         job.corpus_seed = int(event.get("seed", 0) or 0)
+
+    @guarded
+    def _carve_unleased(self, job: Job, node_id: str, event: dict[str, Any]) -> None:
+        """Keep the ledger off what a group is reading with no lease (T28).
+
+        The group that builds the corpus starts before its size is known and
+        reads one interval from where `groups` puts it; its `corpus` event
+        says where. Without this the ledger handed that interval to a group
+        again later in the pass.
+        """
+        span = event.get("span")
+        gid = self.group_of(job, node_id)
+        led = self.ledger_for(job)
+        if event.get("leased", True) or gid is None or led is None:
+            return
+        try:
+            lo, hi = int(span[0]), int(span[1])  # type: ignore[index]
+            epoch = int(event.get("span_epoch", 0) or 0)
+            offset = int(event.get("resume_offset", 0) or 0)
+        except (TypeError, ValueError, IndexError):
+            return
+        if not 0 <= lo < hi <= led.total:
+            return
+        start = lo + offset % (hi - lo)
+        end = min(hi, start + self.interval_windows(job, gid))
+        led.carve(epoch, start, end)
+        self._save_ledger(job, led)
+        log.info("corpus positions read with no lease kept off the ledger",
+                 job_id=job.job_id, group_id=gid, span=[start, end], epoch=epoch)
 
     @guarded
     def interval_windows(self, job: Job, group_id: int | None = None) -> int:
