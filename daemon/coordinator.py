@@ -227,8 +227,9 @@ def reclaim(pool: Pool, db_path: str) -> int:
         }).encode())
         # Told before this machine coordinates: a stand-in that never hears it
         # takes the pool up again, and this one must not then hold it too.
+        proof = {**said, "x-dscp-done": election.done_proof(key, listed["token"])}
         urllib.request.urlopen(urllib.request.Request(  # noqa: S310
-            f"{base}/api/v1/pool/handover/done", data=b"", headers=said, method="POST"), timeout=30).close()
+            f"{base}/api/v1/pool/handover/done", data=b"", headers=proof, method="POST"), timeout=30).close()
     except (OSError, PoolError) as exc:
         raise SystemExit(f"the pool's files did not all come back from {base} ({exc}); this "
                          "machine's own state is untouched. Ask again within ten minutes: "

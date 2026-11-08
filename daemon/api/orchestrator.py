@@ -4646,8 +4646,16 @@ def pool_handover_file(job_id: str, name: str, request: Request) -> StreamingRes
 
 @router.post("/pool/handover/done")
 def pool_handover_done(request: Request) -> dict[str, Any]:
-    """The maker has every file: this machine stops serving."""
-    _handing(request)["done"] = True
+    """The maker has every file: this machine stops serving.
+
+    Said under the handover's key (`election.done_proof`), not by the token
+    alone: the token is readable by whoever is on the path, and a `done` from
+    them stopped this machine before the maker had what it needs."""
+    held = _handing(request)
+    proof = request.headers.get("x-dscp-done", "")
+    if not hmac.compare_digest(proof.encode(), election.done_proof(held["key"], held["token"]).encode()):
+        raise HTTPException(status_code=403, detail="that is not the maker saying it has every file")
+    held["done"] = True
     return {"ok": True}
 
 

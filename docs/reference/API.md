@@ -440,6 +440,7 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 
       GET  /api/v1/pool/handover/files/{job_id}/{name}   Authorization: Bearer <token>   the file, in sealed pieces
       POST /api/v1/pool/handover/done                    Authorization: Bearer <token>   the maker has every file
+                                                         x-dscp-done: HMAC-SHA256(handover key, "DSCP-HANDOVER-DONE-V1:" + token), 403 without
 
 - A file goes as pieces of 4 MiB, each a 4-byte length and AES-256-GCM under a key of the file's own (HKDF over the handover's key and `<job>/<name>`) with the piece's number as nonce. The maker checks the whole file against the size and digest the state gave; a file it already holds as listed is not fetched.
 - The maker puts the files beside its `shards/` (`shards.reclaim/`) until every one is whole, then says done, and only then places them: a job that is not over keeps the stand-in's files only, and the maker's own from before go to `shards.before-reclaim/`, because the rows name a file by name and a stale one of the same name would resume the job from the past. A finished job's files are added to the maker's.

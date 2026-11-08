@@ -609,7 +609,12 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     # What the maker holds as listed is not fetched again.
     assert fetched == [("j1", "global-weights.safetensors")]
     assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 2, before the takeover"
-    assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 200
+    # The token alone travels in the clear, so it does not stop the stand-in:
+    # anybody on the path could have, before the maker had its files.
+    assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 403
+    assert orchestrator.handed_back["done"] is False
+    proof = {**said, "x-dscp-done": election.done_proof(key, listed["token"])}
+    assert (await client.post("/api/v1/pool/handover/done", headers=proof)).status_code == 200
     assert orchestrator.handed_back["done"] is True
 
     coordinator.put_files(listed, staged, maker)
