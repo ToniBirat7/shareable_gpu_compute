@@ -3179,6 +3179,11 @@ def _is_lab(node_id: str) -> bool:
     return report is not None and report.tier == TIER_LAB
 
 
+def _corpora_in_use() -> set[str]:
+    """The corpora of jobs that have not finished, which `trim` must leave."""
+    return {j.corpus_name for j in _jobs.all() if j.state not in TERMINAL and j.corpus_name}
+
+
 def _lab_only(node_id: str, detail: str) -> None:
     """403 unless `node_id` is a Tier 1 machine. An open pool has no
     identities to tell apart, so nothing is refused there."""
@@ -4117,7 +4122,7 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
             # the moment it has its name, and it is served with its digest.
             dest.with_suffix(".sha256").write_text(_sha256_of(built))
             os.replace(built, dest)
-            corpora.trim(dest.parent, keep=dest)
+            corpora.trim(dest.parent, keep=dest, in_use=_corpora_in_use())
             log.info("corpus built here", job_id=job_id, corpus=name, bytes=size)
     except OSError as exc:
         log.warning("corpus build here failed", job_id=job_id, corpus=name, why=str(exc))
@@ -4187,7 +4192,7 @@ async def share_corpus(
     with _corpus_lock:
         _corpus_claims.pop(name, None)
     # A corpus that goes is not lost: the next machine to ask is told to build.
-    corpora.trim(path.parent, keep=path)
+    corpora.trim(path.parent, keep=path, in_use=_corpora_in_use())
     log.info("corpus shared", corpus=name, bytes=size, node_id=node)
     return {"stored": True, "bytes": size}
 

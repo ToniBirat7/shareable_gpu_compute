@@ -213,3 +213,21 @@ async def test_a_private_jobs_corpus_is_marked_before_it_can_be_asked_for(client
     assert orch._store is not None
     rows = [j["row"] for j in orch._store.load_jobs() if j["row"]["job_id"] == job]
     assert [r["corpus_name"] for r in rows] == [CORPUS]
+
+
+async def test_a_corpus_a_running_job_reads_is_not_trimmed_for_another(client, monkeypatch):
+    """`trim` kept only the corpus it had just been handed: with the cache over
+    its cap, a second job's corpus arriving deleted the first's while the first
+    was still reading spans from it (data review, 2026-11-08)."""
+    from daemon.api import orchestrator as orch
+
+    monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "0.0000008")   # 800 bytes
+    lab_token = await lab(client)
+    first, second = await public_job(client), await public_job(client)
+    for job, name in ((first, CORPUS), (second, OTHER)):
+        r = await client.put(f"/api/v1/corpora/{name}?node_id=lab0&job_id={job}",
+                             content=b"\0" * 600, headers=bearer(lab_token))
+        assert r.status_code == 200, r.text
+    assert orch._jobs.get(first).corpus_name == CORPUS
+    assert orch._corpus_path(CORPUS).exists(), "the first job's corpus went"
+    assert orch._corpus_path(OTHER).exists()

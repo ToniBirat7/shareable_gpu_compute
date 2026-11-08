@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -100,13 +101,17 @@ def used(path: Path) -> None:
         os.utime(path, ns=(time.time_ns(), path.stat().st_mtime_ns))
 
 
-def trim(cache: Path, keep: Path, cap: int | None = None) -> list[str]:
+def trim(
+    cache: Path, keep: Path, cap: int | None = None, in_use: Collection[str] = (),
+) -> list[str]:
     """Remove the least recently used corpora until the directory fits the cap.
 
     Never `keep`, which is the one a job is about to read: a corpus larger than
-    the cap is still a corpus the job needs. A file another trainer has open
-    keeps its bytes until that trainer closes it; only the name goes.
-    Returns the names removed.
+    the cap is still a corpus the job needs. Nor one named in `in_use`, the
+    corpora of jobs still running, whose stages ask for spans of them: on a
+    coordinator that serves spans, removing one stopped a running job (data
+    review, 2026-11-08). A file another trainer has open keeps its bytes until
+    that trainer closes it; only the name goes. Returns the names removed.
     """
     cap = cap_bytes() if cap is None else cap
     if cap <= 0 or not cache.is_dir():
@@ -117,7 +122,7 @@ def trim(cache: Path, keep: Path, cap: int | None = None) -> list[str]:
     for f, st in sorted(files, key=lambda item: item[1].st_atime):
         if total <= cap:
             break
-        if f == keep:
+        if f == keep or f.name in in_use:
             continue
         with contextlib.suppress(OSError):
             f.unlink()
