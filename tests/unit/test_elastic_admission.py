@@ -604,6 +604,10 @@ def test_the_dispatcher_takes_back_the_lease_of_a_group_a_new_plan_does_not_have
     job.state = JobState.HIBERNATING
     for node in [s.node_id for s in job.plan.groups[1].stages] + spares:
         reg.drop(node)
+    # Their trainers stopped for the night, so the card they come back with is
+    # free, and a sleeping job holds none of it (`credit_own_footprint`).
+    for node in [s.node_id for s in job.plan.groups[0].stages]:
+        reg.heartbeat(node, vram_free_gb=8.0)
     woke = q.plan(job, now=CLOCK + 120.0, soft=True)
     assert woke.plan is not None and woke.plan.num_groups == 1, woke.reason
     for node in list(job.progress.stages):

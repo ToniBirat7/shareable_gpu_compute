@@ -586,7 +586,10 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
     Only for stages that actually hold the card. A stage still `assigned` has not
     loaded anything, and crediting it would invent VRAM that was never taken.
     """
-    if job.plan is None:
+    # Asleep, it holds nothing: its trainers stopped for the night (D28), and
+    # crediting them back placed a 4 GB stage on 3 GB at the wake (review,
+    # 2026-11-08).
+    if job.plan is None or job.state is JobState.HIBERNATING:
         return peers
     held: dict[str, int] = {}
     for group in job.plan.groups:
@@ -1599,6 +1602,16 @@ class JobQueue:
         job.group_resume.clear()
         job.group_skip.clear()
         job.group_spiked_at.clear()
+        # And every other thing kept by group number: a group excused the
+        # evening before was born excused at the wake, its syncs were counted
+        # as missed and the job ended at the other group's last step (review,
+        # 2026-11-08).
+        job.excused_groups.clear()
+        job.group_missed_syncs.clear()
+        job.group_rates.clear()
+        job.group_restarts.clear()
+        job.group_rollbacks.clear()
+        job.reseeded_groups.clear()
         job.progress = JobProgress()
         job.progress.losses = losses
         job.progress.eval_losses = evals
@@ -3166,6 +3179,17 @@ class JobQueue:
                 if common:
                     best = max(best, max(common) + 1)
 
+        # The point already frozen is one too. After a recovery or a wake
+        # cleared the shards, nothing else answered until the new stages
+        # checkpointed: the next error failed the job and the next departure
+        # was refused a recovery, with the resume file standing (review,
+        # 2026-11-08).
+        frozen = self.store.resume_step(job.job_id)
+        if frozen is not None and (before is None or frozen <= before):
+            held = self.store.resume_path(job.job_id)
+            if held is None or held[0].exists():
+                best = max(best, frozen)
+
         # A completed outer sync is a checkpoint too, and a better one (#31,
         # #32). The global weights are the state every group agreed on at that
         # boundary, so a job that has synced is recoverable even if no stage has
@@ -3244,6 +3268,8 @@ class JobQueue:
         step = self.checkpoint_step(job)
         if step < 0 or self.store is None:
             return -1
+        if self.store.resume_step(job.job_id) == step:
+            return step     # frozen already, and nothing newer to freeze
         when = at if at is not None else time.time()
         streamed = self._freeze_streaming(job, step, when)
         if streamed is not None:
@@ -4800,6 +4826,19 @@ class JobQueue:
             return 0
         got = self.store.sync_meta(job.job_id)
         return int(got["outer_step"]) if got else 0
+
+    @guarded
+    def forget_open_sync(self, job: Job) -> None:
+        """Drop the uploads for the outer step still open, and when they came.
+
+        For a wake onto the same machines: they were sent before the sleep,
+        from the steps the resume goes back past, and kept they closed the
+        morning's first outer step with them (review, 2026-11-08).
+        """
+        if self.store is not None:
+            for r in self.store.adapter_meta(job.job_id, kind="sync"):
+                self.store.drop_adapter(job.job_id, r["node_id"], kind="sync")
+        job.sync_arrived.clear()
 
     @guarded
     def sync_open(self, job: Job) -> bool:

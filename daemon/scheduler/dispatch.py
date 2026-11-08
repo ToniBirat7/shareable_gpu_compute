@@ -1152,6 +1152,8 @@ class Dispatcher:
             # Safe only because `_hibernate` froze the resume point before this
             # could ever run. These shards belong to last night's arrangement.
             self.queue.clear_shards(job)
+        else:
+            self.queue.forget_open_sync(job)
         job.handed_out_at = None
         job.last_report_at = None
         job.reason = (

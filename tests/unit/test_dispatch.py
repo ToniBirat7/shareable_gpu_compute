@@ -37,12 +37,15 @@ def model(layers: int = 16, layer_gb: float = 1.8) -> ModelProfile:
     )
 
 
-def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0) -> None:
+def beat(reg: WorkerRegistry, ids: list[str], upto: float, start: float = 0.0,
+         vram_free_gb: float | None = None) -> None:
+    """Heartbeats every 30 s. `vram_free_gb` for a machine whose card changed:
+    one back in the morning reports all of it, its trainer stopped overnight."""
     t = start
     while t < upto:
         t += 30.0
         for n in ids:
-            reg.heartbeat(n, at=t)
+            reg.heartbeat(n, vram_free_gb=vram_free_gb, at=t)
 
 
 def pool(n: int = 4, upto: float = 300.0) -> tuple[WorkerRegistry, list[str]]:
@@ -1040,7 +1043,8 @@ def test_morning_wakes_the_job_where_it_left_off():
     assert job.state is JobState.HIBERNATING
 
     morning = night + 19 * 3600
-    beat(reg, ids, upto=morning, start=morning - 300.0)
+    # Back with the whole card: the trainers stopped for the night.
+    beat(reg, ids, upto=morning, start=morning - 300.0, vram_free_gb=8.0)
     report = d.tick(now=morning)
 
     assert job.state is JobState.PLANNED
@@ -1185,7 +1189,7 @@ def test_a_trainer_that_goes_silent_on_the_only_machine_puts_the_job_to_sleep():
     # again; the job wakes onto it at the step it froze.
     for n in nodes:
         q.assignment_for(n, reg, at=later + 5)
-    beat(reg, ids, upto=later + 10, start=later)
+    beat(reg, ids, upto=later + 10, start=later, vram_free_gb=8.0)
     d.tick(now=later + 10)
     assert job.state is JobState.PLANNED, job.reason
     assert job.resume_step == RESUMES_AT
@@ -1656,7 +1660,79 @@ def test_a_recovery_that_needs_another_job_s_machine_sleeps_until_it_is_free():
     assert [j for j, _ in report.hibernated] == [job.job_id]
 
     q.cancel(other, why="done with it")
-    beat(reg, [n for n in ids if n != nodes[0]], upto=960.0, start=900.0)
+    # The sleeping job's trainers stopped, and the other's machine is free.
+    beat(reg, [n for n in ids if n != nodes[0]], upto=960.0, start=900.0, vram_free_gb=8.0)
     d.tick(now=960.0)
     assert job.state is JobState.PLANNED, job.reason
     assert spare in job.progress.stages and nodes[0] not in job.progress.stages
+
+
+# ───────────── a review of recovery, sleep and wake (2026-11-08) ─────────────
+
+
+def _slept_and_woken():
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    assert job.state is JobState.HIBERNATING
+    return d, q, job, reg, ids, nodes, night + 19 * 3600
+
+
+def test_a_wake_starts_every_group_afresh_not_as_last_night_s_groups_were():
+    """A whole-job plan numbers its groups from 0, and kept `excused_groups`:
+    a group excused the evening before was born excused, its syncs counted as
+    missed and the job ended at the other group's last step."""
+    d, q, job, reg, ids, nodes, morning = _slept_and_woken()
+    job.excused_groups = {0}
+    job.group_missed_syncs = {0: 1}
+    job.group_rates = {0: 2.0}
+    job.group_restarts = {0: 2}
+    job.group_rollbacks = {0: 3}
+    beat(reg, ids, upto=morning, start=morning - 300.0, vram_free_gb=8.0)
+    d.tick(now=morning)
+    assert job.state is JobState.PLANNED
+    assert (job.excused_groups, job.group_missed_syncs, job.group_rates,
+            job.group_restarts, job.group_rollbacks) == (set(), {}, {}, {}, {})
+
+
+def test_a_wake_onto_the_same_machines_forgets_last_night_s_sync_uploads():
+    """Kept, one sent at step 19 before a sleep that resumes at 41's rewind
+    closed the morning's first outer step with weights from a run the resume
+    went back past, and held the barrier open from the first second."""
+    d, q, job, reg, ids, nodes, morning = _slept_and_woken()
+    job.sync_every = 20
+    q.store.put_adapter(job.job_id, nodes[0], b"x", tensors=1, rank=8, alpha=16,
+                        targets="q", at=0.0, step=0, kind="sync")
+    beat(reg, ids, upto=morning, start=morning - 300.0, vram_free_gb=8.0)
+    d.tick(now=morning)
+    assert set(job.progress.stages) == set(nodes), "the fixture woke elsewhere"
+    assert q.store.adapter_meta(job.job_id, kind="sync") == []
+    assert not q.sync_open(job)
+
+
+def test_a_sleeping_job_gives_back_no_memory_it_no_longer_holds():
+    """Its trainers stopped for the night (D28), so what the machines report
+    is free; crediting the stages' footprint again placed 4 GB on 3 GB."""
+    from daemon.scheduler.jobs import credit_own_footprint
+
+    d, q, job, reg, ids, nodes, morning = _slept_and_woken()
+    beat(reg, ids, upto=morning, start=morning - 300.0)
+    peers = reg.dispatchable_peers(morning)
+    assert peers and credit_own_footprint(job, peers) == peers
+
+
+def test_the_frozen_resume_point_is_a_checkpoint_until_the_new_stages_write_one():
+    """After a recovery or a wake cleared the shards, `checkpoint_step` said
+    -1 with the resume file at 41 standing: the next error failed the job and
+    the next departure was refused a recovery. With a sync, the boundary at 20
+    was taken over the frozen 41."""
+    d, q, job, reg, ids, nodes = running(checkpoint_at=40)
+    assert q.freeze_checkpoint(job) == RESUMES_AT
+    q.clear_shards(job)
+    assert q.checkpoint_step(job) == RESUMES_AT
+    assert q.freeze_checkpoint(job) == RESUMES_AT
+    job.sync_every = 20
+    q.store.put_sync(job.job_id, outer_step=1, weights=b"w" * 64, momentum=b"m" * 16,
+                     drift=0.0, groups=[0], at=0.0)
+    assert q.checkpoint_step(job) == RESUMES_AT
+    assert q.checkpoint_step(job, before=30) == 20
