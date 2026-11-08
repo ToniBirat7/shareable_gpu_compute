@@ -315,3 +315,22 @@ async def test_a_machine_in_no_job_cannot_name_its_corpus(client):
     }, headers=bearer(lab_token))
     assert r.status_code == 200, r.text
     assert (held.corpus_name, held.corpus_windows) == (CORPUS, 600)
+
+
+async def test_a_machine_in_no_job_cannot_touch_its_peer_exchange(client):
+    """A laptop in no job ended any job's peer exchange, its 1 MB reason
+    stored and sent to every member, and `share` read a body of up to 4 GiB
+    before asking whose it was (input review, 2026-11-09)."""
+    await lab(client)
+    job = await public_job(client)  # planned onto lab0 before the laptop is here
+    token = await laptop(client)
+    base = f"/api/v1/jobs/{job}/sync/3"
+    for method, path, kw in (
+        ("post", "/fallback", {"json": {"reason": "x"}}),
+        ("get", "/plan", {}),
+        ("get", "/served", {}),
+        ("post", "/manifest", {"json": {"tensors": {}}}),
+        ("post", "/share", {"content": b"\0" * 1024}),
+    ):
+        r = await getattr(client, method)(f"{base}{path}?node_id=laptop", headers=bearer(token), **kw)
+        assert r.status_code == 403, (path, r.status_code, r.text)

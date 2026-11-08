@@ -2934,15 +2934,23 @@ class ManifestBody(BaseModel):
 
 
 class FallbackBody(BaseModel):
-    reason: str = ""
+    # Sent on to every member, so bounded and printable as a worker's word is.
+    reason: Annotated[str, Field(max_length=500), AfterValidator(_said)] = ""
 
 
-def _sync_job(job_id: str, outer_step: int) -> Job:
+def _sync_job(job_id: str, outer_step: int, node_id: str) -> Job:
+    """The job of a peer-exchange route, asked by one of its members.
+
+    A machine in no job ended any job's exchange, and `share` read its body
+    before anything asked whose it was (input review, 2026-11-09).
+    """
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
         raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    if not job.is_member(node_id):
+        raise HTTPException(status_code=403, detail=f"{node_id} holds no stage of job {job_id}")
     return job
 
 
@@ -2952,7 +2960,7 @@ def peer_manifest(
 ) -> dict[str, Any]:
     """A member's tensors in place of its weights. Answers `peer` or `hub`."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     return _jobs.peer_manifest(job, node_id, outer_step, body.tensors, _registry)
 
 
@@ -2960,7 +2968,7 @@ def peer_manifest(
 def peer_plan(job_id: str, outer_step: int, request: Request, node_id: str) -> Response:
     """202 while members are arriving; then this member's peers and owners, or `hub`."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     status, view = _jobs.peer_plan(job, node_id, outer_step, _registry)
     return Response(content=json.dumps(view), status_code=status,
                     media_type="application/json")
@@ -2972,7 +2980,7 @@ def peer_fallback(
 ) -> dict[str, Any]:
     """A member's exchange failed; the step goes to the hub for every member."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     return _jobs.peer_fallback(job, node_id, outer_step, body.reason or "exchange failed")
 
 
@@ -2986,7 +2994,7 @@ async def peer_share(
     `upload_sync` averages on one.
     """
     auth.verify_worker(request, node_id)
-    job = await run_in_threadpool(_sync_job, job_id, outer_step)
+    job = await run_in_threadpool(_sync_job, job_id, outer_step, node_id)
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
@@ -3020,7 +3028,7 @@ def peer_served(job_id: str, outer_step: int, request: Request, node_id: str) ->
     and what `download_sync`'s headers would have said. 202 while it is open;
     `{"path": "hub"}` if it fell back, and then the member uploads."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     served = _jobs.peer_served(job, outer_step)
     if served is None:
         return Response(content=json.dumps({"path": "peer", "ready": False}),
