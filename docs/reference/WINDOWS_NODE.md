@@ -75,3 +75,11 @@ Files go with `scp file win:D:/Shareable-GPU/bin/` (forward slashes work).
 - `ssh win 'hostname; nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv'`
 - `ssh win 'Get-NetAdapter | ? Status -eq Up | ft Name,LinkSpeed'`: the cable at 1 Gbps, Wi-Fi, Tailscale.
 - Throughput over the cable: measured on 2026-11-08 at 939 to 947 Mbps over TCP, 2.2 ms round trip, so the link runs at line rate.
+- Node-a to node-b on 2026-11-09, one TCP stream for 8 s each: cable 915 Mbps (2.5 ms), Wi-Fi 152 Mbps (3.1 ms), tailnet 47 Mbps (5.4 ms).
+  The tailnet path is direct, but it rides Wi-Fi over IPv6 inside WireGuard, so stage traffic between these two belongs on the cable.
+
+## node-a's own firewall
+
+node-a runs ufw, which dropped inbound DSCP ports on the cable and on Wi-Fi while the tailnet passed: node-b could be dialled but could not dial node-a's coordinator except over Tailscale.
+The cable was opened with `sudo ufw allow in on enp3s0` (2026-11-09).
+Wi-Fi stays closed unless opened the same way for DSCP's ports only: `sudo ufw allow in on wlp4s0 to any port 47599:47650 proto tcp`.
