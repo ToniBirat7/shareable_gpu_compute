@@ -822,11 +822,14 @@ class JobQueue:
                 kind=row["kind"], flops=row["flops"], microbatches=row["microbatches"],
                 credits=row["credits"], verified=bool(row["verified"]), at=row["at"],
             ))
-        # A job with entries against it has been paid. Without this a restart
-        # would settle every finished job a second time.
+        # A finished job with entries against it has been paid. Without this a
+        # restart would settle every finished job a second time. Finished: a
+        # running job is paid for the machines that left it as they leave, and
+        # counting those as its settlement left the rest of its run unpaid
+        # after any restart, as it did a revived job's (review, 2026-11-08).
         settled = {e.job_id for e in self._credits}
         for job in self._jobs.values():
-            job.settled = job.job_id in settled
+            job.settled = job.state in TERMINAL and job.job_id in settled
         log.info(
             "restored from store",
             jobs=len(self._jobs),
@@ -2295,6 +2298,10 @@ class JobQueue:
             )
         if not self.revivable(job):
             return f"job {job.job_id} has no frozen checkpoint to wake from"
+        # Its stages were paid when it ended. A rejection drops the plan they
+        # were metered under; a failure kept it, and the wake's
+        # `_settle_outgoing` paid the same run again (review, 2026-11-08).
+        job.plan = None
         job.state = JobState.HIBERNATING
         job.reason = f"{why}; hibernating at step {job.resume_step} until the pool can hold it"
         job.problem = {}
@@ -2325,8 +2332,7 @@ class JobQueue:
         job.settled = True
         self._credits.extend(entries)
         if self.store is not None:
-            for e in entries:
-                self.store.add_credit_entry(e)
+            self.store.add_credit_entries(entries)
         # The audit channel, one line per entry. This is the only durable record
         # of *why* a node was paid what it was: the store keeps the entry, but
         # not the job state it was settled out of or the shape of the run.
@@ -2373,8 +2379,7 @@ class JobQueue:
             return []
         self._credits.extend(entries)
         if self.store is not None:
-            for e in entries:
-                self.store.add_credit_entry(e)
+            self.store.add_credit_entries(entries)
         book = audit()
         for e in entries:
             book.info(
@@ -4336,6 +4341,11 @@ class JobQueue:
             job.progress.stages.pop(node, None)
         for i, stage in enumerate(replacement.stages):
             job.progress.track(stage.node_id, group_id, i)
+        # And out of the store, as `drop_group` does: a restart brought a
+        # replaced stage back, to be paid again and to count in its old
+        # group's median (review, 2026-11-08).
+        if self.store is not None:
+            self.store.delete_stages(job.job_id, sorted(set(before) - set(after)))
 
         job.group_resume[group_id] = resume_step
         job.group_restarts[group_id] = job.group_restarts.get(group_id, 0) + 1

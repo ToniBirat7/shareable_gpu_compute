@@ -1816,26 +1816,39 @@ class Store:
         or an entry for the submitter rather than a worker. That is the honest
         answer and the column is nullable for it.
         """
+        self.add_credit_entries([entry])
+
+    def add_credit_entries(self, entries: list[Any]) -> None:
+        """Write a settlement's entries in one transaction (`add_credit_entry`).
+
+        One at a time, a crash between them left a node's earned entry without
+        the submitter's spent one, and a ledger that never balanced.
+        """
         with self._lock:
-            row = self._db.execute(
-                "SELECT device_id FROM sessions WHERE node_id = ? "
-                "AND device_id IS NOT NULL AND started_at <= ? "
-                "AND (ended_at IS NULL OR ended_at >= ?) "
-                "ORDER BY started_at DESC LIMIT 1",
-                (entry.node_id, entry.at, entry.at),
-            ).fetchone()
-            self._db.execute(
-                "INSERT OR REPLACE INTO credits (entry_id, job_id, node_id, kind, "
-                "flops, microbatches, credits, verified, at, device_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    entry.entry_id, entry.job_id, entry.node_id, entry.kind,
-                    entry.flops, entry.microbatches, entry.credits,
-                    int(entry.verified), entry.at,
-                    row["device_id"] if row else None,
-                ),
-            )
+            for entry in entries:
+                self._insert_credit(entry)
             self._db.commit()
+
+    def _insert_credit(self, entry: Any) -> None:
+        """One entry, under the lock and uncommitted."""
+        row = self._db.execute(
+            "SELECT device_id FROM sessions WHERE node_id = ? "
+            "AND device_id IS NOT NULL AND started_at <= ? "
+            "AND (ended_at IS NULL OR ended_at >= ?) "
+            "ORDER BY started_at DESC LIMIT 1",
+            (entry.node_id, entry.at, entry.at),
+        ).fetchone()
+        self._db.execute(
+            "INSERT OR REPLACE INTO credits (entry_id, job_id, node_id, kind, "
+            "flops, microbatches, credits, verified, at, device_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                entry.entry_id, entry.job_id, entry.node_id, entry.kind,
+                entry.flops, entry.microbatches, entry.credits,
+                int(entry.verified), entry.at,
+                row["device_id"] if row else None,
+            ),
+        )
 
     def credit_entries(self, job_id: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM credits"

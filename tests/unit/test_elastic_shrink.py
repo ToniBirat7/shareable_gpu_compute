@@ -359,6 +359,10 @@ def test_a_replaced_machine_is_still_paid_for_what_it_ran(running_three_groups):
 
     ok, why = q.replan_group(job, 2, avoid=["lab2"], resume_step=20, now=CLOCK)
     assert ok, why
+    # Gone from the store too: a restart brought it back, to be paid again
+    # and to count in its old group's median (review, 2026-11-08).
+    restored = JobQueue(reg, store).get(job.job_id)
+    assert restored is not None and "lab2" not in restored.progress.stages
 
     paid = {
         e.node_id: e

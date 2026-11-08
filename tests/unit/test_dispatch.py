@@ -1751,3 +1751,29 @@ def test_a_job_whose_resume_point_is_its_last_outer_sync_can_be_revived():
     assert q.revivable(job) is True
     assert q.revive(job, "the room was only closed") is None
     assert job.state is JobState.HIBERNATING
+
+
+def test_a_failed_job_revived_is_not_paid_again_for_the_run_that_failed():
+    """A failure settles and keeps the plan, unlike a rejection, so the wake's
+    `_settle_outgoing` paid the same stages again (review, 2026-11-08)."""
+    d, q, job, reg, ids, nodes = evening()
+    night = 300.0 + d.stall_after_s + 1
+    d.tick(now=night)
+    morning = night + 19 * 3600
+    beat(reg, ids, upto=morning, start=morning - 300.0, vram_free_gb=8.0)
+    d.tick(now=morning)
+    for n in sorted(job.progress.stages):
+        q.assignment_for(n, reg, at=morning)
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 100, "loss": 1.4},
+        ], at=morning)
+    q.mark_failed(job, "its card needed a reset")
+    paid = len(q.credit_entries(job.job_id))
+    assert paid > 0
+    assert q.revive(job, "the card was reset") is None
+    later = morning + 3600
+    beat(reg, ids, upto=later, start=later - 300.0, vram_free_gb=8.0)
+    d.tick(now=later)
+    assert job.state is JobState.PLANNED, job.reason
+    assert len(q.credit_entries(job.job_id)) == paid

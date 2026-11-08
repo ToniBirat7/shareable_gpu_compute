@@ -479,3 +479,25 @@ def test_a_re_plan_pays_the_stages_it_replaces(tmp_path):
     rows = {r["node_id"] for r in store._db.execute(
         "SELECT node_id FROM stages WHERE job_id = ?", (job.job_id,)).fetchall()}
     assert rows <= set(job.progress.stages), "a paid stage would come back after a restart"
+
+
+def test_a_restart_does_not_call_a_running_job_paid_for_a_machine_that_left(tmp_path):
+    """`settled` was derived from any entry against the job, and a running
+    job is paid for each machine that leaves it: after a restart its final
+    settlement paid nobody and charged nobody (review, 2026-11-08)."""
+    from daemon.store.sqlite import Store
+
+    db = tmp_path / "o.db"
+    q = JobQueue(pool(), Store(db))
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    nodes = sorted(job.progress.stages)
+    for n in nodes:
+        q.record_progress(job, n, [
+            {"event": "ready", "microbatches": 2, "tokens_per_step": 1024},
+            {"event": "step", "step": 9},
+        ], at=300.0)
+    assert q.settle_departed(job, [nodes[0]], at=300.0)
+    assert not job.settled
+
+    restored = JobQueue(pool(), Store(db)).get(job.job_id)
+    assert restored is not None and not restored.settled
