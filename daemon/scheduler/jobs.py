@@ -835,6 +835,15 @@ class JobQueue:
         settled = {e.job_id for e in self._credits}
         for job in self._jobs.values():
             job.settled = job.state in TERMINAL and job.job_id in settled
+            # Finished and never paid: the settlement's store write failed, or
+            # the coordinator stopped between the two. Nothing else settles a
+            # finished job, so this is the one chance (review, 2026-11-08).
+            if job.state in TERMINAL and not job.settled and job.progress.stages:
+                try:
+                    self.settle(job)
+                except Exception:  # noqa: BLE001 - a restart is not refused for it
+                    log.error("a finished job could not be settled", job_id=job.job_id,
+                              exc_info=True)
         log.info(
             "restored from store",
             jobs=len(self._jobs),
@@ -2344,10 +2353,13 @@ class JobQueue:
             job, at if at is not None else time.time(),
             checks=self.spot_check_results(job),
         )
-        job.settled = True
-        self._credits.extend(entries)
+        # The store first: memory marked paid and a store write that raised
+        # left a job paid until the next restart and never after (review,
+        # 2026-11-08). A failure here leaves it unsettled, to be asked again.
         if self.store is not None:
             self.store.add_credit_entries(entries)
+        job.settled = True
+        self._credits.extend(entries)
         # The audit channel, one line per entry. This is the only durable record
         # of *why* a node was paid what it was: the store keeps the entry, but
         # not the job state it was settled out of or the shape of the run.
@@ -2392,9 +2404,9 @@ class JobQueue:
         )
         if not entries:
             return []
-        self._credits.extend(entries)
         if self.store is not None:
             self.store.add_credit_entries(entries)
+        self._credits.extend(entries)
         book = audit()
         for e in entries:
             book.info(

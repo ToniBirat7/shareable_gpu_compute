@@ -1198,7 +1198,7 @@ async def finished(client, submitter: str | None = "lab0", steps: int = 24):
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
-        "dtype": "bfloat16", "submitter_id": submitter,
+        "dtype": "bfloat16", "submitter_id": submitter, "microbatches": 2,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
     for n in nodes:
@@ -1299,7 +1299,8 @@ async def test_a_job_nobody_submitted_is_unbilled_not_unbalanced(client):
     assert body["net"] == 0.0
     earned = sum(r["balance"] for r in body["balances"])
     assert earned > 0
-    assert body["unbilled"] == pytest.approx(earned)
+    # Balances are rounded to six places for reading, `unbilled` is not.
+    assert body["unbilled"] == pytest.approx(earned, abs=1e-6 * len(body["balances"]))
 
 
 async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):

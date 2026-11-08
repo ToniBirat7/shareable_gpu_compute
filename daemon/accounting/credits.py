@@ -36,12 +36,14 @@ reports verified credit separately.
 
 from __future__ import annotations
 
+import math
 import statistics
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from daemon.models.profiler import DTYPE_BYTES
+from daemon.scheduler.rates import RATE_CAP
 from daemon.utils.logging import audit
 
 if TYPE_CHECKING:
@@ -168,7 +170,10 @@ def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
 
     Stages of one pipeline group advance in lockstep, so a claim far from its
     peers is a claim about work nobody else saw. The median is used rather than
-    the minimum so one crashed stage does not zero the whole group's earnings.
+    the minimum so one crashed stage does not zero the whole group's earnings,
+    and the lower median: of two claims the median is their mean, and a stage
+    claiming step 1,000,000 beside an honest one at 24 had both paid 500,012
+    steps (review, 2026-11-08).
     """
     by_group: dict[int, list[Any]] = {}
     for s in job.progress.stages.values():
@@ -176,10 +181,14 @@ def corroborated_steps(job: Job) -> dict[str, tuple[int, bool]]:
 
     out: dict[str, tuple[int, bool]] = {}
     for stages in by_group.values():
-        claims = [ran(s) for s in stages]
-        agreed = int(statistics.median(claims)) if claims else 0
-        for s, claim in zip(stages, claims, strict=True):
-            out[s.node_id] = (min(claim, agreed), claim == agreed)
+        # Agreement is over what each stage said; pay is never past the job's
+        # own steps. A stage's step numbers are its own word, and a jump from
+        # 0 to 10**9 was paid as a billion steps (review, 2026-11-08).
+        said = [ran(s) for s in stages]
+        claims = [min(c, max(0, job.steps)) for c in said]
+        agreed = int(statistics.median_low(claims)) if claims else 0
+        for s, claim, raw in zip(stages, claims, said, strict=True):
+            out[s.node_id] = (min(claim, agreed), raw == agreed)
     return out
 
 
@@ -196,7 +205,7 @@ def corroborated_extra(job: Job) -> dict[str, int]:
     out: dict[str, int] = {}
     for stages in by_group.values():
         claims = [max(0, int(getattr(s, "updates_extra", 0))) for s in stages]
-        agreed = int(statistics.median(claims)) if claims else 0
+        agreed = int(statistics.median_low(claims)) if claims else 0
         for s, claim in zip(stages, claims, strict=True):
             out[s.node_id] = min(claim, agreed)
     return out
@@ -256,18 +265,25 @@ def meter(
         for g in job.plan.groups for s in g.stages
     }
 
+    per_step = max(1, job.batch) * max(1, job.seq_len) * max(1, job.microbatches)
     entries: list[CreditEntry] = []
     total_flops = 0.0
     for sp in job.progress.stages.values():
         if only is not None and sp.node_id not in only:
             continue
         steps, matched = agreed.get(sp.node_id, (0, False))
+        # `tokens_per_step` above zero is the stage having said it was ready.
         if steps <= 0 or sp.tokens_per_step <= 0:
             continue
         start, end = layers_of.get(sp.node_id, (0, 0))
-        # Updates, not steps: `tokens_per_step` is one update's worth (D35).
-        updates = steps + extra.get(sp.node_id, 0)
-        tokens = updates * sp.tokens_per_step
+        # Updates, not steps: a step is one update's worth of tokens (D35), and
+        # a group takes at most the rate cap of them a step.
+        updates = steps + min(extra.get(sp.node_id, 0), steps * (math.ceil(RATE_CAP) - 1))
+        # The job's own sizes, which the assignment handed the trainer. The
+        # ones the trainer reports back were the worker's word, and a laptop
+        # saying 2**62 was paid 2.9e18 credits its submitter owed (review,
+        # 2026-11-08).
+        tokens = updates * per_step
         flops = FLOPS_PER_PARAM_PER_TOKEN * stage_params(job, start, end) * tokens
         total_flops += flops
         # A stage whose recomputed arithmetic did not match what it committed to
@@ -288,13 +304,13 @@ def meter(
             total_flops -= flops
             entries.append(CreditEntry(
                 job_id=job.job_id, node_id=sp.node_id, kind="rejected",
-                flops=0.0, microbatches=updates * sp.microbatches,
+                flops=0.0, microbatches=updates * max(1, job.microbatches),
                 credits=0.0, verified=False, at=at,
             ))
             continue
         entries.append(CreditEntry(
             job_id=job.job_id, node_id=sp.node_id, kind="earned", flops=flops,
-            microbatches=updates * sp.microbatches,
+            microbatches=updates * max(1, job.microbatches),
             # Both, and the arithmetic wins where it spoke. A step count
             # matching its group's median says the stage ran as many steps as
             # its peers; a recomputed microbatch says it did the work. The

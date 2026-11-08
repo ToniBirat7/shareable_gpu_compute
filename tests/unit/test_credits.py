@@ -70,10 +70,17 @@ def pool(n: int = 4, upto: float = 300.0) -> WorkerRegistry:
     return reg
 
 
+def sized(job, microbatches: int = 2, tokens_per_step: int = 1024):
+    """Give `job` the sizes its stages report: the meter pays the job's own."""
+    job.batch, job.microbatches, job.seq_len = 1, microbatches, tokens_per_step // microbatches
+    return job
+
+
 def run(steps: int = 24, tokens_per_step: int = 1024, submitter: str | None = "lab0"):
     reg = pool()
     q = JobQueue(reg)
-    job = q.plan(q.submit("m", model(), submitter_id=submitter), now=300.0)
+    job = sized(q.plan(q.submit("m", model(), submitter_id=submitter), now=300.0), 2, tokens_per_step)
+    job.steps = max(job.steps, steps)
     nodes = [s.node_id for s in job.progress.stages.values()]
     for n in nodes:
         q.record_progress(job, n, [
@@ -107,7 +114,7 @@ def test_a_step_of_several_updates_is_paid_as_several():
     like the step count: no stage is paid for more than its group's median."""
     reg = pool()
     q = JobQueue(reg)
-    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    job = sized(q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0))
     nodes = [s.node_id for s in job.progress.stages.values()]
     for i, n in enumerate(nodes):
         # Ten steps at three updates each; one stage claims four a step.
@@ -443,7 +450,8 @@ def test_a_stage_that_resumed_is_paid_for_the_steps_it_ran():
     credit counted from step 0, and the laptop had joined at step 110."""
     reg = pool()
     q = JobQueue(reg)
-    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    job = sized(q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0), 1, 256)
+    job.steps = 200
     for n in [s.node_id for s in job.progress.stages.values()]:
         q.record_progress(job, n, [
             {"event": "ready", "microbatches": 1, "tokens_per_step": 256},
@@ -464,7 +472,8 @@ def test_a_re_plan_pays_the_stages_it_replaces(tmp_path):
     reg = pool()
     store = Store(tmp_path / "c.db")
     q = JobQueue(reg, store)
-    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    job = sized(q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0), 1, 256)
+    job.steps = 100
     first = [s.node_id for s in job.progress.stages.values()]
     for n in first:
         q.record_progress(job, n, [
@@ -501,3 +510,95 @@ def test_a_restart_does_not_call_a_running_job_paid_for_a_machine_that_left(tmp_
 
     restored = JobQueue(pool(), Store(db)).get(job.job_id)
     assert restored is not None and not restored.settled
+
+
+# ───────────────── what a worker cannot claim (review, 2026-11-08) ─────────────────
+
+
+def _worked(q, job, said):
+    """Every stage reports `said(node, index)`."""
+    for i, n in enumerate([s.node_id for s in job.progress.stages.values()]):
+        q.record_progress(job, n, said(n, i), at=300.0)
+
+
+def test_a_stage_is_paid_at_the_rate_the_job_sets_not_the_one_it_reports():
+    """`tokens_per_step` and `microbatches` came from the trainer's own `ready`
+    event: a laptop saying 2**62 was paid 2.9e18 credits and its submitter
+    sent to -2.9e18, refused every job after. The coordinator knows both."""
+    q = JobQueue(pool())
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+    _worked(q, job, lambda n, i: [
+        {"event": "ready", "microbatches": 2**62 if i == 0 else job.microbatches,
+         "tokens_per_step": 2**62 if i == 0 else 1},
+        {"event": "done", "steps": 10},
+    ])
+    earned = {e.node_id: e for e in q.credit_entries(job.job_id) if e.kind == "earned"}
+    per_step = job.batch * job.seq_len * job.microbatches
+    for e in earned.values():
+        span = next((s.layer_start, s.layer_end) for g in job.plan.groups
+                    for s in g.stages if s.node_id == e.node_id)
+        assert e.flops == FLOPS_PER_PARAM_PER_TOKEN * stage_params(job, *span) * 10 * per_step
+        assert e.microbatches == 10 * job.microbatches
+
+
+def test_no_stage_is_paid_past_the_jobs_own_steps_or_its_update_rate():
+    """A one-stage group's median is its own claim, and a jump from step 0 to
+    10**9 with 10**9 updates was paid two billion updates on a 24-step job."""
+    q = JobQueue(pool())
+    job = q.plan(q.submit("m", model(), submitter_id="lab0", steps=24), now=300.0)
+    _worked(q, job, lambda n, i: [
+        {"event": "ready", "tokens_per_step": 1},
+        {"event": "step", "step": 0, "ms": 90.0},
+        {"event": "step", "step": 10**9, "ms": 90.0, "updates": 10**9},
+    ])
+    from daemon.scheduler.rates import RATE_CAP
+
+    entries = meter(job, at=1.0)
+    assert entries
+    for e in entries:
+        if e.kind == "earned":
+            assert e.microbatches <= 24 * RATE_CAP * job.microbatches, e
+
+
+def test_a_two_stage_group_is_paid_what_both_stages_ran():
+    """The median of two claims is their mean: a liar at step 1,000,000 beside
+    an honest stage at 24 had both paid 500,012 steps."""
+    q, job, nodes = run(steps=24)
+    first, second = nodes[0], nodes[1]
+    for n in nodes[2:]:
+        del job.progress.stages[n]
+    for sp in job.progress.stages.values():
+        sp.group_id = 0
+    job.steps = 2_000_000
+    job.progress.stages[second].steps = 1_000_000
+    agreed = corroborated_steps(job)
+    assert agreed[first] == (24, True)
+    assert agreed[second] == (24, False)
+
+
+def test_a_settlement_the_store_did_not_take_is_not_marked_paid(tmp_path):
+    """`settled` was set and the entries kept in memory before the store write:
+    one that raised left a job paid in memory and unpaid on disk, and after a
+    restart nothing settled it again (review, 2026-11-08)."""
+    from daemon.store.sqlite import Store
+
+    store = Store(tmp_path / "o.db")
+    q = JobQueue(pool(), store)
+    job = q.plan(q.submit("m", model(), submitter_id="lab0"), now=300.0)
+
+    def full(_entries):
+        raise OSError("database or disk is full")
+
+    real = store.add_credit_entries
+    store.add_credit_entries = full
+    # The last stage's `done` finishes the job, and finishing settles it.
+    with pytest.raises(OSError):
+        _worked(q, job, lambda n, i: [{"event": "ready", "tokens_per_step": 1},
+                                      {"event": "done", "steps": 5}])
+    assert job.state is JobState.DONE
+    assert not job.settled and not q.credit_entries(job.job_id)
+    store.add_credit_entries = real
+    # And the restart that follows pays it, where nothing used to again.
+    again = JobQueue(pool(), store)
+    assert again.get(job.job_id).settled
+    assert {e.kind for e in again.credit_entries(job.job_id)} == {"earned", "spent"}
