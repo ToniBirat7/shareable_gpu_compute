@@ -57,10 +57,18 @@ const CORPUS_RETRY: Duration = Duration::from_secs(2);
 /// An answer that is not the coordinator's word on the request: busy, between
 /// machines, or new and not yet knowing this machine's token ("register
 /// again", which the agent's next heartbeat does). Asked again, it changes.
-fn outage(status: reqwest::StatusCode) -> bool {
+/// Not a 401 once the pool has refused this device: registering again will not
+/// change it, and a sync asked again every 500 ms re-hashed the whole file for
+/// the step's eight minutes (W14).
+fn outage(status: reqwest::StatusCode, refused: bool) -> bool {
     status.is_server_error()
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status == reqwest::StatusCode::UNAUTHORIZED
+        || (status == reqwest::StatusCode::UNAUTHORIZED && !refused)
+}
+
+/// Whether the pool has refused this device (`device-refused`, raised by `register`).
+fn device_refused() -> bool {
+    status::problems().iter().any(|p| p.code == "device-refused")
 }
 
 /// Why a transfer stopped: `Cut` is worth asking again, `Refused` is not.
@@ -1129,8 +1137,12 @@ impl Wake {
         Wake { state: Mutex::new((false, None)), rung: Condvar::new() }
     }
 
-    /// The coordinator does not know this machine's token.
+    /// The coordinator does not know this machine's token. Not once the pool
+    /// refused the device: the heartbeat would only be refused again.
     pub(crate) fn forgotten(&self) {
+        if device_refused() {
+            return;
+        }
         if let Ok(mut s) = self.state.lock() {
             if s.1.is_some_and(|at| at.elapsed() < IN_FLIGHT) {
                 return;
@@ -2184,7 +2196,11 @@ impl Client {
                         if status == reqwest::StatusCode::UNAUTHORIZED {
                             WAKE.forgotten();
                         }
-                        return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
+                        return Err(if outage(status, device_refused()) {
+                            Failed::Cut(said)
+                        } else {
+                            Failed::Refused(said)
+                        });
                     }
                     "the orchestrator held another length than this try continued from".to_string()
                 }
@@ -2217,7 +2233,11 @@ impl Client {
                     if status == reqwest::StatusCode::UNAUTHORIZED {
                         WAKE.forgotten();
                     }
-                    return Err(if outage(status) { Failed::Cut(said) } else { Failed::Refused(said) });
+                    return Err(if outage(status, device_refused()) {
+                        Failed::Cut(said)
+                    } else {
+                        Failed::Refused(said)
+                    });
                 }
                 _ => 0,
             };
@@ -3340,6 +3360,15 @@ mod wake_tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         // Once: the next sleep is the whole interval again.
         assert!(!w.until_next_beat(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_401_is_asked_again_until_the_pool_refuses_the_device() {
+        let unknown = reqwest::StatusCode::UNAUTHORIZED;
+        assert!(outage(unknown, false), "a new coordinator: register and send again");
+        assert!(!outage(unknown, true), "a refused device: the answer");
+        assert!(outage(reqwest::StatusCode::SERVICE_UNAVAILABLE, true));
+        assert!(!outage(reqwest::StatusCode::CONFLICT, false));
     }
 
     #[test]
