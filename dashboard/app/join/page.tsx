@@ -25,6 +25,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Command } from "@/components/copy";
 import { Card, Page } from "@/components/ui";
+import { joinLink } from "@/lib/link";
 import { rememberDevice, V1 } from "@/lib/orchestrator";
 
 // The alphabet the orchestrator generates from, minus everything that is read
@@ -129,10 +130,13 @@ export default function Join() {
   }, [claim]);
 
   // Read after mount, like the code above. The fragment is the invitation:
-  // it stays in this browser and is shown back as the command to run.
+  // it stays in this browser and is shown back as the command to run, built
+  // from its fields and quoted, never the URL as it came (U48).
   useEffect(() => {
     if (!window.location.hash.startsWith("#dscp1,")) return;
-    setInvited(window.location.href);
+    const link = joinLink(window.location.hash.slice(1));
+    if (!link) return;
+    setInvited(link.fragment);
     fetch(`${V1}/pool`)
       .then((r) => (r.ok ? r.json() : null))
       .then((p: { name?: string } | null) => setPool(p?.name ?? ""))
@@ -158,12 +162,12 @@ export default function Join() {
                 It finds the pool, checks it is the one this link names, and gives your machine a
                 key of its own. There is no address to type and nothing secret is kept.
               </p>
-              <Command text={`dscp join ${invited}`} className="mt-2" />
+              <Command text={`dscp join '${invited}'`} className="mt-2" />
               {/* The desktop app registers `dscp://`, and fills its Join card with
                   what follows; the person still presses Join there. */}
               <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
                 Installed the desktop app instead?{" "}
-                <a href={`dscp://join/${invited.split("#")[1] ?? ""}`}
+                <a href={`dscp://join/${invited}`}
                    className="focusable font-semibold text-[var(--ink-2)] underline decoration-[var(--line)] underline-offset-2 hover:text-[var(--ink)]">
                   Open this invitation in it
                 </a>.

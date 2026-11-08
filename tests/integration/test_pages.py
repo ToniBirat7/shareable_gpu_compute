@@ -1020,6 +1020,23 @@ def test_an_invitation_handed_out_can_be_taken_back(tmp_path: Path) -> None:
     assert [i["state"] for i in invites] == ["revoked"]
 
 
+def test_an_invitation_is_shown_as_its_fields_and_nothing_else(pool: DemoPool) -> None:
+    """The join page showed `dscp join <its own URL>` to paste, and a fragment
+    keeps `;`, `$` and `|`: an invitation link posted in a chat ran a script
+    for whoever pasted it (U48). The command is built from the link's fields,
+    each of its own shape, and a link with anything else is no invitation."""
+    pool_id = "0123456789abcdef0123456789abcdef"
+    good = f"dscp1,p={pool_id},o=47615,a=127.0.0.1+fe80::1,t=dscpi.1799999999.2.Ab-_9,s=47616"
+    text = pool.measure("/join/#" + good, "document.body.innerText", "Join with the link", width=1280)
+    assert f"dscp join '{good}'" in text, text
+    # The page's own install line is a `curl ... | sh`, so the marker is not.
+    for bad in (good.replace(",s=47616", ";touch${IFS}pwned"), good + "$(pwned)",
+                good.replace("t=", "t=pwned|")):
+        text = pool.measure("/join/#" + bad, "document.body.innerText", "Lend your GPU", width=1280)
+        assert "pwned" not in text, text
+        assert "You have been invited" not in text, text
+
+
 def test_a_job_is_previewed_before_it_is_made(pool: DemoPool) -> None:
     """Whether a job fitted, on which machines and at what cost was learnt by
     submitting it, and one that did not fit stayed on everyone's list as a
