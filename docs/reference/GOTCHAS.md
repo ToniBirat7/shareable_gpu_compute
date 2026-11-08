@@ -759,5 +759,5 @@ A `desktop/node_modules` symlink in the same tree breaks the dashboard's build t
 
 A GTX 1650 Ti (TU117, sm_75) has no tensor cores, and torch's float16 matmul runs there at 0.42 TFLOPS against 1.65 for bfloat16 (emulated through float32 arithmetic) and 2.7 for float32, measured on node-b with every cuBLAS setting.
 "Turing has no bfloat16, so submit float16" is wrong for these cards: torch reports bfloat16 supported and it is four times faster at the same memory.
-A float16 SmolLM2-1.7B pipeline with 19 of 24 layers on node-b took 39 s a step, about 0.5 TFLOPS.
+A SmolLM2-1.7B pipeline with 19 of 24 layers on node-b took 39.3 s a step in float16 and 11.0 s in bfloat16, same machines, same cable.
 
