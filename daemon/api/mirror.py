@@ -59,11 +59,17 @@ def mirror_manifest(org: str, model: str, request: Request) -> dict[str, Any]:
 
 
 def _a_job_trains(repo: str) -> bool:
-    """Whether a job of this pool that has not ended names `repo`."""
+    """Whether a job of this pool that has not ended names `repo`.
+
+    By the repository, or by its basename: a job's `model_name` may be a
+    folder under `models/`, and its workers then ask for the repository
+    `DSCP_MODEL_REPO` names, whose basename is that folder's.
+    """
     from daemon.api.orchestrator import get_queue
     from daemon.scheduler.jobs import TERMINAL
 
-    return any(j.model_name == repo and j.state not in TERMINAL for j in get_queue().all())
+    names = {repo, repo.rsplit("/", 1)[-1]}
+    return any(j.model_name in names and j.state not in TERMINAL for j in get_queue().all())
 
 
 @mirror_router.get("/{org}/{model}/resolve/{revision}/{filename:path}")

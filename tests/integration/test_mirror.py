@@ -273,6 +273,16 @@ def test_the_mirror_downloads_only_what_a_job_in_the_pool_trains(served):
     assert not mirror.is_warming("someone/huge-model")
 
 
+def test_a_job_named_by_basename_is_fetched_by_the_repo_its_workers_ask_for(served):
+    """A job's `model_name` may be a folder under `models/`, and a worker with
+    `DSCP_MODEL_REPO` set asks the mirror for that repository: the mirror
+    refused it as no job's, and the job failed (review of D86)."""
+    base, root = served
+    a_job_on(base, "absent")
+    r = httpx.get(f"{base}/org/absent/resolve/main/model.safetensors")
+    assert r.status_code == 503, r.text
+
+
 def test_the_mirror_warms_a_few_models_at_a_time(served, monkeypatch):
     from daemon.models import mirror
 
