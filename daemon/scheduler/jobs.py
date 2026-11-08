@@ -1175,12 +1175,18 @@ class JobQueue:
         no step in common among the two shards each keeps, and a group is
         recoverable only at one. A job with an outer sync keeps the default:
         a resume at a sync takes its moments from the checkpoint before it.
-        A first launch has nothing measured and keeps it too.
+        A launch with nothing measured keeps what the last one was sized to,
+        which for a first launch is the default: a wake after a night (an
+        uplink is fresh for 6 h), a coordinator restart (step times are held
+        in memory) and a recovery before a step was reported have no
+        readings, and went back to 20 from every morning.
         """
         step_s, per_layer = readings
         was = job.checkpoint_every
-        if job.sync_every > 0 or job.mode == "generate" or step_s <= 0 or per_layer <= 0:
+        if job.sync_every > 0 or job.mode == "generate":
             job.checkpoint_every = DEFAULT_CHECKPOINT_EVERY
+        elif step_s <= 0 or per_layer <= 0:
+            pass
         else:
             cost_s, mtbf_s = 0.0, math.inf
             for g in plan.groups:
@@ -1192,9 +1198,11 @@ class JobQueue:
                     if mb_s:
                         cost_s = max(cost_s, per_layer * st.num_layers / (mb_s * 1e6))
                 mtbf_s = min(mtbf_s, group_mtbf_s(tiers))
-            job.checkpoint_every = checkpoint_interval(
-                DEFAULT_CHECKPOINT_EVERY, step_s, cost_s, mtbf_s if math.isfinite(mtbf_s) else 0.0,
-            )
+            if cost_s > 0:
+                job.checkpoint_every = checkpoint_interval(
+                    DEFAULT_CHECKPOINT_EVERY, step_s, cost_s,
+                    mtbf_s if math.isfinite(mtbf_s) else 0.0,
+                )
         if job.checkpoint_every != was:
             log.info("checkpoint interval sized", job_id=job.job_id,
                      every=job.checkpoint_every, was=was, step_s=round(step_s, 2),

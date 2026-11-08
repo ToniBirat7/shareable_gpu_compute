@@ -712,6 +712,37 @@ def test_every_stage_of_a_launch_is_sized_alike_from_the_last(tmp_path, monkeypa
     assert lora.sync_every > 0 and lora.checkpoint_every == 20
 
 
+def test_a_launch_with_nothing_measured_keeps_the_interval_the_last_one_sized(tmp_path, monkeypatch):
+    """A wake after a night (uplinks are fresh for 6 h), a coordinator restart
+    (step times are held in memory) or a recovery before the new launch
+    reported a step has no readings, and the sized interval went back to 20:
+    gigabytes every 20 steps again from each morning (review, 2026-11-08)."""
+    from daemon.store.sqlite import Store
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q = JobQueue(reg, Store(str(tmp_path / "o.db")))
+    job = q.plan(q.submit("m", model(layers=16, layer_gb=0.8), mode="pretrain"), now=t)
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    for n in ("lab0", "lab1"):
+        reg.record_upload(n, 10_000_000, 4.0)
+    job = q.plan(job, now=t)
+    sized = job.checkpoint_every
+    assert sized > 20
+
+    # The next morning: the same machines, nothing measured yet.
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(0), lab(1)])
+    q.registry = reg
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (0.0, 0.0))
+    job = q.plan(job, now=t)
+    assert job.checkpoint_every == sized
+    # Measured but no uplink timed: the same.
+    monkeypatch.setattr(q, "_checkpoint_readings", lambda j: (5.0, 2.5e8))
+    job = q.plan(job, now=t)
+    assert job.checkpoint_every == sized
+
+
 def _two_labs_one_pipeline() -> tuple[WorkerRegistry, JobQueue, float]:
     """Two lab machines that hold the model only as two stages of one group."""
     reg = WorkerRegistry()
