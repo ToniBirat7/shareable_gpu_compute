@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from daemon import problems
 from daemon.accounting.commit import (
+    CommitError,
     Commitment,
     Evidence,
     Verdict,
@@ -4164,6 +4165,13 @@ class JobQueue:
         if node_id not in job.progress.stages:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         claim = Commitment.from_json({**payload, "job_id": job.job_id}, node_id=node_id)
+        # D92: each (step, microbatch) is a row here and in every replica, so
+        # only work the job asks for is taken.
+        if not (0 <= claim.step < job.steps and 0 <= claim.microbatch < job.microbatches):
+            raise CommitError(
+                f"step {claim.step}, microbatch {claim.microbatch} is not in this job "
+                f"({job.steps} steps of {job.microbatches} microbatches)"
+            )
         self.store.put_commitment(
             job.job_id, node_id, claim.step, claim.microbatch,
             json.dumps(claim.as_json()),
