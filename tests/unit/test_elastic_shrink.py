@@ -780,3 +780,39 @@ def test_a_slice_cut_while_a_close_landed_is_cut_again_from_the_new_step(
     got, served = sync_fetch_to(q, job, "lab0", 1, tmp_path / "slice.safetensors")
     assert got is not None and got >= 0
     assert cuts == [2, 3] and served == 3
+
+
+def test_a_late_group_whose_weights_are_not_finite_is_refused_not_a_block_on_every_close(
+    running_three_groups, tmp_path,
+):
+    """Its alignment came out NaN, and `nan < 0` is false, so it was merged:
+    the close raised on the non-finite result, the late row stayed, and every
+    later close of the job failed the same way (review, 2026-11-08)."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    t0 = _missing_step_one(q, job, tmp_path)
+    _up(q, job, tmp_path, "lab2", 1, float("nan"), t0 + 910)
+    closed = _close(q, job, tmp_path, 2, t0 + 1000, {"lab0": 0.8, "lab1": 0.8, "lab2": 0.8})
+    assert 2 in closed["late_refused"]
+    assert q.sync_step(job) == 3
+    assert _global(store, job) == pytest.approx(0.8)
+
+
+def test_a_step_caught_up_after_a_takeover_keeps_no_base_it_never_had(
+    running_three_groups, tmp_path,
+):
+    """A coordinator started on a copy catches up to the step the machines are
+    at, and keeps the copy's older weights until the next close. Kept as the
+    base of the step it caught up to, a group late for that step was merged
+    against weights it never started from (review, 2026-11-08)."""
+    reg, store, q, job = running_three_groups
+    job.max_missed_syncs = 10
+    t0 = time.time()
+    _close(q, job, tmp_path, 0, t0, {"lab0": 1.0, "lab1": 1.0, "lab2": 1.0})
+    q._copied[job.job_id] = q.sync_step(job)     # noqa: SLF001 - started from a copy at 1
+    # The old coordinator closed step 1 at 0.9; the machines upload for 2.
+    _close(q, job, tmp_path, 2, t0 + 500, {"lab0": 0.8, "lab1": 0.8})
+    assert q.sync_step(job) == 3
+    assert store.step_weights(job.job_id, 2) is None, "the copy's 1.0 kept as step 2's base"
+    ans = _up(q, job, tmp_path, "lab2", 2, 0.7, t0 + 910)
+    assert ans["accepted"] is False and ans["reseed"] is True

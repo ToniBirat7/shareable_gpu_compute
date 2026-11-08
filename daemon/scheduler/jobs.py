@@ -675,6 +675,9 @@ class JobQueue:
         # The outer step each job was at in a copy of the pool's state this
         # queue was started on (`started_from_copy`), and nothing otherwise.
         self._copied: dict[str, int] = {}
+        # The step each job caught up to that way. Its global weights are the
+        # copy's older ones until that step closes, so they are no step's base.
+        self._caught_up: dict[str, int] = {}
         if store is not None:
             self._restore(store)
 
@@ -4690,6 +4693,7 @@ class JobQueue:
                 and self.store.advance_outer_step(job.job_id, outer_step)):
             audit().info("outer step caught up", job_id=job.job_id, was=current,
                          now=outer_step, by=node_id)
+            self._caught_up[job.job_id] = outer_step
             job.sync_arrived.clear()
             current = outer_step
         if outer_step < current:
@@ -4845,7 +4849,12 @@ class JobQueue:
         and a step every group made needs none.
         """
         assert self.store is not None
-        if set(self.groups(job)) - set(complete):
+        # Not after a catch-up to this step: the weights are still the copy's,
+        # from before it, and a group late for it was merged against weights it
+        # never started from. Without a base it is refused and re-seeded, as
+        # D33 has it (review, 2026-11-08).
+        caught_up = self._caught_up.pop(job.job_id, None) == outer_step
+        if set(self.groups(job)) - set(complete) and not caught_up:
             self.store.keep_step_weights(job.job_id, outer_step)
         self.store.prune_step_weights(job.job_id, outer_step + 1 - diloco.MAX_STALENESS)
 
@@ -6392,8 +6401,12 @@ def _judge_late(
         except (diloco.SyncError, OSError) as exc:
             refused[gid] = str(exc)
             continue
-        if cos < 0:
-            refused[gid] = f"it points against where the others went (cos {cos:.3f})"
+        # `not >= 0` and not `< 0`: weights that are not finite give NaN, which
+        # compares false both ways, and merged they failed every later close
+        # (review, 2026-11-08).
+        if not cos >= 0:
+            refused[gid] = (f"it points against where the others went (cos {cos:.3f})"
+                            if cos == cos else "its weights are not finite")
         else:
             merged[gid] = (g, cos)
     return merged, refused
