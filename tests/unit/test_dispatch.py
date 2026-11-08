@@ -1736,3 +1736,18 @@ def test_the_frozen_resume_point_is_a_checkpoint_until_the_new_stages_write_one(
                      drift=0.0, groups=[0], at=0.0)
     assert q.checkpoint_step(job) == RESUMES_AT
     assert q.checkpoint_step(job, before=30) == 20
+
+
+def test_a_job_whose_resume_point_is_its_last_outer_sync_can_be_revived():
+    """`revivable` asked only for a frozen file, and a job with outer sync
+    resumes at its last boundary from the global weights, which `/resume`
+    serves, with no file frozen (review, 2026-11-08)."""
+    _, q, job, *_ = running(spare=0, checkpoint_at=None)
+    job.sync_every = 20
+    q.store.put_sync(job.job_id, outer_step=2, weights=b"w" * 64, momentum=b"m" * 16,
+                     drift=0.0, groups=[0], at=0.0)
+    job.resume_step = 40
+    q._reject(job, "nothing left that can hold this job: no peers offered")  # noqa: SLF001
+    assert q.revivable(job) is True
+    assert q.revive(job, "the room was only closed") is None
+    assert job.state is JobState.HIBERNATING

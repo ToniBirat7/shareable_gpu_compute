@@ -2254,11 +2254,18 @@ class JobQueue:
     @guarded
     def revivable(self, job: Job) -> bool:
         """Whether `revive` would act: rejected or failed, with its resume point
-        frozen on disk. What the dashboard offers a Revive button from (F1)."""
-        if job.state not in REVIVABLE or job.resume_step < 0:
+        frozen on disk. What the dashboard offers a Revive button from (F1).
+
+        Or its last outer sync's: a job with outer sync resumes at the
+        boundary from the global weights, which `/resume` serves with no file
+        frozen, and was refused (review, 2026-11-08).
+        """
+        if job.state not in REVIVABLE or job.resume_step < 0 or self.store is None:
             return False
-        frozen = self.store.resume_step(job.job_id) if self.store is not None else None
-        return frozen == job.resume_step
+        if self.store.resume_step(job.job_id) == job.resume_step:
+            return True
+        meta = self.store.sync_meta(job.job_id) if job.sync_every > 0 else None
+        return meta is not None and 0 < int(meta["outer_step"]) * job.sync_every == job.resume_step
 
     @guarded
     def revive(self, job: Job, why: str) -> str | None:
