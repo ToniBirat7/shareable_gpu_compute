@@ -376,3 +376,26 @@ async def test_an_adapter_at_a_negative_step_is_refused(client):
 
     folder = orch._shard_dir(job)
     assert not folder.exists() or not list(folder.iterdir())
+
+
+async def test_one_stage_cannot_set_the_artefacts_lora_config(client, tmp_path):
+    """The artefact's PEFT config was the first row's query: a stage named
+    `0aa` beside `lab0` set rank 1, alpha a million and `lm_head` for every
+    stage's layers (input review, 2026-11-09). The rank and targets are now
+    the file's and the alpha the job's."""
+    from tests.integration.test_orchestrator_api import lora_shard
+
+    lab_token = await lab(client)
+    job = await public_job(client)
+    r = await client.post(f"/api/v1/jobs/{job}/adapter",
+                          params={"node_id": "lab0", "rank": 1, "alpha": 10**6, "targets": "lm_head"},
+                          content=lora_shard(range(0, 2)),  # rank 2 over q_proj and v_proj
+                          headers=bearer(lab_token))
+    assert r.status_code == 200, r.text
+    from daemon.api import orchestrator as orch
+
+    cfg = orch._jobs.adapter_config(orch._jobs.get(job))
+    assert (cfg["r"], cfg["lora_alpha"], sorted(cfg["target_modules"])) == (2, 16, ["q_proj", "v_proj"])
+    r = await client.post(f"/api/v1/jobs/{job}/adapter", params={"node_id": "lab0"},
+                          content=b"not a safetensors file", headers=bearer(lab_token))
+    assert r.status_code == 422, r.text

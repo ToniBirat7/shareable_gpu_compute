@@ -2563,6 +2563,11 @@ async def upload_adapter(
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
         ) from exc
+    except AdapterError as exc:
+        # Its tensors say another rank or other modules than the upload did.
+        if _store is not None:
+            await run_in_threadpool(_store.discard_unrecorded, str(dest))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         # No store. Refusing beats accepting an upload that vanishes and leaving
         # someone waiting for a download that will never work.

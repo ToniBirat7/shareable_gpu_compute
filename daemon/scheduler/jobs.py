@@ -614,6 +614,25 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
 # minutes apart, so a second try is already rare.
 SLICE_TRIES = 3
 
+def _as_its_tensors_say(path: Path, rank: int, targets: str) -> tuple[int, str]:
+    """A LoRA shard's rank and target modules, as its tensors name them.
+
+    What the upload's query says is not taken: the config the artefact loads
+    by is built from these, and one stage's word for them set it for every
+    stage (input review, 2026-11-09). A file with no LoRA tensors keeps what
+    it was said to be, which is all there is to go on.
+    """
+    try:
+        entries, _ = read_header(path)
+    except MergeError as exc:
+        raise AdapterError(str(exc)) from exc
+    held = sorted({e.name.split(".lora_")[0].rsplit(".", 1)[-1] for e in entries if ".lora_" in e.name})
+    ranks = {e.shape[0] for e in entries if ".lora_A" in e.name and e.shape}
+    if not held or len(ranks) != 1:
+        return rank, targets
+    return ranks.pop(), ",".join(held)
+
+
 def _unpinned_hub_dataset(job: Job) -> str:
     """The `hf:` source a job reads with no revision named, or ''."""
     try:
@@ -2474,6 +2493,8 @@ class JobQueue:
             # Nowhere durable to put it. Better to refuse than to accept an
             # upload that vanishes and leave a student waiting for a download.
             raise RuntimeError("this orchestrator has no store; adapters cannot be kept")
+        if kind == "adapter" and job.mode == "lora" and path:
+            rank, targets = _as_its_tensors_say(Path(path), rank, targets)
         self.store.put_adapter(
             job.job_id, node_id, blob,
             tensors=0, rank=rank, alpha=alpha, targets=targets, step=step,
@@ -5738,9 +5759,15 @@ class JobQueue:
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
             raise AdapterError("no stage has uploaded its adapter yet")
-        first = rows[0]
-        targets = tuple(t for t in str(first["targets"]).split(",") if t)
-        return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
+        # The rank and the targets are the stages' files', checked against
+        # them as each arrived; the alpha is the job's. Taken from the first
+        # row, one stage's query set them for the whole artefact (input
+        # review, 2026-11-09).
+        ranks = {int(r["rank"]) for r in rows}
+        if len(ranks) != 1:
+            raise AdapterError(f"the stages' adapters are of different ranks {sorted(ranks)}")
+        targets = tuple(sorted({t for r in rows for t in str(r["targets"]).split(",") if t}))
+        return peft_config(job.model_name, ranks.pop(), job.lora_alpha, targets)
 
     @guarded
     def _artefact_has_head(self, job: Job) -> bool:

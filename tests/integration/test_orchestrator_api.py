@@ -1315,14 +1315,14 @@ async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
 # ───────────────────────── the artefact ─────────────────────────
 
 
-def lora_shard(layers, targets=("q_proj", "v_proj")) -> bytes:
+def lora_shard(layers, targets=("q_proj", "v_proj"), rank: int = 2) -> bytes:
     """One stage's adapter weights, in the convention the trainer writes."""
     from daemon.models.adapter import Tensor, write
 
     return write([
         Tensor(
             name=f"base_model.model.model.layers.{i}.self_attn.{t}.lora_{ab}.weight",
-            dtype="F32", shape=(2, 4), data=b"\x01" * 32,
+            dtype="F32", shape=(rank, 4), data=b"\x01" * (16 * rank),
         )
         for i in layers for t in targets for ab in ("A", "B")
     ])
@@ -1522,11 +1522,15 @@ async def test_the_job_says_whether_there_is_anything_to_download(client, tmp_pa
 
 async def test_the_config_is_peft_s_so_the_pair_loads_anywhere(client, tmp_path):
     job_id, spans = await planned_with_store(client, tmp_path)
+    from daemon.api import orchestrator
+
+    # The rank is the file's and the alpha the job's (input review, 2026-11-09).
+    orchestrator._jobs.get(job_id).lora_alpha = 32
     node, layers = next(iter(spans.items()))
     await client.post(
         f"/api/v1/jobs/{job_id}/adapter",
         params={"node_id": node, "rank": 16, "alpha": 32, "targets": "q_proj,v_proj"},
-        content=lora_shard(layers),
+        content=lora_shard(layers, rank=16),
     )
     cfg = (await client.get(f"/api/v1/jobs/{job_id}/adapter/config")).json()
     assert cfg["peft_type"] == "LORA"
