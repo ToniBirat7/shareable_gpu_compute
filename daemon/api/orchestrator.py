@@ -120,9 +120,24 @@ _keys = Keys()
 
 
 def _count_usage(ask: Ask, event: dict[str, Any]) -> None:
-    """An answered request is counted against whoever asked (Q4)."""
-    _keys.spend(ask.person, int(event.get("prompt_tokens") or 0), int(event.get("tokens") or 0),
-                ask.hold)
+    """An answered request is counted against whoever asked (Q4).
+
+    The counts are the first stage's word, so they are held to what the
+    request could have been: no more completion than it asked for, no more
+    prompt tokens than it had bytes. Unclamped, 10^15 spent a day's quota, a
+    negative count refunded it, and 2^63 failed the write (input review,
+    2026-11-09).
+    """
+    def count(key: str, most: int) -> int:
+        try:
+            return max(0, min(int(event.get(key) or 0), most))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    asked = ask.payload.get("max_tokens")
+    most = asked if isinstance(asked, int) and asked > 0 else 8192
+    prompt = len(json.dumps(ask.payload, default=str).encode())
+    _keys.spend(ask.person, count("prompt_tokens", prompt), count("tokens", most), ask.hold)
 
 
 _serving = Serving(answered=_count_usage)

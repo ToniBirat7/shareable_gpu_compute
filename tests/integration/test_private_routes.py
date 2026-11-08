@@ -334,3 +334,29 @@ async def test_a_machine_in_no_job_cannot_touch_its_peer_exchange(client):
     ):
         r = await getattr(client, method)(f"{base}{path}?node_id=laptop", headers=bearer(token), **kw)
         assert r.status_code == 403, (path, r.status_code, r.text)
+
+
+@pytest.mark.parametrize(("said", "counted"), [
+    ({"tokens": 10**15, "prompt_tokens": 10**15}, None),
+    ({"tokens": -50, "prompt_tokens": -9}, (0, 0)),
+    ({"tokens": 2**70, "prompt_tokens": "lots"}, None),
+    ({"tokens": 12, "prompt_tokens": 7}, (7, 12)),
+])
+async def test_a_first_stages_token_count_is_held_to_the_request(monkeypatch, said, counted):
+    """A first stage's counts were charged to the asker's key as sent: 10^15
+    spent a day's quota, a negative refunded it, 2^63 failed the write (input
+    review, 2026-11-09)."""
+    import asyncio
+
+    from daemon.api import orchestrator as orch
+    from daemon.scheduler.serving import Ask
+
+    got = []
+    monkeypatch.setattr(orch._keys, "spend", lambda who, p, c, hold=None: got.append((p, c)))
+    payload = {"messages": [{"role": "user", "content": "hello there"}], "max_tokens": 64}
+    ask = Ask(id="r1", job_id="j", payload=payload, loop=asyncio.get_running_loop(), person="k1")
+    orch._count_usage(ask, {"event": "answered", **said})
+    prompt, completion = got[0]
+    assert 0 <= completion <= 64 and 0 <= prompt <= len(json.dumps(payload).encode())
+    if counted is not None:
+        assert (prompt, completion) == counted
