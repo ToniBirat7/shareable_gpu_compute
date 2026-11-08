@@ -22,14 +22,16 @@ def _roundtrip(tensors, names=("h",)):
     return codec.decode(codec.encode(tensors, names))
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_the_error_is_bounded_by_half_a_step_of_each_tokens_own_scale(dtype):
     x = torch.randn(2, 16, 64, dtype=dtype)
     back = _roundtrip({"h": x})["h"]
     assert back.dtype == dtype and back.shape == x.shape
     step = x.float().abs().amax(dim=-1, keepdim=True) / 127
-    # Half a step from rounding, plus the scale's own rounding to the dtype.
-    slack = 0.5 + (0.51 if dtype == torch.bfloat16 else 0.001)
+    # Half a step from rounding, plus the scale's own rounding to the dtype
+    # and, for float16, the decoded value's: half an ulp of the block's largest
+    # value is 127 * 2^-11, about 0.062 of a step.
+    slack = 0.5 + {torch.bfloat16: 0.51, torch.float16: 0.07}.get(dtype, 0.001)
     assert ((back.float() - x.float()).abs() <= step * slack).all()
 
 
@@ -67,6 +69,28 @@ def test_a_tensor_that_is_not_finite_is_sent_as_it_is():
     x[1, 2, 3] = float("inf")
     enc = codec.encode({"h": x}, ("h",))
     assert enc["h"] is x and len(enc) == 1
+
+
+def test_a_float16_gradient_too_small_for_a_float16_scale_is_sent_as_it_is():
+    """A float16 pipeline's gradients are small: a block whose largest value is
+    under about 4e-6 has a scale float16 cannot hold, it rounded to zero, was
+    replaced by one, and the whole block arrived as zeros; under about 8e-3 the
+    scale was subnormal and lost its precision. Sent as it is, it arrives as
+    float16 held it (D80, 2026-11-09: float16 crosses the wire since T29)."""
+    x = (torch.randn(2, 4, 64) * 1e-6).to(torch.float16)
+    assert x.abs().max() > 0
+    enc = codec.encode({"t": x}, ("t",))
+    assert enc["t"] is x and len(enc) == 1
+    assert torch.equal(codec.decode(enc)["t"], x)
+    # One tiny block among ordinary ones sends the whole tensor as it is: a
+    # frame has one encoding per name.
+    mixed = torch.randn(2, 4, 64).to(torch.float16)
+    mixed[1, 2, :32] = 1e-6
+    enc = codec.encode({"t": mixed}, ("t",))
+    assert enc["t"] is mixed and torch.equal(codec.decode(enc)["t"], mixed)
+    # Ordinary float16 values are still encoded.
+    y = torch.randn(2, 4, 64).to(torch.float16)
+    assert codec.encode({"t": y}, ("t",))["t"].dtype == torch.int8
 
 
 def test_an_all_zero_token_decodes_to_zeros():
