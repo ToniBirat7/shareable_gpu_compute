@@ -43,11 +43,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -61,7 +61,7 @@ from daemon.api.keys import Keys
 from daemon.data import prepare as corpora
 from daemon.data import spans
 from daemon.data.source import DatasetError, DatasetSpec
-from daemon.data.store import Corpus, cut
+from daemon.data.store import Corpus
 from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import election, identity, roles, succession
 from daemon.models import pool as pools
@@ -76,7 +76,7 @@ from daemon.net.endpoints import (
     dial_candidates,
     parse_endpoints,
 )
-from daemon.net.wire import MAX_FRAME
+from daemon.net.wire import MAX_FRAME, link_key
 from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
@@ -102,6 +102,7 @@ from daemon.scheduler.serving import Ask, Serving
 from daemon.scheduler.topology import TIER_LAB, ModelProfile, Plan, TopologyError
 from daemon.store.sqlite import Store
 from daemon.utils.logging import audit, get_logger
+from daemon.utils.text import printable
 
 log = get_logger(__name__)
 
@@ -119,9 +120,24 @@ _keys = Keys()
 
 
 def _count_usage(ask: Ask, event: dict[str, Any]) -> None:
-    """An answered request is counted against whoever asked (Q4)."""
-    _keys.spend(ask.person, int(event.get("prompt_tokens") or 0), int(event.get("tokens") or 0),
-                ask.hold)
+    """An answered request is counted against whoever asked (Q4).
+
+    The counts are the first stage's word, so they are held to what the
+    request could have been: no more completion than it asked for, no more
+    prompt tokens than it had bytes. Unclamped, 10^15 spent a day's quota, a
+    negative count refunded it, and 2^63 failed the write (input review,
+    2026-11-09).
+    """
+    def count(key: str, most: int) -> int:
+        try:
+            return max(0, min(int(event.get(key) or 0), most))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    asked = ask.payload.get("max_tokens")
+    most = asked if isinstance(asked, int) and asked > 0 else 8192
+    prompt = len(json.dumps(ask.payload, default=str).encode())
+    _keys.spend(ask.person, count("prompt_tokens", prompt), count("tokens", most), ask.hold)
 
 
 _serving = Serving(answered=_count_usage)
@@ -171,6 +187,8 @@ def reset_state(
     # exhausts a limit leaves the next file a minute of 429s.
     for limit in (_challenge_limit, _claim_limit, _invite_limit, _prove_limit):
         limit.reset()
+    with _handover_asked_lock:
+        _handover_asked.clear()
     global _corpus_pending, _replica
     with _corpus_lock:
         _corpus_claims.clear()
@@ -286,22 +304,30 @@ def stop() -> None:
 # Module level: FastAPI cannot resolve body models defined inside a function.
 
 
+def _said(text: str) -> str:
+    """A string a worker reports about itself, without control characters."""
+    return printable(text, len(text))
+
+
 class RegisterBody(BaseModel):
     node_id: str
     tier: int = Field(ge=1, le=2)
     vram_free_gb: float = Field(ge=0)
     vram_total_gb: float = 0.0
     tflops: float = 0.0
-    gpu_name: str = ""
-    runtime: str = ""
+    # Each the worker's word, so bounded, and kept printable (`_said`): they
+    # are stored with every registration and shown to anyone (UI review,
+    # 2026-11-08).
+    gpu_name: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
+    runtime: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
     # The worker's own version. Checked against the pool's below; a worker
     # from before this field says nothing, which is itself an answer.
     version: str = Field(default="", max_length=40)
     # Reported, not taken from the HTTP connection: a worker behind NAT sees a
     # different source address than the one its peers must dial.
-    host: str = ""
+    host: Annotated[str, Field(max_length=255), AfterValidator(_said)] = ""
     port: int = 47600
-    compute_capability: str = ""
+    compute_capability: Annotated[str, Field(max_length=16), AfterValidator(_said)] = ""
     # D24. Which enrolled device this worker is. Optional, and checked rather
     # than believed: a pool with no keys leaves it empty and behaves exactly as
     # it did, which is what makes turning identity on unable to break a running
@@ -1199,12 +1225,30 @@ def worker_assignment(node_id: str, request: Request) -> dict[str, Any]:
         # -1 unless this job is resuming. The worker fetches the merged adapter
         # and starts the trainer from this step rather than from zero.
         "resume_step": a.resume_step,
-        # What both ends of this job's boundaries derive their handshake from.
-        # Sent only to a worker that has already proved which node it is, and
-        # only for a stage it actually holds - which is what the check above
-        # this line establishes. Empty on an open pool.
-        "job_secret": auth.data_plane_secret(),
+        # D79. The token each of this stage's two boundaries handshakes with,
+        # and nothing a third machine could derive one from. Sent only to a
+        # worker that has proved which node it is, for a stage it holds. Empty
+        # on an open pool, and for the end a stage does not have.
+        **dict(zip(("link_up", "link_down"), _link_keys(a), strict=True)),
     }
+
+
+def _link_keys(a: Any) -> tuple[str, str]:
+    """The keys of the boundaries before and after `a`'s stage (D79)."""
+    pool_key = auth.data_plane_secret()
+    job = _jobs.get(a.job_id)
+    group = next((g for g in job.plan.groups if g.group_id == a.group_id), None) \
+        if pool_key and job is not None and job.plan is not None else None
+    if group is None:
+        return "", ""
+    nodes = [s.node_id for s in group.stages]
+
+    def key(b: int) -> str:
+        if not 0 <= b < len(nodes) - 1:
+            return ""
+        return link_key(pool_key, a.job_id, a.group_id, b, nodes[b], nodes[b + 1])
+
+    return key(a.stage_index - 1), key(a.stage_index)
 
 
 class DetachBody(BaseModel):
@@ -1873,6 +1917,8 @@ def revoke_key(key_id: str, request: Request) -> dict[str, Any]:
 # kept up by it.
 REQUEST_WAIT_S = 20.0
 REQUEST_POLL_S = 0.02
+# Where a served model takes requests: placed, or answering.
+SERVING = (JobState.PLANNED, JobState.RUNNING, JobState.DRAINING)
 
 
 @router.get("/jobs/{job_id}/requests")
@@ -1889,14 +1935,25 @@ async def next_request(
     job = await run_in_threadpool(_jobs.get, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
-    if node_id not in job.progress.stages:
+    # A group's first stage, and no other: any stage of the job was let take
+    # requests, read every user's prompt and answer in the model's name
+    # (review, 2026-11-08).
+    plan = job.plan
+    held = await run_in_threadpool(_jobs.held_by, job, node_id)
+    if held is None or held[0] != 0:
         raise HTTPException(
-            status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
+            status_code=409, detail=f"{node_id} is not a first stage of job {job_id}")
+    if job.state not in SERVING:
+        # Asleep or not yet placed: not taken, and not counted as alive.
+        return {"request": None, "state": job.state.value}
     until = time.monotonic() + max(0.0, min(wait, REQUEST_WAIT_S))
     await run_in_threadpool(_jobs.heard, job)
     _serving.asked(job_id)
     while True:
-        if job.state in TERMINAL:
+        # Looked at again on every pass: a poll held open across a re-placement
+        # or a sleep took the next request for a stage no longer there, and
+        # its client waited out the pickup timeout (review, 2026-11-08).
+        if job.state not in SERVING or job.plan is not plan:
             return {"request": None, "state": job.state.value}
         taken = _serving.take(job_id, node_id)
         if taken is not None or time.monotonic() >= until:
@@ -2441,7 +2498,9 @@ async def upload_adapter(
     rank: int = 8,
     alpha: int = 16,
     targets: str = "q_proj,v_proj",
-    step: int = -1,
+    # -1 is the run's final shard; below it, each step left a file no row
+    # names (input review, 2026-11-09).
+    step: int = Query(-1, ge=-1),
     kind: Literal["adapter", "optimizer"] = "adapter",
 ) -> dict[str, Any]:
     """One stage's LoRA weights, as raw safetensors bytes.
@@ -2466,7 +2525,9 @@ async def upload_adapter(
     # Named by step, so the previous checkpoint survives the next one: the
     # store keeps it as `<kind>-prev` for a rollback, and deletes the one
     # before it (`Store._rotate`).
-    dest = _shard_dir(job_id) / f"{kind}-{node_id}-{step}.safetensors"
+    # `@` is in no node name: with `-`, `a` at step -1 and `a-` at step 1 were
+    # one file.
+    dest = _shard_dir(job_id) / f"{kind}-{node_id}@{step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
     began = time.monotonic()
@@ -2502,6 +2563,11 @@ async def upload_adapter(
         raise HTTPException(
             status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
         ) from exc
+    except AdapterError as exc:
+        # Its tensors say another rank or other modules than the upload did.
+        if _store is not None:
+            await run_in_threadpool(_store.discard_unrecorded, str(dest))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         # No store. Refusing beats accepting an upload that vanishes and leaving
         # someone waiting for a download that will never work.
@@ -2666,6 +2732,9 @@ def served_adapter(job_id: str, adapter_id: str, node_id: str, request: Request)
             status_code=404,
             detail=f"{adapter_id} is not a finished adapter over {job.model_name}")
     adapter = found[0][0]
+    # Any finished adapter over the model may be named, a private job's too.
+    if _private(adapter):
+        _lab_only(node_id, PRIVATE_TIER_1)
     out = _shard_dir(adapter.job_id) / f"merged-{uuid.uuid4().hex[:8]}.safetensors"
     try:
         merge_artefact_to(_jobs, adapter, out)
@@ -2816,7 +2885,7 @@ def download_sync(
         headers["x-dscp-rate"] = str(_jobs.rate_of(job, gid))
         lease = _jobs.lease_for(job, gid, node_id)
         if lease is not None:
-            headers["x-dscp-span-start"] = str(lease.start)
+            headers["x-dscp-span-start"] = str(lease.read_from)
             headers["x-dscp-span-end"] = str(lease.end)
             headers["x-dscp-span-epoch"] = str(lease.epoch)
 
@@ -2889,15 +2958,23 @@ class ManifestBody(BaseModel):
 
 
 class FallbackBody(BaseModel):
-    reason: str = ""
+    # Sent on to every member, so bounded and printable as a worker's word is.
+    reason: Annotated[str, Field(max_length=500), AfterValidator(_said)] = ""
 
 
-def _sync_job(job_id: str, outer_step: int) -> Job:
+def _sync_job(job_id: str, outer_step: int, node_id: str) -> Job:
+    """The job of a peer-exchange route, asked by one of its members.
+
+    A machine in no job ended any job's exchange, and `share` read its body
+    before anything asked whose it was (input review, 2026-11-09).
+    """
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     if outer_step < 0:
         raise HTTPException(status_code=422, detail="outer_step cannot be negative")
+    if not job.is_member(node_id):
+        raise HTTPException(status_code=403, detail=f"{node_id} holds no stage of job {job_id}")
     return job
 
 
@@ -2907,7 +2984,7 @@ def peer_manifest(
 ) -> dict[str, Any]:
     """A member's tensors in place of its weights. Answers `peer` or `hub`."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     return _jobs.peer_manifest(job, node_id, outer_step, body.tensors, _registry)
 
 
@@ -2915,7 +2992,7 @@ def peer_manifest(
 def peer_plan(job_id: str, outer_step: int, request: Request, node_id: str) -> Response:
     """202 while members are arriving; then this member's peers and owners, or `hub`."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     status, view = _jobs.peer_plan(job, node_id, outer_step, _registry)
     return Response(content=json.dumps(view), status_code=status,
                     media_type="application/json")
@@ -2927,7 +3004,7 @@ def peer_fallback(
 ) -> dict[str, Any]:
     """A member's exchange failed; the step goes to the hub for every member."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     return _jobs.peer_fallback(job, node_id, outer_step, body.reason or "exchange failed")
 
 
@@ -2941,10 +3018,17 @@ async def peer_share(
     `upload_sync` averages on one.
     """
     auth.verify_worker(request, node_id)
-    job = await run_in_threadpool(_sync_job, job_id, outer_step)
+    job = await run_in_threadpool(_sync_job, job_id, outer_step, node_id)
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
+    # A share sent again (a cut, a reply that outlived the client's timeout)
+    # is the one already taken. Written over and then removed as refused, it
+    # was the file the closer was stitching, and the step went to the hub
+    # (review, 2026-11-08).
+    taken = _jobs.peer_share_taken(job, node_id, outer_step)
+    if taken is not None:
+        return {"accepted": True, "outer_step": outer_step, "closed": taken, "path": "peer"}
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:
@@ -2968,7 +3052,7 @@ def peer_served(job_id: str, outer_step: int, request: Request, node_id: str) ->
     and what `download_sync`'s headers would have said. 202 while it is open;
     `{"path": "hub"}` if it fell back, and then the member uploads."""
     auth.verify_worker(request, node_id)
-    job = _sync_job(job_id, outer_step)
+    job = _sync_job(job_id, outer_step, node_id)
     served = _jobs.peer_served(job, outer_step)
     if served is None:
         return Response(content=json.dumps({"path": "peer", "ready": False}),
@@ -2980,7 +3064,7 @@ def peer_served(job_id: str, outer_step: int, request: Request, node_id: str) ->
             served["rate"] = _jobs.rate_of(job, gid)
             lease = _jobs.lease_for(job, gid, node_id)
             if lease is not None:
-                served["span"] = [lease.start, lease.end, lease.epoch]
+                served["span"] = [lease.read_from, lease.end, lease.epoch]
     return Response(content=json.dumps(served), media_type="application/json")
 
 
@@ -2991,10 +3075,7 @@ def download_resume(
     step: int | None = None,
     node_id: str = "",
 ) -> Response:
-    # Any enrolled worker, not a named one: a re-plan can hand this job's stages
-    # to any machine in the pool, and the one that needs the checkpoint is
-    # whichever the solver just chose.
-    auth.verify_worker(request)
+    caller = auth.verify_worker(request, node_id)
     """The checkpoint a recovering job continues from.
 
     Separate from `/adapter`, which is the finished artefact. They answer
@@ -3005,6 +3086,16 @@ def download_resume(
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    # The submitter's weights (D2), so not any enrolled worker's: a stage of
+    # the job, whichever machine the solver just chose, and a Tier 1 verifier
+    # recomputing a claim (D16). A private job's go to lab machines only (D12).
+    if _private(job):
+        _lab_only(caller, PRIVATE_TIER_1)
+    elif _jobs.held_by(job, caller) is None:
+        _lab_only(caller, (
+            f"{caller} holds no stage of job {job_id}: its checkpoint goes to "
+            f"the job's stages and to Tier 1 verifiers (D2, D16)"
+        ))
     # Streamed from disk when it is there. A full-weight resume file is the
     # whole model, and `Response(content=...)` holds all of it while the socket
     # drains - on an orchestrator that has already merged it once.
@@ -3015,8 +3106,7 @@ def download_resume(
     # not got to it, so what is served is never the point before it.
     settle_freezes(_jobs, job_id)
     # The asker's own moments where the weights are the sync's: they carry
-    # none, and a stage keeps its own across a sync. Named, not checked, as the
-    # rest of this route: any enrolled worker may fetch a checkpoint.
+    # none, and a stage keeps its own across a sync. `node_id` is the token's.
     on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
         or _jobs.resume_checkpoint_path(job, kind, step)
     # Not the step it resumes at: its own shard from the step before is.
@@ -3114,12 +3204,73 @@ def job_challenges(
     not a named one. What it may *not* do is choose which claim to check - the
     sampling is the orchestrator's, because a verifier that picked its own
     targets could agree to check only its friends.
+
+    Tier 1 only, as `/verify/work` is (D16): a stage that sees which of its
+    claims are queued for checking can replace them before the verdict, and a
+    private job's dataset spec is in the answer (accounting review, 2026-11-08).
     """
-    auth.verify_worker(request)
+    _lab_only(auth.verify_worker(request), VERIFY_TIER_1)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     return {"job_id": job_id, "challenges": _jobs.challenges(job, limit, seed)}
+
+
+# Who may rule on a claim (D16).
+VERIFY_TIER_1 = (
+    "verification is Tier 1 work (D16): a verdict decides whether "
+    "somebody is paid, so it comes from a machine an administrator controls"
+)
+# What a private job holds (D12).
+PRIVATE_TIER_1 = (
+    "this belongs to a job that runs on Tier 1 machines only (D12): its "
+    "data and its weights go to lab machines and to no others"
+)
+
+
+def _is_lab(node_id: str) -> bool:
+    """Whether the registry has `node_id` as a Tier 1 machine.
+
+    The registry's tier, never the caller's word: a machine that joined by
+    invitation is held to the tier its device row was given (`register`).
+    """
+    report = _registry.report(node_id) if node_id else None
+    return report is not None and report.tier == TIER_LAB
+
+
+def _corpora_in_use() -> set[str]:
+    """The corpora of jobs that have not finished, which `trim` must leave."""
+    return {j.corpus_name for j in _jobs.all() if j.state not in TERMINAL and j.corpus_name}
+
+
+def _lab_only(node_id: str, detail: str) -> None:
+    """403 unless `node_id` is a Tier 1 machine. An open pool has no
+    identities to tell apart, so nothing is refused there."""
+    if auth.enabled() and not _is_lab(node_id):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _private(job: Job) -> bool:
+    """A job whose data and weights stay on lab machines (D12), the rule the
+    evaluator is chosen by too."""
+    return job.tier1_only or job.dataset_privacy != "public"
+
+
+def _uploaded_name(job: Job) -> str:
+    """The uploaded dataset (`file:<id>`) a job reads, or ''."""
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        source = str(json.loads(job.dataset).get("source", ""))
+        if source.startswith("file:"):
+            return source.removeprefix("file:")
+    return ""
+
+
+def _private_dataset(dataset_id: str) -> bool:
+    return any(_private(j) and _uploaded_name(j) == dataset_id for j in _jobs.all() if j.dataset)
+
+
+def _private_corpus(name: str) -> bool:
+    return any(_private(j) and j.corpus_name == name for j in _jobs.all())
 
 
 @router.get("/verify/work")
@@ -3133,16 +3284,7 @@ def verification_work(request: Request, limit: int = 1, seed: int = 0) -> dict[s
     being checked.
     """
     node_id = auth.verify_worker(request)
-    report = _registry.report(node_id) if node_id else None
-    if report is not None and report.tier != TIER_LAB:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "verification is Tier 1 work (D16): a verdict decides whether "
-                "somebody is paid, so it comes from a machine an administrator "
-                "controls"
-            ),
-        )
+    _lab_only(node_id, VERIFY_TIER_1)
     return {"work": _jobs.verification_work(limit, seed)}
 
 
@@ -3161,6 +3303,9 @@ def submit_verdict(
     # whole point is that somebody other than the claimant recomputed this.
     # `verify_worker` returns whoever the token belongs to.
     verifier = auth.verify_worker(request)
+    # The same rule as the work it answers: a verdict zeroes a stage's pay
+    # (`meter`), and the last one recorded stands.
+    _lab_only(verifier, VERIFY_TIER_1)
     job = _jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
@@ -3290,8 +3435,10 @@ async def upload_dataset(request: Request) -> dict[str, Any]:
 
 @router.get("/datasets/{dataset_id}")
 def download_dataset(dataset_id: str, request: Request) -> Response:
-    auth.verify_worker(request)
+    node = auth.verify_worker(request)
     """The corpus itself, for a worker that was assigned a job naming it."""
+    if _private_dataset(dataset_id):
+        _lab_only(node, PRIVATE_TIER_1)
     directory = _dataset_dir()
     try:
         path = (directory / dataset_id).resolve()
@@ -3410,9 +3557,6 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
     global _replica
     node = auth.verify_worker(request, node_id)
     store = _standby(request)
-    held = have.split(".")
-    if len(held) == 2 and all(part.isdigit() for part in held):
-        _registry.set_replica_held(node, int(held[0]), int(held[1]))
     with _replica_lock:
         now = time.monotonic()
         stale = _replica is None or (now - _replica[4] >= REPLICA_MIN_S and store.changed())
@@ -3429,6 +3573,13 @@ def replica(request: Request, node_id: str = "", have: str = "") -> Response:
             _replica = (path, term, seq, digest, now)
             log.info("replica made", term=term, seq=seq, bytes=path.stat().st_size)
         path, term, seq, digest, _ = _replica  # type: ignore[misc]
+    # What it says it holds is what the succession order ranks it by, and it
+    # can hold no copy newer than the one on offer: a number past that put any
+    # machine first, and one past 64 bits made every machine's roster
+    # unreadable (`Entry.replica` is two u64s), so nobody could stand in.
+    held = have.split(".")
+    if len(held) == 2 and all(part.isascii() and part.isdigit() and len(part) <= 20 for part in held):
+        _registry.set_replica_held(node, *min((int(held[0]), int(held[1])), (term, seq)))
     if have == f"{term}.{seq}":
         return JSONResponse(status_code=202, content={"state": "current", "term": term, "seq": seq})
     return FileResponse(
@@ -3592,8 +3743,11 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
     A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out` with
     its size, not in `files`: a standby knows it does not hold that job.
     """
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     store = _standby(request)
+    # A laptop may stand in (D37), and holds no private job's files (D12): it
+    # is told it does not hold that job, as for one too large to copy.
+    lab = not auth.enabled() or _is_lab(node)
     files: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
     for job in _jobs.all():
@@ -3601,45 +3755,45 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
             continue
         found = [(f, held) for f in _job_files(store, job.job_id) if (held := _size_and_digest(f))]
         total = sum(size for _, (size, _) in found)
-        if total > REPLICA_JOB_MAX_BYTES:
+        if total > REPLICA_JOB_MAX_BYTES or (_private(job) and not lab):
             left_out.append({"job_id": job.job_id, "bytes": total})
             continue
         files.extend(
             {"path": f"shards/{job.job_id}/{f.name}", "bytes": size, "sha256": digest}
             for f, (size, digest) in found
         )
-    for f in _uploaded_datasets():
+    for f in _uploaded_datasets(private=lab):
         if held := _size_and_digest(f):
             files.append({"path": f"datasets/{f.name}", "bytes": held[0], "sha256": held[1]})
     return {"files": files, "left_out": left_out}
 
 
-def _uploaded_datasets() -> list[Path]:
+def _uploaded_datasets(private: bool = True) -> list[Path]:
     """The uploaded datasets (`file:<id>`) of every job that is not over,
     which a stand-in could not lease new windows of without (U2). Each is
-    capped at `MAX_DATASET_BYTES` when it is uploaded."""
+    capped at `MAX_DATASET_BYTES` when it is uploaded. `private=False` leaves
+    out any a private job reads (D12)."""
     out: dict[str, Path] = {}
     directory = _dataset_dir()
     for job in _jobs.all():
         if job.state in TERMINAL or not job.dataset:
             continue
-        with contextlib.suppress(ValueError, AttributeError):
-            source = str(json.loads(job.dataset).get("source", ""))
-            if source.startswith("file:"):
-                # Found by listing the folder and never by joining the name to it.
-                name = source.removeprefix("file:")
-                match = [f for f in directory.glob("*.jsonl") if f.name == name and f.is_file()]
-                if match:
-                    out[name] = match[0]
+        name = _uploaded_name(job)
+        if name and (private or not _private_dataset(name)):
+            # Found by listing the folder and never by joining the name to it.
+            match = [f for f in directory.glob("*.jsonl") if f.name == name and f.is_file()]
+            if match:
+                out[name] = match[0]
     return [out[n] for n in sorted(out)]
 
 
 @router.get("/replica/datasets/{dataset_id}")
 def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Response:
     """One of the uploaded datasets `/replica/files` lists, with its digest."""
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     _standby(request)
-    match = [f for f in _uploaded_datasets() if f.name == dataset_id]
+    lab = not auth.enabled() or _is_lab(node)
+    match = [f for f in _uploaded_datasets(private=lab) if f.name == dataset_id]
     if not match:
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id} of an unfinished job")
     return FileResponse(match[0], media_type="application/x-ndjson",
@@ -3649,9 +3803,11 @@ def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Res
 @router.get("/replica/files/{job_id}/{name}")
 def replica_file(job_id: str, name: str, request: Request, node_id: str = "") -> Response:
     """One of the files `/replica/files` lists, with its digest."""
-    auth.verify_worker(request, node_id)
+    node = auth.verify_worker(request, node_id)
     store = _standby(request)
     job = _jobs.get(job_id)
+    if job is not None and _private(job):
+        _lab_only(node, PRIVATE_TIER_1)
     # Found by listing the folder and never by joining the name to it, which
     # is what keeps a name from being a path.
     match = [f for f in _job_files(store, job_id) if f.name == name] if job else []
@@ -3775,6 +3931,8 @@ def fetch_corpus(
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    if _private_corpus(name):
+        _lab_only(node, PRIVATE_TIER_1)
     if probe:
         return JSONResponse(
             status_code=200 if path.exists() else 202,
@@ -3788,6 +3946,9 @@ def fetch_corpus(
             headers={"x-dscp-sha256": path.with_suffix(".sha256").read_text().strip()},
         )
     now = time.monotonic()
+    # A Tier 2 machine is told to build and holds no claim: what it builds it
+    # keeps (`share_corpus`), so nobody waits on it.
+    claims = not auth.enabled() or _is_lab(node)
     with _corpus_lock:
         # A lapsed claim is one nobody holds; kept, there was one per name
         # ever asked for (D15). The coordinator's own build never lapses.
@@ -3799,11 +3960,22 @@ def fetch_corpus(
             # A build started here may be this corpus; it says within seconds.
             holder = COORDINATOR
         elif not holder or holder == node or now - since > CORPUS_CLAIM_S:
-            _corpus_claims[name] = (node, now)
+            if claims:
+                _corpus_claims[name] = (node, now)
             holder = node
     state = "build" if holder == node else "wait"
     log.info("corpus asked for", corpus=name, node_id=node, state=state, builder=holder)
     return JSONResponse(status_code=202, content={"state": state, "builder": holder})
+
+
+def _job_windows(job: Job) -> tuple[int, int]:
+    """The window width and seed a job's trainers read its corpus at."""
+    try:
+        seed = DatasetSpec.from_json(json.loads(job.dataset)).seed if job.dataset else -1
+    except (ValueError, TypeError, KeyError):
+        seed = -1
+    return job.seq_len + 1, seed
+
 
 
 @router.get("/corpora/{name}/span")
@@ -3831,6 +4003,8 @@ def fetch_span(
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    if _private_corpus(name):
+        _lab_only(node, PRIVATE_TIER_1)
 
     def told(state: str) -> Response:
         return JSONResponse(status_code=202, content={"state": state})
@@ -3849,7 +4023,7 @@ def fetch_span(
                     raise HTTPException(
                         status_code=422,
                         detail=f"at most {MAX_CLAIM_WINDOWS} windows, each below {total}")
-                blob = cut(corpus, wids, width)
+                blob = spans.chosen(corpus, wids, width)
             elif held:
                 blob = spans.held(corpus, width, seed, holdout, held)
             else:
@@ -3858,13 +4032,15 @@ def fetch_span(
                     gid = _jobs.group_of(job, node) if job is not None else None
                     if job is None or gid is None:
                         return told("whole")
-                    if job.corpus_windows <= 0:
+                    if job.corpus_windows <= 0 and (width, seed) == _job_windows(job):
                         # Built here, so no stage has reported its size yet.
+                        # At the job's own width and seed only: the query is
+                        # the asker's, and the first count is the ledger's.
                         _jobs.note_corpus(job, {"windows": corpus.windows(width), "seed": seed})
                     lease = _jobs.lease_for(job, gid, node)
                     if lease is None:
                         return told("whole")
-                    start, end, epoch = lease.start, lease.end, lease.epoch
+                    start, end, epoch = lease.read_from, lease.end, lease.epoch
                 # A span that is most of the corpus saves nothing and is built in memory.
                 if (end - start) * 2 > corpus.windows(width):
                     return told("whole")
@@ -3996,6 +4172,8 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
                     _corpus_claims[candidate] = (COORDINATOR, float("inf"))
                 _corpus_pending -= 1
                 pending = False
+            # Named before the file is there to be asked for (D12).
+            _jobs.name_corpus(job_id, candidate)
             if taken:
                 # It is here already, or a machine is building it: one is enough.
                 proc.terminate()
@@ -4015,7 +4193,7 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
             # the moment it has its name, and it is served with its digest.
             dest.with_suffix(".sha256").write_text(_sha256_of(built))
             os.replace(built, dest)
-            corpora.trim(dest.parent, keep=dest)
+            corpora.trim(dest.parent, keep=dest, in_use=_corpora_in_use())
             log.info("corpus built here", job_id=job_id, corpus=name, bytes=size)
     except OSError as exc:
         log.warning("corpus build here failed", job_id=job_id, corpus=name, why=str(exc))
@@ -4031,14 +4209,30 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
 
 
 @router.put("/corpora/{name}")
-async def share_corpus(name: str, request: Request, node_id: str = "") -> dict[str, Any]:
+async def share_corpus(
+    name: str, request: Request, node_id: str = "", job_id: str = "",
+) -> dict[str, Any]:
     """Take a built corpus from the machine that built it.
 
     The first one stored stays: the name already fixes the bytes, so a second
     upload could only be the same file or a wrong one.
+
+    From a Tier 1 machine only. Nothing here can tell the right bytes from
+    wrong ones, the name being a hash of the inputs and not of the file, and
+    every group of every job on the dataset trains on what is stored: one
+    laptop's upload would choose all of their data. A Tier 2 machine builds
+    its own and keeps it. `job_id` is the job it was built for, named before
+    the file is, so a private job's corpus is never served unmarked (D12).
     """
     node = auth.verify_worker(request, node_id)
     path = _corpus_path(name)
+    _lab_only(node, (
+        "a corpus every group trains on is taken from a Tier 1 machine only: "
+        "its bytes cannot be checked against its name, so a Tier 2 machine "
+        "builds its own and keeps it"
+    ))
+    if job_id:
+        _jobs.name_corpus(job_id, name)
     if path.exists():
         return {"stored": False, "bytes": path.stat().st_size}
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -4069,7 +4263,7 @@ async def share_corpus(name: str, request: Request, node_id: str = "") -> dict[s
     with _corpus_lock:
         _corpus_claims.pop(name, None)
     # A corpus that goes is not lost: the next machine to ask is told to build.
-    corpora.trim(path.parent, keep=path)
+    corpora.trim(path.parent, keep=path, in_use=_corpora_in_use())
     log.info("corpus shared", corpus=name, bytes=size, node_id=node)
     return {"stored": True, "bytes": size}
 
@@ -4299,18 +4493,24 @@ class EnrolBody(BaseModel):
     fingerprint: str = ""
     node_id: str = ""
     tier: int = 2
-    gpu_name: str = ""
+    gpu_name: Annotated[str, Field(max_length=128), AfterValidator(_said)] = ""
     vram_total_mb: int = 0
 
 
+# `identity.device_id`: 16 bytes of blake2b, hex. Pinned, because the open
+# challenge route stored whatever it was sent for a minute (input review,
+# 2026-11-09).
+DeviceId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
 class ChallengeBody(BaseModel):
-    device_id: str
+    device_id: DeviceId
 
 
 class ResumeBody(BaseModel):
-    device_id: str
-    nonce: str
-    signature: str                      # hex, 64 bytes
+    device_id: DeviceId
+    nonce: Annotated[str, Field(max_length=64)]
+    signature: Annotated[str, Field(max_length=128)]  # hex, 64 bytes
 
 
 class ClaimBody(BaseModel):
@@ -4444,6 +4644,15 @@ def _hand_files(store: Store, into: Path) -> tuple[list[str], dict[tuple[str, st
     return sorted(running), files
 
 
+# The requests already answered, by their half of the key exchange, while they
+# are recent enough to be answered at all. A request the maker sent is
+# readable by whoever is on the path, and answered again it handed over again
+# under a new token: the maker's own fetch then failed, and the stand-in was
+# kept from coordinating for as long as anybody repeated it (review, 2026-11-08).
+_handover_asked: dict[str, float] = {}
+_handover_asked_lock = threading.Lock()
+
+
 @router.post("/pool/handover")
 def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
     """Give the pool back to the machine that made it (D37).
@@ -4468,9 +4677,20 @@ def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="this machine made the pool; there is nothing to give back")
     try:
         # The request is checked before anything is copied.
-        election.check_asked(pool, body.model_dump())
+        ephemeral = election.check_asked(pool, body.model_dump())
     except pools.PoolError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    now = time.time()
+    with _handover_asked_lock:
+        for seen, at in list(_handover_asked.items()):
+            if now - at > 2 * election.HANDOVER_SKEW_S:
+                del _handover_asked[seen]
+        if ephemeral in _handover_asked:
+            raise HTTPException(
+                status_code=403,
+                detail="that request for the pool was answered already; the maker asks again with a new one",
+            )
+        _handover_asked[ephemeral] = now
     # Nothing is taken in from here: what the copy below misses would be lost.
     handed_back.update(at=time.time(), done=False)
     folder = Path(_store.path).resolve().parent / "handover"
@@ -4525,8 +4745,16 @@ def pool_handover_file(job_id: str, name: str, request: Request) -> StreamingRes
 
 @router.post("/pool/handover/done")
 def pool_handover_done(request: Request) -> dict[str, Any]:
-    """The maker has every file: this machine stops serving."""
-    _handing(request)["done"] = True
+    """The maker has every file: this machine stops serving.
+
+    Said under the handover's key (`election.done_proof`), not by the token
+    alone: the token is readable by whoever is on the path, and a `done` from
+    them stopped this machine before the maker had what it needs."""
+    held = _handing(request)
+    proof = request.headers.get("x-dscp-done", "")
+    if not hmac.compare_digest(proof.encode(), election.done_proof(held["key"], held["token"]).encode()):
+        raise HTTPException(status_code=403, detail="that is not the maker saying it has every file")
+    held["done"] = True
     return {"ok": True}
 
 

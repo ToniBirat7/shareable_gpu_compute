@@ -121,6 +121,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- on the tokeniser and only a worker can report it.
     corpus_windows  INTEGER NOT NULL DEFAULT 0,
     corpus_seed     INTEGER NOT NULL DEFAULT 0,
+    -- Its file name (`<key>.bin`): what a private job's corpus is refused to a
+    -- Tier 2 machine by (D12). Persisted, because a stage reports it once.
+    corpus_name     TEXT NOT NULL DEFAULT '',
     -- Recovery state (D13), and it has to be here rather than in memory for the
     -- same reason the DiLoCo momentum is. `restarts` is the budget a job has
     -- already spent against `MAX_RESTARTS`; unpersisted, an orchestrator
@@ -748,24 +751,33 @@ class Store:
         A row names its file by the whole path it was written to, and that path
         is another machine's when this database is a copy a standby kept (D37),
         or another folder's when the home was moved. A file of the same name
-        under this database's `shards/<job>/` is that file. A row whose file is
-        in neither place is left as it is, to fail where it is read and say so.
+        under this database's `shards/<job>/` is that file.
+
+        Every row ends up naming a file under `shards/`, there or not: the
+        routes serve a row's file as it stands, and a copy a standby was given
+        by a coordinator that is not to be trusted could name any file on this
+        machine (trust review, 2026-11-08). One whose file is not there fails
+        where it is read and says so; one that cannot be placed there is
+        cleared.
         """
         if self.path == ":memory:":
             return 0
-        here = Path(self.path).resolve().parent / "shards"
+        here = (Path(self.path).resolve().parent / "shards").resolve()
         moved = 0
         for table, column in self.FILE_COLUMNS:
             rows = self._db.execute(
                 f"SELECT rowid, job_id, {column} AS path FROM {table} WHERE {column} != ''"
             ).fetchall()
             for row in rows:
-                mine = here / row["job_id"] / Path(row["path"]).name
-                if str(mine) != row["path"] and not Path(row["path"]).exists() and mine.exists():
-                    self._db.execute(
-                        f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (str(mine), row["rowid"])
-                    )
-                    moved += 1
+                if Path(row["path"]).resolve().is_relative_to(here):
+                    continue
+                mine = (here / row["job_id"] / Path(row["path"]).name).resolve()
+                placed = mine.is_relative_to(here) and len(mine.relative_to(here).parts) == 2
+                self._db.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                    (str(mine) if placed else "", row["rowid"]),
+                )
+                moved += 1
         return moved
 
     # Columns added after a database may already exist in the wild. `CREATE
@@ -814,6 +826,7 @@ class Store:
         ("jobs", "group_spiked_at", "TEXT NOT NULL DEFAULT '{}'"),
         ("jobs", "corpus_windows", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "corpus_seed", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs", "corpus_name", "TEXT NOT NULL DEFAULT ''"),
         ("jobs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
         ("jobs", "resume_step", "INTEGER NOT NULL DEFAULT -1"),
         ("jobs", "asleep_since", "REAL NOT NULL DEFAULT 0"),
@@ -1072,7 +1085,7 @@ class Store:
                                   warmup_steps, lr, weight_decay, lora_rank, lora_alpha, lora_dropout,
                                   group_resume, group_restarts,
                                   group_skip, group_rollbacks, group_spiked_at,
-                                  corpus_windows, corpus_seed,
+                                  corpus_windows, corpus_seed, corpus_name,
                                   restarts, resume_step, asleep_since, ledger,
                                   group_missed_syncs, max_missed_syncs, excused_groups,
                                   group_rates,
@@ -1081,7 +1094,7 @@ class Store:
                                   evaluator, evaluator_assigned_at, eval_deadline, eval_candidates,
                                   state, reason, reason_at, problem, warnings, profile, plan,
                                   created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     state=excluded.state, reason=excluded.reason, reason_at=excluded.reason_at,
                     problem=excluded.problem,
@@ -1096,6 +1109,7 @@ class Store:
                     group_spiked_at=excluded.group_spiked_at,
                     corpus_windows=excluded.corpus_windows,
                     corpus_seed=excluded.corpus_seed,
+                    corpus_name=excluded.corpus_name,
                     restarts=excluded.restarts,
                     resume_step=excluded.resume_step,
                     asleep_since=excluded.asleep_since,
@@ -1138,7 +1152,7 @@ class Store:
                     json.dumps({str(k): v for k, v in job.group_skip.items()}),
                     json.dumps({str(k): v for k, v in job.group_rollbacks.items()}),
                     json.dumps({str(k): v for k, v in job.group_spiked_at.items()}),
-                    job.corpus_windows, job.corpus_seed,
+                    job.corpus_windows, job.corpus_seed, getattr(job, "corpus_name", ""),
                     job.restarts, job.resume_step, float(getattr(job, "asleep_since", 0.0)), job.ledger,
                     json.dumps({str(k): v for k, v in getattr(job, "group_missed_syncs", {}).items()}),
                     int(getattr(job, "max_missed_syncs", 2)),

@@ -291,3 +291,24 @@ def test_an_open_pool_takes_the_first_connection_as_before():
     assert out["conn"] is not None
     s.close()
     out["conn"].close()
+
+
+def test_a_stranger_holding_a_connection_does_not_keep_the_peer_out(monkeypatch):
+    """Connections were shaken hands with one at a time, so a stranger that
+    connected first and said nothing held the listener for its whole
+    handshake deadline, and the real peer's dial gave up meanwhile (wire
+    review, 2026-11-08)."""
+    monkeypatch.setattr(paths, "HELLO_TIMEOUT_S", 30.0)
+    srv = paths.listen(0)
+    port = srv.getsockname()[1]
+    out: dict = {}
+    t = _serve(srv, TOKEN, out)
+    stranger = socket.create_connection(("127.0.0.1", port))
+
+    s, _, _ = paths.dial(paths.parse_candidates(f"127.0.0.1:{port}"), TOKEN, "real", timeout_s=3)
+    t.join(5)
+    assert "error" not in out, out
+    assert out["peer"].endswith("127.0.0.1")
+    s.close()
+    out["conn"].close()
+    stranger.close()

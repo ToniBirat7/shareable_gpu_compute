@@ -147,7 +147,8 @@ def a_job(monkeypatch, job_id: str = "j1", state: str = "hibernating"):
     from daemon.api import orchestrator
     from daemon.scheduler.jobs import JobState
 
-    job = SimpleNamespace(job_id=job_id, state=JobState(state), dataset="")
+    job = SimpleNamespace(job_id=job_id, state=JobState(state), dataset="",
+                          tier1_only=False, dataset_privacy="public")
     held = {job_id: job}
     monkeypatch.setattr(orchestrator._jobs, "all", lambda: list(held.values()))
     monkeypatch.setattr(orchestrator._jobs, "get", held.get)
@@ -336,7 +337,10 @@ def test_a_row_whose_file_is_in_neither_place_is_left_to_say_so(tmp_path):
     store.put_resume("j1", b"", step=3, at=time.time(), path="/somebody/elses/disk/resume.safetensors")
     store.close()
     again = Store(tmp_path / "pool.db")
-    assert str(again.resume_path("j1")[0]) == "/somebody/elses/disk/resume.safetensors"
+    # Named where it would be here, never somebody else's path: the routes
+    # serve a row's file as it stands (trust review, 2026-11-08).
+    assert again.resume_path("j1")[0] == (tmp_path / "shards" / "j1" / "resume.safetensors").resolve()
+    assert again.resume_step("j1") is None
 
 
 # ───────────── who is here, and the order they would coordinate in (step 3) ─────────────
@@ -608,7 +612,12 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     # What the maker holds as listed is not fetched again.
     assert fetched == [("j1", "global-weights.safetensors")]
     assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 2, before the takeover"
-    assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 200
+    # The token alone travels in the clear, so it does not stop the stand-in:
+    # anybody on the path could have, before the maker had its files.
+    assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 403
+    assert orchestrator.handed_back["done"] is False
+    proof = {**said, "x-dscp-done": election.done_proof(key, listed["token"])}
+    assert (await client.post("/api/v1/pool/handover/done", headers=proof)).status_code == 200
     assert orchestrator.handed_back["done"] is True
 
     coordinator.put_files(listed, staged, maker)
@@ -694,3 +703,40 @@ def test_what_a_machine_says_of_itself_is_kept_as_its_types_and_nothing_else():
     reg.set_replica_held("a", 2, 9)
     reg.set_replica_held("nobody", 2, 9)
     assert reg.standby_of("a")["replica"] == (2, 9) and reg.standby_of("nobody") == {}
+
+
+async def test_a_machine_is_ranked_by_no_copy_newer_than_the_one_on_offer(client, tmp_path):
+    """`have` was taken at its word: a machine that said it held a copy no
+    coordinator made went first in the succession order, and one past 64 bits
+    left every machine's roster unreadable (`Entry.replica` is two u64s), so
+    nobody could stand in (review, 2026-11-08)."""
+    from daemon.api import orchestrator
+
+    orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
+    store = orchestrator._store
+    await a_machine(client, store, "laptop", tier=2, wired=False, battery=True, free_gb=80)
+    await a_machine(client, store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
+    offer = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
+    on_offer = [int(offer.headers["x-dscp-term"]), int(offer.headers["x-dscp-seq"])]
+    for have in ("18446744073709551616.0", "9.99999", "1.²"):
+        await client.get("/api/v1/replica", params={"node_id": "laptop", "have": have})
+    roster = (await client.get("/api/v1/replica/roster", params={"node_id": "lab-pc"})).json()["roster"]
+    laptop = next(e for e in roster if e["node_id"] == "laptop")
+    assert laptop["replica"] == on_offer, laptop
+    assert all(0 <= n < 2**64 for e in roster for n in e["replica"])
+
+
+async def test_a_request_for_the_pool_is_answered_once(client, tmp_path, monkeypatch):
+    """Readable by anybody on the path, a request answered again handed the
+    pool over again under a new token, so the maker's own fetch failed, and
+    each repeat kept the stand-in from coordinating (review, 2026-11-08). The
+    maker asks again with a new request, which is answered."""
+    from daemon.models import election
+
+    s = await a_stand_in(client, tmp_path, monkeypatch)
+    asked, _ = election.ask_back(s.pool)
+    assert (await client.post("/api/v1/pool/handover", json=asked)).status_code == 200
+    again = await client.post("/api/v1/pool/handover", json=asked)
+    assert again.status_code == 403 and "answered already" in again.text
+    fresh, _ = election.ask_back(s.pool)
+    assert (await client.post("/api/v1/pool/handover", json=fresh)).status_code == 200

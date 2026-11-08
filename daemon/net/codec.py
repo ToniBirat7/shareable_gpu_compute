@@ -102,7 +102,12 @@ def decode(tensors: dict[str, Any], device: Any = None) -> dict[str, Any]:
             out[name] = t
             continue
         scale = scale.to(device) if device is not None else scale
-        if (t.dtype != torch.int8 or t.dim() == 0 or t.shape[:-1] != scale.shape[:-1]
+        # The scale decides the dtype decoded to, so it is one `encode` makes:
+        # a peer's int64 or float64 scale was a crash on this stage, a uint8
+        # one a wrong value, and a 0-d one an `IndexError` (review, 2026-11-08).
+        if (t.dtype != torch.int8 or t.dim() == 0 or scale.dim() == 0
+                or scale.dtype not in (torch.bfloat16, torch.float16, torch.float32)
+                or t.shape[:-1] != scale.shape[:-1]
                 or scale.shape[-1] == 0 or t.shape[-1] % scale.shape[-1]):
             from daemon.net.wire import WireError
 

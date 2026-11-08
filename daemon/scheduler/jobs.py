@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from daemon import problems
 from daemon.accounting.commit import (
+    CommitError,
     Commitment,
     Evidence,
     Verdict,
@@ -434,6 +435,7 @@ class Job:
     # address it in the same global order the workers do.
     corpus_windows: int = 0
     corpus_seed: int = 0
+    corpus_name: str = ""
     # Trade about 50% more compute for roughly a thirtieth of the activation
     # memory. Off by default because it changes what a plan costs, and the
     # fitted memory model is calibrated against runs that did not use it.
@@ -613,6 +615,35 @@ def credit_own_footprint(job: Job, peers: list[Peer]) -> list[Peer]:
 # minutes apart, so a second try is already rare.
 SLICE_TRIES = 3
 
+def _as_its_tensors_say(path: Path, rank: int, targets: str) -> tuple[int, str]:
+    """A LoRA shard's rank and target modules, as its tensors name them.
+
+    What the upload's query says is not taken: the config the artefact loads
+    by is built from these, and one stage's word for them set it for every
+    stage (input review, 2026-11-09). A file with no LoRA tensors keeps what
+    it was said to be, which is all there is to go on.
+    """
+    try:
+        entries, _ = read_header(path)
+    except MergeError as exc:
+        raise AdapterError(str(exc)) from exc
+    held = sorted({e.name.split(".lora_")[0].rsplit(".", 1)[-1] for e in entries if ".lora_" in e.name})
+    ranks = {e.shape[0] for e in entries if ".lora_A" in e.name and e.shape}
+    if not held or len(ranks) != 1:
+        return rank, targets
+    return ranks.pop(), ",".join(held)
+
+
+def _unpinned_hub_dataset(job: Job) -> str:
+    """The `hf:` source a job reads with no revision named, or ''."""
+    try:
+        spec = json.loads(job.dataset) if job.dataset else {}
+    except ValueError:
+        return ""
+    source = str(spec.get("source", "")) if isinstance(spec, dict) else ""
+    return source if source.startswith("hf:") and not spec.get("revision") else ""
+
+
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
 
@@ -675,6 +706,9 @@ class JobQueue:
         # The outer step each job was at in a copy of the pool's state this
         # queue was started on (`started_from_copy`), and nothing otherwise.
         self._copied: dict[str, int] = {}
+        # The step each job caught up to that way. Its global weights are the
+        # copy's older ones until that step closes, so they are no step's base.
+        self._caught_up: dict[str, int] = {}
         if store is not None:
             self._restore(store)
 
@@ -764,6 +798,7 @@ class JobQueue:
                 },
                 corpus_windows=int(row.get("corpus_windows") or 0),
                 corpus_seed=int(row.get("corpus_seed") or 0),
+                corpus_name=str(row.get("corpus_name") or ""),
                 # Restored rather than reset. `restarts` is a budget already
                 # spent and `resume_step` is where the run got to; defaulting
                 # them silently gives a restarted orchestrator a fresh restart
@@ -830,6 +865,15 @@ class JobQueue:
         settled = {e.job_id for e in self._credits}
         for job in self._jobs.values():
             job.settled = job.state in TERMINAL and job.job_id in settled
+            # Finished and never paid: the settlement's store write failed, or
+            # the coordinator stopped between the two. Nothing else settles a
+            # finished job, so this is the one chance (review, 2026-11-08).
+            if job.state in TERMINAL and not job.settled and job.progress.stages:
+                try:
+                    self.settle(job)
+                except Exception:  # noqa: BLE001 - a restart is not refused for it
+                    log.error("a finished job could not be settled", job_id=job.job_id,
+                              exc_info=True)
         log.info(
             "restored from store",
             jobs=len(self._jobs),
@@ -1018,6 +1062,10 @@ class JobQueue:
             peers,
             self.registry.links(),
             job.profile,
+            # The ports measured closed: without them every boundary was taken
+            # to be openable, and a stage was placed across one that is not
+            # and hung on connect (#34, review, 2026-11-08).
+            ports=self.registry.ports(),
             seq_len=job.seq_len,
             submitter_id=job.submitter_id,
             pinned_first_k=job.pinned_first_k,
@@ -1468,6 +1516,7 @@ class JobQueue:
             p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
             if p.node_id not in avoid and p.node_id not in held
         ]
+        alone = ""
         try:
             plan, slow = self._fast_enough(
                 job, peers, lambda some: self._solve(job, some), keep_slow=True,
@@ -1480,10 +1529,10 @@ class JobQueue:
             # rather than assumed, because letting the solver's exception escape
             # turns a pool that got smaller into a 500.
             try:
-                fallback = self._solve(job, [
+                plan, slow = self._fast_enough(job, [
                     p for p in credit_own_footprint(job, self.registry.tier1_peers(now))
                     if p.node_id not in avoid and p.node_id not in held
-                ])
+                ], lambda some: self._solve(job, some), keep_slow=True)
             except TopologyError as anchor_exc:
                 waits = self._waits_for(job, now, avoid, held)
                 if waits is not None:
@@ -1493,21 +1542,17 @@ class JobQueue:
                     job, f"nothing left that can hold this job: {anchor_exc}", soft,
                     _said(anchor_exc),
                 )
-            job.state = JobState.PLANNED
-            readings = self._checkpoint_readings(job)
-            self._settle_outgoing(job)
-            job.plan = fallback
-            self._size_checkpoints(job, fallback, readings)
-            job.warnings = (*job.plan.warnings, f"planned on Tier 1 alone: {exc}")
-            self._no_longer_waiting(job)
-            self._register_stages(job)
+            # And from here the same as any plan: it returned early, so a job
+            # planned this way got no outer sync between its groups, could
+            # never grow, and was not checked for the disk a pre-train's
+            # weights need here (review, 2026-11-08).
+            alone = f"planned on Tier 1 alone: {exc}"
             log.warning(
                 "job planned on Tier 1 alone",
                 job_id=job.job_id, why=str(exc),
-                groups=fallback.num_groups, stages_per_group=fallback.stages_per_group,
-                nodes=_plan_nodes(fallback),
+                groups=plan.num_groups, stages_per_group=plan.stages_per_group,
+                nodes=_plan_nodes(plan),
             )
-            return job
 
         short, said = self._disk_shortfall(job, plan)
         if short:
@@ -1546,6 +1591,19 @@ class JobQueue:
                 "the boundary time for this plan is unknown, not zero"
             )
         warnings.extend(f"left out: {s.said(n)}" for n, s in sorted(slow.items()))
+        if alone:
+            warnings.append(alone)
+        unpinned = _unpinned_hub_dataset(job)
+        if unpinned and plan.num_groups > 1:
+            # Each group's first stage may build the corpus, and a Hub dataset
+            # with no revision is whatever the Hub serves that day: two builds
+            # a commit apart give different windows at the same positions, and
+            # nothing notices when their counts agree (T27, data review,
+            # 2026-11-08).
+            warnings.append(
+                f"{unpinned} names no revision, so machines that build it on different "
+                f"days may train on different data; name a revision to pin it"
+            )
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)
@@ -1609,6 +1667,13 @@ class JobQueue:
         # evening before was born excused at the wake, its syncs were counted
         # as missed and the job ended at the other group's last step (review,
         # 2026-11-08).
+        # And every lease, whole: each was sized at a rate just cleared and read
+        # from a boundary the new plan does not start at. Duplicate over gap,
+        # which is D25's trade (review, 2026-11-08).
+        led = self.ledger_for(job)
+        if led is not None:
+            for gid in sorted({x.group_id for x in led.outstanding.values()}):
+                self.release_lease(job, gid)
         job.excused_groups.clear()
         job.group_missed_syncs.clear()
         job.group_rates.clear()
@@ -1650,9 +1715,15 @@ class JobQueue:
         through a recovery attempt rather than one that assumed it was pointless.
         """
         events = [clean_event(e) for e in events]
+        # Only a group's first stage reads the corpus, and only one of this
+        # job's: folded before `_apply` refused the stranger, a laptop in no
+        # job named a private job's corpus first, and the first name wins
+        # (input review, 2026-11-09).
+        reader = job.progress.stages.get(node_id)
         for e in events:
-            if e.get("event") == "corpus":
+            if e.get("event") == "corpus" and reader is not None and reader.stage_index == 0:
                 self.note_corpus(job, dict(e))
+                self._carve_unleased(job, node_id, dict(e))
         applied = sum(1 for e in events if self._apply(job, node_id, e))
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
@@ -1829,6 +1900,10 @@ class JobQueue:
             raise NotJobMemberError(f"{node_id} was not a member of job {job_id}")
         if job.state is not JobState.DONE:
             raise JobNotDoneError(f"job {job_id} is in state {job.state}, must be done to record eval")
+        if job.evaluator != node_id:
+            # As `report_eval_failure`: any member wrote the job's evaluation,
+            # and could again after the real one (input review, 2026-11-09).
+            raise NotJobMemberError(f"{node_id} is not the designated evaluator for job {job_id}")
 
         benchmarks = benchmarks or {}
         accuracy: float | None = None
@@ -2162,7 +2237,7 @@ class JobQueue:
                     # rather than inside `assignments_for_plan` because issuing
                     # a lease is a write, and that function is called wherever
                     # somebody wants to know the shape of a plan.
-                    lease = self.lease_for(job, a.group_id, a.node_id)
+                    lease = self.lease_for(job, a.group_id, a.node_id, start_step=a.resume_step)
                     if lease is None:
                         return a
                     # `replace` and not assignment: `Assignment` is frozen, and
@@ -2170,7 +2245,7 @@ class JobQueue:
                     # a value somebody can edit after the fact is a plan two
                     # machines can disagree about.
                     return dataclasses.replace(
-                        a, span_start=lease.start, span_end=lease.end,
+                        a, span_start=lease.read_from, span_end=lease.end,
                         span_epoch=lease.epoch,
                     )
         return None
@@ -2329,10 +2404,13 @@ class JobQueue:
             job, at if at is not None else time.time(),
             checks=self.spot_check_results(job),
         )
-        job.settled = True
-        self._credits.extend(entries)
+        # The store first: memory marked paid and a store write that raised
+        # left a job paid until the next restart and never after (review,
+        # 2026-11-08). A failure here leaves it unsettled, to be asked again.
         if self.store is not None:
             self.store.add_credit_entries(entries)
+        job.settled = True
+        self._credits.extend(entries)
         # The audit channel, one line per entry. This is the only durable record
         # of *why* a node was paid what it was: the store keeps the entry, but
         # not the job state it was settled out of or the shape of the run.
@@ -2377,9 +2455,9 @@ class JobQueue:
         )
         if not entries:
             return []
-        self._credits.extend(entries)
         if self.store is not None:
             self.store.add_credit_entries(entries)
+        self._credits.extend(entries)
         book = audit()
         for e in entries:
             book.info(
@@ -2416,6 +2494,8 @@ class JobQueue:
             # Nowhere durable to put it. Better to refuse than to accept an
             # upload that vanishes and leave a student waiting for a download.
             raise RuntimeError("this orchestrator has no store; adapters cannot be kept")
+        if kind == "adapter" and job.mode == "lora" and path:
+            rank, targets = _as_its_tensors_say(Path(path), rank, targets)
         self.store.put_adapter(
             job.job_id, node_id, blob,
             tensors=0, rank=rank, alpha=alpha, targets=targets, step=step,
@@ -2555,7 +2635,10 @@ class JobQueue:
             audit().warning(
                 "loss spike rollback", job_id=job.job_id, **record,
             )
-            self._skip_windows(job, group_id, checkpoint, skip_steps)
+            # The whole skip the trainer is told, not this rollback's part of
+            # it: a second rollback recorded half of what was stepped past
+            # (review, 2026-11-08).
+            self._skip_windows(job, group_id, checkpoint, job.group_skip[group_id])
         if done:
             self._persist(job)
         return done
@@ -2593,7 +2676,7 @@ class JobQueue:
                                      job.group_rates.get(group_id, 1.0)) * per_step
                 if job.sync_every > 0 else max(0, resume_step) * per_step
             )
-            lo = min(held[0].end, held[0].start + into)
+            lo = min(held[0].end, held[0].read_from + into)
             hi = min(held[0].end, lo + skip_steps * per_step)
         else:
             lo = max(0, resume_step) * per_step
@@ -2663,6 +2746,21 @@ class JobQueue:
         return resume
 
     @guarded
+    def name_corpus(self, job_id: str, name: str) -> None:
+        """The corpus file a job reads, from whatever learnt it first: a stage's
+        report, a machine sending it, this coordinator building it. What a
+        private job's corpus is refused to a Tier 2 machine by (D12)."""
+        job = self._jobs.get(job_id)
+        if job is not None:
+            self._name_corpus(job, name)
+
+    @guarded
+    def _name_corpus(self, job: Job, name: str) -> None:
+        if name and not job.corpus_name:
+            job.corpus_name = name
+            self._persist(job)
+
+    @guarded
     def note_corpus(self, job: Job, event: dict[str, Any]) -> None:
         """Record what a stage-0 worker said the corpus is.
 
@@ -2670,6 +2768,7 @@ class JobQueue:
         tokeniser, which lives in the runtime. Taking it from the worker is the
         same shape as taking free VRAM from a heartbeat.
         """
+        self._name_corpus(job, str(event.get("corpus") or ""))
         windows = int(event.get("windows", 0) or 0)
         if windows <= 0:
             return
@@ -2683,6 +2782,35 @@ class JobQueue:
             return
         job.corpus_windows = windows
         job.corpus_seed = int(event.get("seed", 0) or 0)
+
+    @guarded
+    def _carve_unleased(self, job: Job, node_id: str, event: dict[str, Any]) -> None:
+        """Keep the ledger off what a group is reading with no lease (T28).
+
+        The group that builds the corpus starts before its size is known and
+        reads one interval from where `groups` puts it; its `corpus` event
+        says where. Without this the ledger handed that interval to a group
+        again later in the pass.
+        """
+        span = event.get("span")
+        gid = self.group_of(job, node_id)
+        led = self.ledger_for(job)
+        if event.get("leased", True) or gid is None or led is None:
+            return
+        try:
+            lo, hi = int(span[0]), int(span[1])  # type: ignore[index]
+            epoch = int(event.get("span_epoch", 0) or 0)
+            offset = int(event.get("resume_offset", 0) or 0)
+        except (TypeError, ValueError, IndexError):
+            return
+        if not 0 <= lo < hi <= led.total:
+            return
+        start = lo + offset % (hi - lo)
+        end = min(hi, start + self.interval_windows(job, gid))
+        led.carve(epoch, start, end)
+        self._save_ledger(job, led)
+        log.info("corpus positions read with no lease kept off the ledger",
+                 job_id=job.job_id, group_id=gid, span=[start, end], epoch=epoch)
 
     @guarded
     def interval_windows(self, job: Job, group_id: int | None = None) -> int:
@@ -2757,7 +2885,8 @@ class JobQueue:
 
     @guarded
     def lease_for(
-        self, job: Job, group_id: int, node_id: str, at: float | None = None
+        self, job: Job, group_id: int, node_id: str, at: float | None = None,
+        start_step: int = -1,
     ) -> Lease | None:
         """This group's current range of positions, issuing one if it has none.
 
@@ -2771,10 +2900,20 @@ class JobQueue:
         held = [x for x in led.outstanding.values() if x.group_id == group_id]
         if held:
             return held[0]
+        # Issued mid-interval, at a resume: the trainer reads its lease from
+        # the resume's offset in (`into_lease`), so it holds only what the
+        # interval has left and is handed out as starting that far earlier.
+        # Issued whole, its head was marked trained and nobody read it
+        # (review, 2026-11-08).
+        lead = 0
+        if job.sync_every > 0 and start_step > 0 and start_step % job.sync_every:
+            lead = rates.updates_before(
+                start_step % job.sync_every, job.group_rates.get(group_id, 1.0),
+            ) * max(1, job.microbatches * job.batch)
         try:
             lease = led.issue(
                 job.job_id, group_id, node_id, self.interval_windows(job, group_id),
-                time.time() if at is None else at,
+                time.time() if at is None else at, lead=lead,
             )
         except LeaseError as exc:
             log.error(
@@ -3612,6 +3751,7 @@ class JobQueue:
         """
         if self.store is not None:
             self.store.clear_adapters(job.job_id)
+        self._forget_peer_steps(job)
 
     @guarded
     def resume_checkpoint(
@@ -4025,6 +4165,13 @@ class JobQueue:
         if node_id not in job.progress.stages:
             raise AdapterError(f"{node_id} is not a stage of job {job.job_id}")
         claim = Commitment.from_json({**payload, "job_id": job.job_id}, node_id=node_id)
+        # D92: each (step, microbatch) is a row here and in every replica, so
+        # only work the job asks for is taken.
+        if not (0 <= claim.step < job.steps and 0 <= claim.microbatch < job.microbatches):
+            raise CommitError(
+                f"step {claim.step}, microbatch {claim.microbatch} is not in this job "
+                f"({job.steps} steps of {job.microbatches} microbatches)"
+            )
         self.store.put_commitment(
             job.job_id, node_id, claim.step, claim.microbatch,
             json.dumps(claim.as_json()),
@@ -4307,6 +4454,11 @@ class JobQueue:
                 some,
                 self.registry.links(),
                 job.profile,
+                ports=self.registry.ports(),
+                # Group 0 keeps the submitter's pin when it is the one replaced
+                # (D12); a replacement planned without it dropped the pin.
+                submitter_id=job.submitter_id if group_id == 0 else None,
+                pinned_first_k=job.pinned_first_k if group_id == 0 else 0,
                 seq_len=job.seq_len,
                 max_groups=1,
                 batch=job.batch,
@@ -4361,6 +4513,9 @@ class JobQueue:
             self.store.delete_stages(job.job_id, sorted(set(before) - set(after)))
 
         job.group_resume[group_id] = resume_step
+        # The old group's rollback skip is no offset for its replacement, which
+        # reads the lease from the boundary (review, 2026-11-08).
+        self._forget_skip(job, group_id)
         job.group_restarts[group_id] = job.group_restarts.get(group_id, 0) + 1
         # Its shards belong to a stage set that no longer exists and to a layer
         # split that may have moved. The other groups' shards are untouched,
@@ -4441,6 +4596,7 @@ class JobQueue:
                 some,
                 self.registry.links(),
                 job.profile,
+                ports=self.registry.ports(),
                 seq_len=job.seq_len,
                 max_groups=1,
                 batch=job.batch,
@@ -4690,6 +4846,7 @@ class JobQueue:
                 and self.store.advance_outer_step(job.job_id, outer_step)):
             audit().info("outer step caught up", job_id=job.job_id, was=current,
                          now=outer_step, by=node_id)
+            self._caught_up[job.job_id] = outer_step
             job.sync_arrived.clear()
             current = outer_step
         if outer_step < current:
@@ -4708,6 +4865,13 @@ class JobQueue:
         )
         if outer_step == current:
             job.sync_arrived[node_id] = now
+            # A member that went to the hub (its manifest refused, a cut) takes
+            # the step there for everyone: left open, the peers waited on a
+            # plan while the hub's deadline ran from this upload, and the step
+            # closed over this group alone (review, 2026-11-08).
+            ps = job.peer_steps.get(outer_step)
+            if ps is not None:
+                self._peer_to_hub(job, outer_step, ps, f"{node_id} sent its weights to the hub")
         weighs = size if size >= 0 else len(blob)
         if weighs > 0:
             self._sync_sizes.setdefault(job.job_id, {})[node_id] = weighs
@@ -4845,7 +5009,12 @@ class JobQueue:
         and a step every group made needs none.
         """
         assert self.store is not None
-        if set(self.groups(job)) - set(complete):
+        # Not after a catch-up to this step: the weights are still the copy's,
+        # from before it, and a group late for it was merged against weights it
+        # never started from. Without a base it is refused and re-seeded, as
+        # D33 has it (review, 2026-11-08).
+        caught_up = self._caught_up.pop(job.job_id, None) == outer_step
+        if set(self.groups(job)) - set(complete) and not caught_up:
             self.store.keep_step_weights(job.job_id, outer_step)
         self.store.prune_step_weights(job.job_id, outer_step + 1 - diloco.MAX_STALENESS)
 
@@ -4869,6 +5038,7 @@ class JobQueue:
             for r in self.store.adapter_meta(job.job_id, kind="sync"):
                 self.store.drop_adapter(job.job_id, r["node_id"], kind="sync")
         job.sync_arrived.clear()
+        self._forget_peer_steps(job)
 
     @guarded
     def sync_open(self, job: Job) -> bool:
@@ -5021,8 +5191,37 @@ class JobQueue:
         if ps.hub or ps.closed:
             return
         ps.hub = why
+        # Nobody stitches a step that fell back, and only a close removed them.
+        self._drop_shares(ps)
         log.warning("a peer outer sync fell back to the hub", job_id=job.job_id,
                     outer_step=outer_step, reason=why)
+
+    @guarded
+    def _drop_shares(self, ps: peer_sync.PeerStep) -> None:
+        for share in ps.shares.values():
+            share.unlink(missing_ok=True)
+        ps.shares.clear()
+
+    @guarded
+    def _forget_peer_steps(self, job: Job) -> None:
+        """Every exchange still open, and its shares: one from before a sleep or
+        a recovery kept `sync_open` true from the first second and, its `began`
+        hours old, fell back at once and closed the morning's step over
+        whichever group got there first (review, 2026-11-08). A closed one is
+        its closer's to clean up."""
+        for ps in job.peer_steps.values():
+            if not ps.closed:
+                self._drop_shares(ps)
+        job.peer_steps.clear()
+
+    @guarded
+    def peer_share_taken(self, job: Job, node_id: str, outer_step: int) -> bool | None:
+        """Whether the step closed, when this owner's share is already in; None
+        when it is not."""
+        ps = job.peer_steps.get(outer_step)
+        if ps is None or node_id not in ps.shares:
+            return None
+        return ps.closed
 
     @guarded
     def peer_share(
@@ -5568,9 +5767,15 @@ class JobQueue:
         rows = self.store.adapter_meta(job.job_id) if self.store else []
         if not rows:
             raise AdapterError("no stage has uploaded its adapter yet")
-        first = rows[0]
-        targets = tuple(t for t in str(first["targets"]).split(",") if t)
-        return peft_config(job.model_name, int(first["rank"]), int(first["alpha"]), targets)
+        # The rank and the targets are the stages' files', checked against
+        # them as each arrived; the alpha is the job's. Taken from the first
+        # row, one stage's query set them for the whole artefact (input
+        # review, 2026-11-09).
+        ranks = {int(r["rank"]) for r in rows}
+        if len(ranks) != 1:
+            raise AdapterError(f"the stages' adapters are of different ranks {sorted(ranks)}")
+        targets = tuple(sorted({t for r in rows for t in str(r["targets"]).split(",") if t}))
+        return peft_config(job.model_name, ranks.pop(), job.lora_alpha, targets)
 
     @guarded
     def _artefact_has_head(self, job: Job) -> bool:
@@ -6392,8 +6597,12 @@ def _judge_late(
         except (diloco.SyncError, OSError) as exc:
             refused[gid] = str(exc)
             continue
-        if cos < 0:
-            refused[gid] = f"it points against where the others went (cos {cos:.3f})"
+        # `not >= 0` and not `< 0`: weights that are not finite give NaN, which
+        # compares false both ways, and merged they failed every later close
+        # (review, 2026-11-08).
+        if not cos >= 0:
+            refused[gid] = (f"it points against where the others went (cos {cos:.3f})"
+                            if cos == cos else "its weights are not finite")
         else:
             merged[gid] = (g, cos)
     return merged, refused

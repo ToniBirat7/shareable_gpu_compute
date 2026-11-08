@@ -329,6 +329,7 @@ A copy of the database alone knows every job and can resume none, so a standby h
     GET /api/v1/replica/files/<job>/<name>?node_id=<me>     the file, with x-dscp-sha256; ranges honoured
 
 - **Only jobs that are not over.** A finished job's artefact is fetched by whoever wants it, and a successor has nothing of it to resume.
+- **A private job is in `left_out` for a Tier 2 machine** (D12, D55), and its uploaded dataset is not listed: a laptop may stand in, and holds none of it.
 - **A job whose files pass `DSCP_REPLICA_MAX_GB` (2) is in `left_out`.** A LoRA job's files are megabytes. A full-weight job's global weights are the model, rewritten at every outer close, and sending that to every machine at every close would cost the pool more than the sync it protects. A standby knows it does not hold such a job; what a successor does about one is not decided (`RESUME.md`, U2).
 - **An agent fetches what it lacks whenever its copy of the database changes**, by digest, continued when cut, into `data/replica/shards/`, and drops what is no longer listed. `files.json` beside them says what it holds.
 - **A name is never a path.** The coordinator finds a file by listing the job's folder, and an agent writes `shards/<job>/<name>` and refuses anything else.
@@ -439,6 +440,7 @@ Nothing in them is believed that is not signed: a ballot by its voter, a roster 
 
       GET  /api/v1/pool/handover/files/{job_id}/{name}   Authorization: Bearer <token>   the file, in sealed pieces
       POST /api/v1/pool/handover/done                    Authorization: Bearer <token>   the maker has every file
+                                                         x-dscp-done: HMAC-SHA256(handover key, "DSCP-HANDOVER-DONE-V1:" + token), 403 without
 
 - A file goes as pieces of 4 MiB, each a 4-byte length and AES-256-GCM under a key of the file's own (HKDF over the handover's key and `<job>/<name>`) with the piece's number as nonce. The maker checks the whole file against the size and digest the state gave; a file it already holds as listed is not fetched.
 - The maker puts the files beside its `shards/` (`shards.reclaim/`) until every one is whole, then says done, and only then places them: a job that is not over keeps the stand-in's files only, and the maker's own from before go to `shards.before-reclaim/`, because the rows name a file by name and a stale one of the same name would resume the job from the past. A finished job's files are added to the maker's.
@@ -648,8 +650,9 @@ The key is the same on every machine, so one machine builds a job's corpus and t
       -> 202  {"state": "wait",  "builder": "<other>"}  another machine is building it; ask again
     GET /api/v1/corpora/<key>.bin?node_id=<me>&probe=true
       -> 200  {"state": "ready"}   or   202  {"state": "absent"}   and no claim either way
-    PUT /api/v1/corpora/<key>.bin?node_id=<me>          <the file as the raw body>
+    PUT /api/v1/corpora/<key>.bin?node_id=<me>&job_id=<job>   <the file as the raw body>
       -> {"stored": true | false, "bytes": N}
+      -> 403  from a Tier 2 machine
     DELETE /api/v1/corpora/<key>.bin?node_id=<me>
       -> {"released": true | false}   the builder gives up its claim; the next machine to ask builds
 
@@ -663,6 +666,10 @@ A machine that asks for one that went is told to build, exactly as if nobody had
   It runs `python -m daemon.data.build` as a process of its own, holds the claim as `the coordinator` for as long as that process lives, and answers `wait` to every machine that asks, including in the seconds before the builder has named the corpus.
   When the build fails the claim goes at once and the next machine to ask is told to build.
   An `hf:` dataset, or a coordinator with no tokeniser, is built by a worker as before.
+- **Stored from a Tier 1 machine only** (D57). Nothing can check a corpus's bytes against its key, a hash of the inputs and not of the file, and every group of every job on the dataset trains on what is stored.
+  A Tier 2 machine that asks is told to build, holds no claim, and keeps what it builds.
+- **A private job's corpus goes to Tier 1 machines only** (D12, D55), as its dataset and its checkpoint do.
+  The job is told its corpus's name by the stage that reports it, by the `job_id` the sender gives, and by the coordinator's own build, each before the file can be asked for, and keeps it (`corpus_name`).
 - **The first machine to ask builds.** Its claim lasts `CORPUS_CLAIM_S` (30 minutes) and is held in memory: a restarted coordinator hands the claim to whoever asks next, and the same machine asking again keeps its own.
 - **The first one stored stays.** A second upload of the same key is answered `stored: false` and discarded.
 - **Both directions are streamed** and capped at `MAX_DATASET_BYTES` (2 GiB); the coordinator held 80 MB while a 300 MB corpus passed through it.
@@ -1071,6 +1078,7 @@ A prompt is not counted until it has been read, so the last request of a day can
     GET  /api/v1/jobs/{serving job}/adapters/{adapter}?node_id=     for a stage of the serving job
 
 `<adapter>` is the id of a LoRA job that is done, trained over a model of the served base's name.
+An adapter whose job read a private dataset answers only the key the job names as `submitter_id`, and the operator token (D42); to anyone else it is not listed and a request naming it is a 404.
 The base stays loaded as it is; the adapter is an addition made **per row** of the batch (`daemon/models/attach.py`), so in one pass some conversations are answered through one adapter, some through another and some by the base alone.
 That is what lets one placement serve everybody's adapters: merged into the weights, each would need a loaded model of its own.
 
@@ -1127,6 +1135,7 @@ The three uploads (`POST /jobs/{id}/sync/{n}`, `/sync/{n}/share`, `/jobs/{id}/ad
                                             and 206 for the rest when asked by Range
 
 `GET .../resume?node_id=` from a machine the plan names is that stage's part of the checkpoint: its own blocks, every tensor of no block, and the file's metadata (T12).
+`node_id` is the token's, and the checkpoint goes to a stage of the job and to a Tier 1 verifier and to nobody else: 403 otherwise (D2, D56). A private job's goes to Tier 1 machines only (D12).
 Cut again at every ask into the same bytes, so the digest holds across a Range.
 
 A body is written beside its destination under a name made from the digest and takes the destination's name only once it has hashed, so a merge or an outer step never reads a file that is short or altered.
@@ -1290,8 +1299,15 @@ across a boundary therefore do not connect - `deploy.sh` moving the trainer with
 what keeps them in step.
 
 `srv.bind(("0.0.0.0", port))` with no check meant **whoever reached 47600 first was the upstream
-stage**. Now each end proves it holds a token derived from the job and group both ends already
-have, and the listener refuses anything else before reading a single tensor.
+stage**. Now each end proves it holds the boundary's token, and the listener refuses anything else
+before reading a single tensor.
+
+**The token is one boundary's** (D79, since 2026-11-09): `wire.link_key`, an HMAC keyed from the
+pool's data-plane key over `dscp-link:<job>:<group>:<boundary>:<upstream node>:<downstream node>`.
+The coordinator makes it and sends each stage only its own two, as `link_up` and `link_down` in the
+assignment; the worker hands them to the trainer as `DSCP_LINK_UP` and `DSCP_LINK_DOWN`, never on its
+command line. Until then every stage was sent the pool's key and derived a token from the job and
+group, so any enrolled machine holding a stage of any job could derive every other job's.
 
 **The token itself is never sent** (since 2026-10-05; until then each end showed it to the other,
 so watching one connection was enough to be a stage of that job afterwards). The dialler sends a

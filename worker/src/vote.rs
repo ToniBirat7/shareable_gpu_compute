@@ -33,6 +33,7 @@
 //! up, so the room moves down the order one machine at a time and not all at
 //! once.
 
+use crate::release::CappedJson;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -435,7 +436,7 @@ pub fn offer(home: &Path, joined: &Joined, me: &Identity, now: u64) -> Result<Of
 
 /// Ask whoever is at `base` what it stands with.
 fn standing(http: &reqwest::blocking::Client, base: &str) -> Option<Offer> {
-    let reply: Value = http.get(format!("{base}/api/v1/pool/candidate")).send().ok()?.json().ok()?;
+    let reply: Value = http.get(format!("{base}/api/v1/pool/candidate")).send().ok()?.capped_json().ok()?;
     serde_json::from_value(reply["candidate"].clone()).ok()
 }
 
@@ -515,7 +516,7 @@ pub fn vote(home: &Path, joined: &Joined, me: &Identity, port: u16, now: u64) ->
             .json(&json!({"ballot": ballot, "roster": held.word}))
             .send()
             .ok()
-            .and_then(|r| r.json::<Value>().ok());
+            .and_then(|r| r.capped_json::<Value>().ok());
         match sent {
             Some(counted) if counted["votes"].is_u64() => round.given = Some((entry.node_id.clone(), counted)),
             Some(refused) => warn!("  {} refused this machine's ballot: {}", entry.node_id, refused["detail"]),

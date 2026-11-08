@@ -31,6 +31,11 @@ from daemon.data.store import Corpus, Span, cut
 MAX_WINDOWS = 65_536
 MAX_BYTES = 64 << 20
 MAX_HELD = 4_096
+# Positions a held-out ask may scan for its windows. A job's own (256 at a
+# holdout of 0.05) scans about 5,000; past this it is the corpus whole, and
+# the asker scans its own copy rather than the coordinator a request thread's
+# worth of hours (input review, 2026-11-09).
+HELD_SCAN_MAX = 1_000_000
 
 
 class TooLarge(ValueError):
@@ -61,7 +66,16 @@ def held(corpus: Corpus, width: int, seed: int, holdout: float, want: int) -> by
     """`want` held-out windows (`held_ids`): the set every group evaluates on."""
     want = max(0, min(want, MAX_HELD))
     _bounded(corpus, want, width)
+    if want and holdout > 0 and want / holdout > HELD_SCAN_MAX:
+        raise TooLarge(f"{want} held-out windows at {holdout} is a scan of the corpus")
     return cut(corpus, held_ids(corpus.windows(width), holdout, seed, want), width)
+
+
+def chosen(corpus: Corpus, ids: list[int], width: int) -> bytes:
+    """These windows, in this order: what a verifier recomputes a claim from
+    (D20). Bounded as a lease is: the ids are the asker's."""
+    _bounded(corpus, len(ids), width)
+    return cut(corpus, ids, width)
 
 
 def wrap_for(positions: int, holdout: float, guard: int) -> int:

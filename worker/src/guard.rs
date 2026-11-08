@@ -875,6 +875,13 @@ pub fn fullscreen() -> Option<bool> {
     // starts at login, in that person's session).
     #[cfg(windows)]
     {
+        use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId};
+        let mut session = u32::MAX;
+        // SAFETY: one call writing one integer this function owns.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
+        if no_desktop(session) {
+            return Some(false);
+        }
         let mut state = 0;
         // SAFETY: one call writing one integer this function owns.
         let hr = unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut state) };
@@ -906,6 +913,15 @@ pub fn fullscreen() -> Option<bool> {
     // No session at all. A headless Tier 1 lab machine, where nobody can be
     // playing anything.
     Some(false)
+}
+
+/// Session 0 is the services' and OpenSSH's, with no desktop: Windows answers
+/// "busy" there, as for a fullscreen game, so an agent run as a service or
+/// over SSH stood aside for good. Nobody is there to yield to (W40; measured
+/// on node-b, 2026-11-09: state 2 in session 0, 5 in the desktop's session 1).
+#[cfg_attr(not(windows), allow(dead_code))] // read on Windows, tested everywhere
+pub fn no_desktop(session: u32) -> bool {
+    session == 0
 }
 
 /// Windows' state (`QUERY_USER_NOTIFICATION_STATE`): a full-screen program
@@ -1237,6 +1253,8 @@ mod tests {
         // A game or a slide show, against a desktop, a lock screen, a store app.
         assert!(fullscreen_windows(2) && fullscreen_windows(3) && fullscreen_windows(4));
         assert!(!fullscreen_windows(5) && !fullscreen_windows(1) && !fullscreen_windows(7));
+        // Session 0 has no desktop: nothing there is fullscreen (W40).
+        assert!(no_desktop(0) && !no_desktop(1) && !no_desktop(u32::MAX));
     }
 
     #[test]

@@ -172,10 +172,24 @@ function Install-Dscp {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         foreach ($name in @('dscp-worker.exe', 'dscp.exe')) {
             $at = Join-Path $dir $name
-            # A running copy cannot be overwritten, and can be moved aside.
-            if (Test-Path $at) { Move-Item -Force -LiteralPath $at -Destination "$at.old-$PID" }
-            Copy-Item -LiteralPath $new -Destination $at
-            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath "$at.old-$PID"
+            # Copied in full beside it first, so a copy that fails or is cut
+            # short (antivirus holding the file, a full disk) leaves the
+            # working one where it was; a running copy cannot be overwritten,
+            # and can be moved aside. The names are the ones the agent's own
+            # sweep knows: `.old-<name>-<pid>` is put back if nothing took its
+            # place (release review, 2026-11-08).
+            $staged = Join-Path $dir ".staging-$name-$PID"
+            $aside = Join-Path $dir ".old-$name-$PID"
+            Copy-Item -LiteralPath $new -Destination $staged
+            if (Test-Path -LiteralPath $at) { Move-Item -Force -LiteralPath $at -Destination $aside }
+            try {
+                Move-Item -LiteralPath $staged -Destination $at
+            } catch {
+                if (Test-Path -LiteralPath $aside) { Move-Item -Force -LiteralPath $aside -Destination $at }
+                Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $staged
+                throw
+            }
+            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $aside
         }
         Say "==> installed at $dir"
 

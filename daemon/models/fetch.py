@@ -233,12 +233,17 @@ def listing(repo: str, base: str = "") -> tuple[str, list[File]]:
         name = str(sib.get("rfilename", ""))
         if not name.endswith(WANTED_SUFFIXES) or name.startswith(SKIP_PREFIXES):
             continue
+        if not _inside(name):
+            # The listing may be the coordinator's plain-http mirror: a name
+            # like `../../pool.json` was written wherever it pointed.
+            raise FetchError(f"{repo}: the listing names {name!r}, outside the model's folder")
         lfs = sib.get("lfs") or {}
-        out.append(File(
-            name=name,
-            size=int(lfs.get("size") or sib.get("size") or 0),
-            sha256=str(lfs.get("sha256", "")),
-        ))
+        size = lfs.get("size", sib.get("size"))
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            # The size is what bounds the download: without it a server
+            # decides how much of the disk a file takes.
+            raise FetchError(f"{repo}: the listing gives {name} no size")
+        out.append(File(name=name, size=size, sha256=str(lfs.get("sha256", ""))))
     if not any(f.name.endswith(".safetensors") for f in out):
         raise FetchError(
             f"{repo} publishes no safetensors weights. D1 chose safetensors over "
@@ -254,6 +259,13 @@ def _digest(path: Path) -> str:
         for block in iter(lambda: fh.read(CHUNK), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _inside(name: str) -> bool:
+    """A relative path of plain parts, the same on every platform: no root,
+    no drive, no backslash, no empty, `.` or `..` part."""
+    return "\\" not in name and ":" not in name and all(
+        part not in ("", ".", "..") for part in name.split("/"))
 
 
 def verify(model_dir: Path, files: list[File]) -> list[str]:
@@ -304,7 +316,7 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
     """
     part = target.with_suffix(target.suffix + ".part")
     have = part.stat().st_size if part.exists() else 0
-    if expect and have > expect:
+    if have > expect:
         # Longer than the file is supposed to be: not a resume point.
         part.unlink()
         have = 0
@@ -327,13 +339,19 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
             part.parent.mkdir(parents=True, exist_ok=True)
             with part.open(mode) as out:
                 for block in iter(lambda: resp.read(CHUNK), b""):
+                    if have + moved + len(block) > expect:
+                        # Past the listed size: stopped here rather than
+                        # when the server stops, or the disk fills.
+                        out.close()
+                        part.unlink(missing_ok=True)
+                        raise FetchError(f"{target.name}: more than the {expect} bytes expected")
                     out.write(block)
                     moved += len(block)
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(f"{target.name}: transfer failed after {moved} bytes: {exc}") from exc
 
     size = part.stat().st_size
-    if expect and size != expect:
+    if size != expect:
         raise FetchError(f"{target.name}: got {size} bytes, expected {expect}")
     if sha256 and _digest(part) != sha256:
         # Deleted, because leaving it means the next resume continues from bytes

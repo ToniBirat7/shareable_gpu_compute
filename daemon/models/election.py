@@ -298,6 +298,16 @@ def hand_over(regent: Regent, asked: dict[str, Any], state: bytes,
     }, key
 
 
+def done_proof(key: bytes, token: str) -> str:
+    """What the maker sends with `/pool/handover/done`: the handover's token
+    under the key only the two ends share. The token alone travels over plain
+    HTTP, and anybody who read it could tell the stand-in to stop before the
+    maker had its files (review, 2026-11-08)."""
+    import hmac
+
+    return hmac.new(key, b"DSCP-HANDOVER-DONE-V1:" + token.encode(), sha256).hexdigest()
+
+
 def taken_back(pool_id: str, counted: Tally, mine: Any, asked: dict[str, Any],
                answer: dict[str, Any]) -> tuple[bytes, bytes]:
     """The stand-in's state, opened by the machine that asked for it, after

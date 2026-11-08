@@ -459,7 +459,10 @@ fn receive(
     let mut raw = vec![0u8; n as usize];
     s.read_exact(&mut raw).map_err(io)?;
     let h: Hello = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    let known = plan.members.iter().enumerate().any(|(i, m)| i != plan.me && m.node == h.from);
+    // The name goes into a file name here, and the plan's members are the
+    // coordinator's word: `..\\x` or `C:x` would put the file elsewhere.
+    let known = crate::client::one_part(&h.from)
+        && plan.members.iter().enumerate().any(|(i, m)| i != plan.me && m.node == h.from);
     if h.proof != h.proof_with(&plan.token)
         || h.job != job
         || h.step != step
@@ -947,6 +950,23 @@ mod tests {
         send(&to, "t0k3n", hello("t0k3n"), &file, deadline, &Quiet).unwrap();
         inbox.wait("part", &["b"], deadline, &Quiet).unwrap();
         assert_eq!(std::fs::read(inbox.path("part", "b")).unwrap(), std::fs::read(&file).unwrap());
+        drop(inbox);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_member_whose_name_is_a_path_is_not_written_to() {
+        let d = tmp("pathname");
+        let port = a_free_port();
+        let plan = plan_for(0, port, &["a", "x:y"]);
+        let inbox = Inbox::open(&plan, "job", 3, &d).unwrap();
+        let file = d.join("src.safetensors");
+        std::fs::write(&file, vec![7u8; 4096]).unwrap();
+        let hello = Hello::signed("t0k3n", "job", 3, "x:y", "part", 4096, sha256_of(&file).unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(send(&plan.members[0], "t0k3n", hello, &file, deadline, &Quiet).is_err());
+        let said = inbox.rx.recv_timeout(Duration::from_secs(15)).expect("the receiver answers");
+        assert!(said.is_err(), "kept: {said:?}");
         drop(inbox);
         std::fs::remove_dir_all(&d).unwrap();
     }

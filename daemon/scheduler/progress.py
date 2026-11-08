@@ -37,10 +37,16 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from daemon.utils.account import PARTS, STEP_PARTS
+from daemon.utils.text import printable
 
 # Points kept per group before the curve is thinned. 512 draws smoothly at any
 # chart size, and a run long enough to exceed it is thinned rather than cropped.
 SERIES_CAPACITY = 512
+# The most losses one `done` event is read for. It only fills what the
+# per-step events missed, and the curve keeps 512 points: 2.5 million held
+# the shared lock 1.3 s, and `done` can be sent again (input review,
+# 2026-11-09).
+DONE_LOSSES_MAX = 65_536
 
 
 # How many spikes to keep. Enough to see a pattern - a run rolling back to the
@@ -315,6 +321,8 @@ def _account(raw: Any) -> dict[str, float]:
 # event comes from a worker and is stored.
 _LINK_FIELDS = ("role", "peer", "via")
 _LINK_TEXT_MAX = 128
+# What a stage may say went wrong with it.
+ERROR_TEXT_MAX = 2000
 
 
 def over_cable(link: dict[str, Any]) -> bool:
@@ -413,6 +421,14 @@ class JobProgress:
             self.stages[node_id] = sp
         return sp
 
+    def _computes_loss(self, sp: StageProgress) -> bool:
+        """Whether `sp` is its group's last stage: the one that holds the head
+        and computes a loss. The curve is the group's, and another stage
+        reporting step 2^61 froze it on a forged point (input review,
+        2026-11-09)."""
+        return sp.stage_index == max(
+            s.stage_index for s in self.stages.values() if s.group_id == sp.group_id)
+
     def accept(self, node_id: str, event: dict[str, Any]) -> bool:
         """Fold one trainer event in. Returns whether it changed anything.
 
@@ -452,7 +468,7 @@ class JobProgress:
                 sp.step_ms.append((step, sp.ms, updates))
                 del sp.step_ms[:-THROUGHPUT_STEPS_KEPT]
             sp.vram_mb = float(event.get("vram_mb", 0.0))
-            if event.get("loss") is not None:
+            if event.get("loss") is not None and self._computes_loss(sp):
                 series = self.losses.setdefault(sp.group_id, LossSeries())
                 series.add(step, float(event["loss"]))
             # The trainer reports a spike; the orchestrator decides what to do
@@ -510,8 +526,9 @@ class JobProgress:
             # At their own steps: a launch resumed at 100 sent its losses from
             # index 0, which landed on steps the curve already had (T18).
             first = int(event.get("first_step", 0) or 0)
-            for i, v in enumerate(event.get("losses") or []):
-                self.losses.setdefault(sp.group_id, LossSeries()).add(first + i, float(v))
+            if self._computes_loss(sp):
+                for i, v in enumerate((event.get("losses") or [])[:DONE_LOSSES_MAX]):
+                    self.losses.setdefault(sp.group_id, LossSeries()).add(first + i, float(v))
             return True
         if kind == "generated":
             index = int(event.get("index", -1))
@@ -538,7 +555,7 @@ class JobProgress:
             return True
         if kind == "adapter_failed":
             # Not a run failure. The training happened; only the write did not.
-            sp.adapter_error = str(event.get("error", "unspecified"))
+            sp.adapter_error = printable(event.get("error", "unspecified"), ERROR_TEXT_MAX)
             return True
         if kind == "path":
             side = str(event.get("side", ""))
@@ -555,7 +572,9 @@ class JobProgress:
             return True
         if kind == "error":
             sp.state = "error"
-            sp.error = str(event.get("error", "unspecified"))
+            # The job's reason when it fails, so on the dashboard and in the
+            # operator's terminal: a laptop's words, bounded and printable.
+            sp.error = printable(event.get("error", "unspecified"), ERROR_TEXT_MAX)
             sp.fault = "machine" if event.get("fault") == "machine" else ""
             return True
         return False

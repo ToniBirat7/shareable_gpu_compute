@@ -126,3 +126,24 @@ def test_the_held_out_set_is_spread_over_the_corpus_not_its_first_documents():
     assert held_ids(total, 0.05, SEED, 256) == ids, "the same windows every time"
     assert held_ids(total, 0.0, SEED, 256) == [] and held_ids(0, 0.05, SEED, 256) == []
 
+
+
+def test_a_held_out_set_that_would_scan_the_corpus_is_not_a_span(tmp_path):
+    """`holdout=1e-12` held nothing out, so the coordinator scanned every
+    window on a request thread, about 1.5 hours on a 2 GB corpus (input
+    review, 2026-11-09). Too much scanning is the corpus whole: the asker
+    scans its own copy."""
+    corpus = corpus_at(tmp_path)
+    with pytest.raises(spans.TooLarge):
+        spans.held(corpus, WIDTH, SEED, 1e-12, 1)
+    assert spans.held(corpus, WIDTH, SEED, 0.1, 20)
+
+
+def test_named_windows_are_bounded_as_a_lease_is(tmp_path, monkeypatch):
+    """The verifier's `windows=` ask had no bound: 1024 ids at `width=2^20`
+    is gigabytes from one request (input review, 2026-11-09)."""
+    corpus = corpus_at(tmp_path)
+    monkeypatch.setattr(spans, "MAX_BYTES", 16 * WIDTH * corpus.width)
+    assert span_at(tmp_path, spans.chosen(corpus, [3, 1, 3], WIDTH)).windows == 3
+    with pytest.raises(spans.TooLarge):
+        spans.chosen(corpus, [0] * 17, WIDTH)

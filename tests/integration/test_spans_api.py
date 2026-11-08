@@ -136,6 +136,9 @@ async def test_a_stage_with_no_lease_yet_is_given_one_and_its_span(client, tmp_p
         "model_name": "SmolLM2-135M",
         "config": json.loads((CONFIGS / "smollm2-135m.json").read_text()),
         "seq_len": 512, "dtype": "bfloat16", "steps": 40, "sync_every": 10,
+        # The seed it is read at: the coordinator counts a corpus only at the
+        # job's own width and seed (input review, 2026-11-09).
+        "dataset": {"source": "hf:org/corpus", "format": "text", "seed": SEED},
     })).json()
     groups = job["plan"]["assignments"]
     assert len(groups) > 1, job["plan"]

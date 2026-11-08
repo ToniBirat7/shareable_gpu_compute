@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from daemon.models.profiler import (
+    ACT_ATTENTION_TERMS,
     ProfileError,
     estimate_parameters,
     profile_config,
@@ -98,6 +99,37 @@ def test_mixtral_is_detected_as_moe_and_layers_are_heavy():
     # 8 experts make a layer far heavier than a comparable dense one. D19 relies
     # on this so memory-weighted assignment does not overfill a stage.
     assert moe.per_layer_bytes[0] > 4 * dense.per_layer_bytes[0]
+
+
+def test_a_moe_layer_stores_activations_for_every_expert_a_token_visits():
+    """Review, 2026-11-08: the activation charge read `intermediate_size` once,
+    as if each token went through one MLP. Mixtral sends every token through
+    two experts of that width, and Qwen2-MoE through four small ones plus a
+    shared expert as wide as a dense MLP: half the stored MLP activations went
+    uncharged, on the very models whose stages are tightest."""
+    import json
+
+    dense = json.loads((CONFIGS / "mixtral-8x7b.json").read_text())
+    for k in ("num_local_experts", "num_experts_per_tok"):
+        dense.pop(k)
+    mixtral, one_mlp = profile_config(json.loads((CONFIGS / "mixtral-8x7b.json").read_text())), profile_config(dense)
+    attn = one_mlp.activation_bytes_per_token - 5 * 14336 * 2
+    assert mixtral.activation_bytes_per_token == attn + 5 * 2 * 14336 * 2
+
+    qwen = {
+        "model_type": "qwen2_moe", "num_hidden_layers": 4, "hidden_size": 2048,
+        "num_attention_heads": 16, "num_key_value_heads": 16, "vocab_size": 1000,
+        "intermediate_size": 5632, "moe_intermediate_size": 1408, "num_experts": 60,
+        "num_experts_per_tok": 4, "shared_expert_intermediate_size": 5632,
+        "decoder_sparse_step": 1,
+    }
+    p = profile_config(qwen)
+    assert p.activation_bytes_per_token == int((ACT_ATTENTION_TERMS * 2048 + 5 * (4 * 1408 + 5632)) * 2)
+
+    # A dense layer wider than the routed path (`mlp_only_layers`, DeepSeek's
+    # `first_k_dense_replace`): the per-token charge is the larger of the two.
+    p = profile_config(dict(qwen, intermediate_size=20000, mlp_only_layers=[0]))
+    assert p.activation_bytes_per_token == int((ACT_ATTENTION_TERMS * 2048 + 5 * 20000) * 2)
 
 
 def test_gemma3_interleaves_local_and_global_attention():

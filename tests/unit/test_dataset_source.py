@@ -177,3 +177,28 @@ def test_a_dataset_with_no_revision_is_allowed_but_is_not_pinned():
     shard between two builds gives them different window counts - which makes
     their spans overlap and leave gaps. Fine for one machine, not for three."""
     assert DatasetSpec(source="hf:x/y").revision == ""
+
+
+@pytest.mark.parametrize("name", ["/home/alice/thesis", "./notes", "../notes", "json", "text",
+                                  "a/../b", "~/notes", "a/b/c", "a\\b", "C:/notes", ""])
+def test_a_hub_name_that_could_be_a_folder_is_refused(name):
+    """`load_dataset` reads a name that is a folder as a local dataset, and a
+    bare builder name (`json`) with no files globs the working folder: a job
+    read the worker's own files and its corpus was then uploaded to the
+    coordinator (trust review, 2026-11-08)."""
+    with pytest.raises(DatasetError):
+        DatasetSpec(source=f"hf:{name}")
+
+
+def test_a_hub_name_that_is_also_a_local_folder_is_not_read(tmp_path, monkeypatch):
+    """`owner/name` relative to the trainer's working folder is still a folder."""
+    (tmp_path / "alice" / "thesis").mkdir(parents=True)
+    (tmp_path / "alice" / "thesis" / "notes.txt").write_text("hunter2\n")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(DatasetError, match="local folder"):
+        list(read_lines(DatasetSpec(source="hf:alice/thesis"), tmp_path / "uploads"))
+
+
+def test_the_names_jobs_use_are_hub_ids():
+    for name in ("HuggingFaceFW/fineweb-edu", "tatsu-lab/alpaca", "allenai/c4", "a.b/c_d-e.1"):
+        assert DatasetSpec(source=f"hf:{name}").name == name

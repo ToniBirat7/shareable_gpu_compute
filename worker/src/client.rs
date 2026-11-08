@@ -22,6 +22,7 @@
 //!   lines are forwarded verbatim rather than reshaped: reshaping them would
 //!   mean understanding them, and the supervisor does not need to.
 
+use crate::release::CappedJson;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -45,6 +46,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 /// A whole corpus over the slowest link measured (6 MB/s of Wi-Fi) at the
 /// largest size the pool carries, with room.
+/// What a download leaves free on the disk at least: past this a fetch is
+/// refused rather than filling the disk the machine itself runs on.
+const FETCH_FLOOR_BYTES: u64 = 1_000_000_000;
+
 const CORPUS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The orchestrator's `MAX_DATASET_BYTES`. Checked here too, so a corpus it
 /// would refuse is not sent to find that out.
@@ -355,6 +360,14 @@ fn default_stage_kind() -> String {
     "stage".to_string()
 }
 
+/// One part of a path on every platform, for a name from the network that is
+/// joined onto a folder here: no separator, no drive or stream (`:`), not
+/// empty, `.` or `..`. Checking for `/` alone is the Linux rule; on Windows
+/// `\Users\a\...` and `C:x` replace the folder they are joined to.
+pub fn one_part(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+}
+
 /// Refuses a job id or model name that is not a plain name under this
 /// machine's folders. Both are joined onto paths here, and one of those paths
 /// is emptied with `remove_dir_all`: a job id of `/home/alice` is that folder,
@@ -455,10 +468,14 @@ pub struct Assignment {
     /// not would be averaged in at a different point in their schedule.
     #[serde(default)]
     pub sync_every: u32,
-    /// What both ends of this job's boundaries derive their handshake from.
-    /// Empty on an open pool, which leaves the sockets as they were.
+    /// The tokens this stage's two boundaries handshake with (D79): made by
+    /// the coordinator for the two machines at each boundary, so nothing here
+    /// derives another boundary's. Empty on an open pool, and for the end a
+    /// stage does not have.
     #[serde(default)]
-    pub job_secret: String,
+    pub link_up: String,
+    #[serde(default)]
+    pub link_down: String,
     #[serde(default)]
     pub stage_index: u32,
     #[serde(default)]
@@ -1235,6 +1252,17 @@ pub fn pool_runs() -> Option<String> {
     POOL_RUNS.read().ok().and_then(|v| v.clone())
 }
 
+/// A release's version as the pool states it (`0.12.10`, `1.0.0-rc.1`):
+/// it is shown as the command to run and is the version the agent aligns
+/// to, so anything else the header says is not taken.
+fn a_version(v: &str) -> bool {
+    let core = v.split(['-', '+']).next().unwrap_or("");
+    v.len() <= 32
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+        && core.split('.').count() == 3
+        && core.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The id `pin_to` was last told, or empty.
 pub fn pinned() -> String {
     PINNED.read().map(|p| p.clone()).unwrap_or_default()
@@ -1503,7 +1531,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("enrol refused with {}", resp.status()));
         }
-        let got: Enrolled = resp.json().map_err(|e| format!("enrol reply is not JSON: {e}"))?;
+        let got: Enrolled = resp.capped_json().map_err(|e| format!("enrol reply is not JSON: {e}"))?;
         self.device_id = got.device_id.clone();
         Ok(got)
     }
@@ -1555,7 +1583,7 @@ impl Client {
             .json(&ChallengeBody { device_id })
             .send()
             .map_err(|e| format!("challenge failed: {e}"))?
-            .json()
+            .capped_json()
             .map_err(|e| format!("challenge reply is not JSON: {e}"))?;
 
         let signature = sign(&crate::identity::resume_message(&ch.nonce, device_id));
@@ -1568,7 +1596,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("resume refused with {}", resp.status()));
         }
-        let got: ResumeReply = resp.json().map_err(|e| format!("resume reply is not JSON: {e}"))?;
+        let got: ResumeReply = resp.capped_json().map_err(|e| format!("resume reply is not JSON: {e}"))?;
         if !got.token.is_empty() {
             if let Ok(mut slot) = TOKEN.write() {
                 *slot = got.token.clone();
@@ -1630,14 +1658,14 @@ impl Client {
         let (scheme, rest) = base.split_once("://")?;
         let authority = rest.split('/').next()?;
         let port: u16 = authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
-        let theirs: OrchestratorAddrs = self.http().get(self.url("/endpoints")).send().ok()?.json().ok()?;
+        let theirs: OrchestratorAddrs = self.http().get(self.url("/endpoints")).send().ok()?.capped_json().ok()?;
         for sa in wired_routes(&theirs.addrs, port, &netif::locals()) {
             let Some(http) = bulk_client(sa, Duration::from_secs(3)) else { continue };
             let same = http
                 .get(format!("{scheme}://{BULK_HOST}:{port}/api/v1/endpoints"))
                 .send()
                 .ok()
-                .and_then(|r| r.json::<OrchestratorAddrs>().ok())
+                .and_then(|r| r.capped_json::<OrchestratorAddrs>().ok())
                 .is_some_and(|o| o.instance == theirs.instance);
             if same {
                 // The real client: long enough for a shard, not three seconds.
@@ -1720,7 +1748,8 @@ impl Client {
         if resp.status().as_u16() == 409 {
             // Another version than the pool's. The coordinator's sentence
             // names both and the command, so it is passed on as it is.
-            let named = resp.headers().get("x-dscp-pool-version").and_then(|v| v.to_str().ok());
+            let named =
+                resp.headers().get("x-dscp-pool-version").and_then(|v| v.to_str().ok()).filter(|v| a_version(v));
             if let (Some(v), Ok(mut slot)) = (named, POOL_RUNS.write()) {
                 *slot = Some(v.to_string());
             }
@@ -1755,7 +1784,7 @@ impl Client {
         }
         // The credential for every other route. An open pool returns none, and
         // an empty token means `authed` sends nothing - which is correct there.
-        if let Ok(v) = resp.json::<serde_json::Value>() {
+        if let Ok(v) = resp.capped_json::<serde_json::Value>() {
             if let Some(t) = v.get("token").and_then(|t| t.as_str()) {
                 if let Ok(mut slot) = TOKEN.write() {
                     *slot = t.to_string();
@@ -1819,7 +1848,7 @@ impl Client {
             #[serde(default)]
             targets: Vec<probe::Target>,
         }
-        let t: Targets = resp.json().map_err(|e| format!("probe targets: {e}"))?;
+        let t: Targets = resp.capped_json().map_err(|e| format!("probe targets: {e}"))?;
         Ok(t.targets)
     }
 
@@ -1854,7 +1883,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("dial-back rejected with {}", resp.status()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("dial-back: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("dial-back: {e}"))?;
         let ports = ports.iter().map(|p| (*p, v["ports"][p.to_string()].as_bool().unwrap_or(false))).collect();
         // Where the pool dialled: the request's source, which behind a NAT is
         // the router and not this machine (S19).
@@ -1940,7 +1969,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("the orchestrator refused a pairing code ({})", resp.status()));
         }
-        let m: Minted = resp.json().map_err(|e| format!("bad pairing answer: {e}"))?;
+        let m: Minted = resp.capped_json().map_err(|e| format!("bad pairing answer: {e}"))?;
         Ok((m.code, m.expires_in))
     }
 
@@ -1987,7 +2016,8 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("assignment poll rejected with {}", resp.status()));
         }
-        let val: serde_json::Value = resp.json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
+        let val: serde_json::Value =
+            resp.capped_json().map_err(|e| format!("assignment was not what we expected: {e}"))?;
         let assigned = val.get("assigned").and_then(|v| v.as_bool()).unwrap_or(false);
         if !assigned {
             return Ok(None);
@@ -2053,7 +2083,7 @@ impl Client {
         // A reply we cannot parse is not a failed report - the events landed,
         // which is what this call is for. An unknown state just means no cancel
         // and no rollback were seen this round.
-        let v = resp.json::<serde_json::Value>().unwrap_or_default();
+        let v = resp.capped_json::<serde_json::Value>().unwrap_or_default();
         Ok(Reply {
             state: v["state"].as_str().unwrap_or_default().to_string(),
             // -1 unless this stage's group was rewound after a loss spike. It
@@ -2075,7 +2105,7 @@ impl Client {
         if !resp.status().is_success() {
             return None;
         }
-        resp.json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
+        resp.capped_json::<serde_json::Value>().ok()?["state"].as_str().map(str::to_string)
     }
 
     /// The next request for the model this stage is serving, if one came.
@@ -2097,7 +2127,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("asking for a request was refused with {}", resp.status()));
         }
-        let v = resp.json::<serde_json::Value>().map_err(|e| format!("bad reply: {e}"))?;
+        let v = resp.capped_json::<serde_json::Value>().map_err(|e| format!("bad reply: {e}"))?;
         let state = v["state"].as_str().unwrap_or_default().to_string();
         Ok((v.get("request").filter(|r| r.is_object()).cloned(), state))
     }
@@ -2245,7 +2275,7 @@ impl Client {
                 .ok();
             let kept = match asked {
                 Some(resp) if resp.status().is_success() => resp
-                    .json::<serde_json::Value>()
+                    .capped_json::<serde_json::Value>()
                     .ok()
                     .and_then(|v| v["held"].as_u64())
                     // All of it kept and no reply is a file the orchestrator never
@@ -2371,7 +2401,8 @@ impl Client {
         }) else {
             return false;
         };
-        resp.status().is_success() && resp.json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
+        resp.status().is_success()
+            && resp.capped_json::<serde_json::Value>().map(|v| v["path"] == "peer").unwrap_or(false)
     }
 
     /// `GET .../sync/{step}/{what}` (`plan` or `served`): `None` while the
@@ -2391,7 +2422,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("peer {what} rejected with {}", resp.status()));
         }
-        resp.json().map(Some).map_err(|e| format!("peer {what} reply was not JSON: {e}"))
+        resp.capped_json().map(Some).map_err(|e| format!("peer {what} reply was not JSON: {e}"))
     }
 
     /// This member's exchange failed: the step goes to the hub for everyone.
@@ -2433,7 +2464,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("verification work rejected with {}", resp.status()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("verification work was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("verification work was not JSON: {e}"))?;
         let first = match v["work"].as_array().and_then(|a| a.first()) {
             Some(one) => one.clone(),
             None => return Ok(None),
@@ -2457,7 +2488,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("verdict rejected with {}: {}", resp.status(), resp.text().unwrap_or_default()));
         }
-        let v: serde_json::Value = resp.json().map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
+        let v: serde_json::Value = resp.capped_json().map_err(|e| format!("the verdict reply was not JSON: {e}"))?;
         Ok(v["ok"].as_bool().unwrap_or(false))
     }
 
@@ -2699,7 +2730,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("roster rejected with {}", resp.status()));
         }
-        let said: serde_json::Value = resp.json().map_err(|e| format!("roster: {e}"))?;
+        let said: serde_json::Value = resp.capped_json().map_err(|e| format!("roster: {e}"))?;
         let count = said["roster"].as_array().ok_or("roster: the pool sent no list")?.len();
         let note = dir.join("roster.json");
         let temp = note.with_extension("json.part");
@@ -2742,14 +2773,14 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("replica files rejected with {}", resp.status()));
         }
-        let listed: Listed = resp.json().map_err(|e| format!("replica files: {e}"))?;
+        let listed: Listed = resp.capped_json().map_err(|e| format!("replica files: {e}"))?;
         let note = dir.join("files.json");
         let held: std::collections::BTreeMap<String, String> = std::fs::read(&note)
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
             .unwrap_or_default();
-        let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\']);
+        let plain = one_part;
         let mut now = std::collections::BTreeMap::new();
         let mut fetched = 0;
         let (mut missed, mut first) = (0, None::<String>);
@@ -2900,7 +2931,7 @@ impl Client {
             // The pool no longer has what a kept part came from.
             let _ = std::fs::remove_file(temp);
             let v: serde_json::Value =
-                resp.json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
+                resp.capped_json().map_err(|e| Failed::Refused(format!("{what} reply was not JSON: {e}")))?;
             return Ok(Fetched::Told(v));
         }
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
@@ -2937,6 +2968,20 @@ impl Client {
         if let Some(dir) = into.parent() {
             std::fs::create_dir_all(dir).map_err(|e| Failed::Refused(format!("cannot create {dir:?}: {e}")))?;
         }
+        // The length is the bound: the body stops there, so a coordinator
+        // cannot stream into this disk until it is full, and one that names
+        // no length, or more than the disk holds, is refused before a byte.
+        let Some(coming) = resp.content_length() else {
+            return Err(Failed::Refused(format!("the {what} came with no length, so nothing bounds it")));
+        };
+        if let Some((free, _)) = into.parent().and_then(crate::disk_free_gb) {
+            let free = (free * 1e9) as u64;
+            if coming.saturating_add(FETCH_FLOOR_BYTES) > free {
+                return Err(Failed::Refused(format!(
+                    "the {what} is {coming} bytes and this disk has {free} free; it would leave less than {FETCH_FLOOR_BYTES}"
+                )));
+            }
+        }
         let disk = |e: std::io::Error| Failed::Refused(format!("cannot write {temp:?}: {e}"));
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -2944,7 +2989,7 @@ impl Client {
         // 206 continues the part; a 200 is the whole file, whatever was asked.
         let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
         let shown = shown_as(what).filter(|_| self.shows);
-        let size = resp.content_length().map(|n| if resumed { have + n } else { n });
+        let size = Some(if resumed { have + coming } else { coming });
         let mut said: Option<Instant> = None;
         let mut file = if resumed {
             let mut kept = std::fs::File::open(temp).map_err(disk)?;
@@ -3001,8 +3046,10 @@ impl Client {
     /// Give the pool a corpus this machine holds, unless it already has it.
     ///
     /// `Ok(None)` when the pool had it. Asked first because the alternative is
-    /// sending the whole file to be told it was not needed.
-    pub fn share_corpus(&self, name: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
+    /// sending the whole file to be told it was not needed. `job_id` is the job
+    /// it was built for: the coordinator marks a private job's corpus by it
+    /// before the file is there to be asked for (D12).
+    pub fn share_corpus(&self, name: &str, job_id: &str, path: &std::path::Path) -> Result<Option<u64>, String> {
         let bytes = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
         if bytes > MAX_SHARED_CORPUS {
             return Err(format!(
@@ -3026,7 +3073,7 @@ impl Client {
                 let file = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 Ok(http
                     .put(format!("{api}/corpora/{name}"))
-                    .query(&[("node_id", self.node_id.as_str())])
+                    .query(&[("node_id", self.node_id.as_str()), ("job_id", job_id)])
                     .header("content-type", "application/octet-stream")
                     .timeout(CORPUS_TIMEOUT)
                     .body(file))
@@ -3049,7 +3096,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(format!("corpus release rejected with {}", resp.status()));
         }
-        let body: serde_json::Value = resp.json().map_err(|e| format!("corpus release: {e}"))?;
+        let body: serde_json::Value = resp.capped_json().map_err(|e| format!("corpus release: {e}"))?;
         Ok(body["released"].as_bool().unwrap_or(false))
     }
 
@@ -3064,48 +3111,8 @@ impl Client {
         replica: std::path::PathBuf,
         mut watch: Option<crate::vote::Watch>,
     ) -> thread::JoinHandle<()> {
-        // Said once: a pool with no database to copy answers the same every
-        // time, and thirty seconds apart that is a log of nothing else.
-        let mut refused = false;
-        // A roster asked for before this machine's first heartbeat describes
-        // it with no storage, and so without the pool's word that it may
-        // stand in. One held from before a restart is the better of the two
-        // until that heartbeat, or a coordinator lost in those thirty seconds
-        // takes this machine's right to stand with it.
-        let wordless = |beaten: bool, dir: &std::path::Path| !beaten && dir.join("roster.json").is_file();
-        let mut keep = move |c: &Client, beaten: bool| match c.keep_replica(&replica) {
-            Ok(Some((term, seq))) => {
-                refused = false;
-                // The rows changed, so what they point at may have.
-                match c.keep_replica_files(&replica) {
-                    Ok((fetched, held)) => println!(
-                        "  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched"
-                    ),
-                    Err(e) => warn!("  holding the pool's state without its files: {e}"),
-                }
-                if wordless(beaten, &replica) {
-                    return;
-                }
-                if let Err(e) = c.keep_roster(&replica) {
-                    warn!("  holding the pool's state without its roster: {e}");
-                }
-            }
-            Ok(None) => {
-                refused = false;
-                // The roster every time, changed copy or not. What a machine
-                // holds is told with the ask above, so the roster kept with a
-                // first copy says it holds none; and the pool's word that it
-                // may stand in is renewed here, or runs out on a quiet pool.
-                if !wordless(beaten, &replica) {
-                    let _ = c.keep_roster(&replica);
-                }
-            }
-            Err(e) if !refused => {
-                refused = true;
-                warn!("  not holding the pool's state: {e}");
-            }
-            Err(_) => {}
-        };
+        let mut kept = Kept::default();
+        let mut keep = move |c: &Client, beaten: bool| keep_standby(c, &replica, beaten, &mut kept);
         // On a thread of its own. Keeping the copy fetches files, and over a
         // slow tunnel one of them takes minutes; on the heartbeat's thread that
         // was minutes of silence, the machine marked draining and its group
@@ -3255,6 +3262,79 @@ fn uplink_said(reply: &serde_json::Value) -> Option<problems::Problem> {
     ))
 }
 
+/// What a standby's rounds remember of the last (D37).
+#[derive(Default)]
+struct Kept {
+    /// A refusal was said once: a pool with no database to copy answers the
+    /// same every time, and thirty seconds apart that is a log of nothing else.
+    refused: bool,
+    /// Whether the last round fetched every file the copy names. Asked again
+    /// until one has: they were asked for only when a newer copy came, and on
+    /// a quiet pool (a heartbeat writes no row) a file missed once was never
+    /// asked for again, while this machine went on saying it held that copy
+    /// (review, 2026-11-08). False at the start, so a restart checks what it
+    /// holds; a file held as listed is not fetched again.
+    whole: bool,
+}
+
+/// One round of keeping the pool's state: the copy, its files, the roster.
+fn keep_standby(c: &Client, replica: &std::path::Path, beaten: bool, kept: &mut Kept) {
+    // A roster asked for before this machine's first heartbeat describes
+    // it with no storage, and so without the pool's word that it may
+    // stand in. One held from before a restart is the better of the two
+    // until that heartbeat, or a coordinator lost in those thirty seconds
+    // takes this machine's right to stand with it.
+    let wordless = |beaten: bool, dir: &std::path::Path| !beaten && dir.join("roster.json").is_file();
+    match c.keep_replica(replica) {
+        Ok(Some((term, seq))) => {
+            kept.refused = false;
+            // The rows changed, so what they point at may have.
+            kept.whole = match c.keep_replica_files(replica) {
+                Ok((fetched, held)) => {
+                    println!("  holding the pool's state: term {term}, copy {seq}, {held} file(s), {fetched} fetched");
+                    true
+                }
+                Err(e) => {
+                    warn!("  holding the pool's state without its files: {e}");
+                    false
+                }
+            };
+            if wordless(beaten, replica) {
+                return;
+            }
+            if let Err(e) = c.keep_roster(replica) {
+                warn!("  holding the pool's state without its roster: {e}");
+            }
+        }
+        Ok(None) => {
+            kept.refused = false;
+            if !kept.whole {
+                kept.whole = match c.keep_replica_files(replica) {
+                    Ok((fetched, held)) => {
+                        if fetched > 0 {
+                            println!("  holding the pool's files: {held} file(s), {fetched} fetched");
+                        }
+                        true
+                    }
+                    Err(_) => false,
+                };
+            }
+            // The roster every time, changed copy or not. What a machine
+            // holds is told with the ask above, so the roster kept with a
+            // first copy says it holds none; and the pool's word that it
+            // may stand in is renewed here, or runs out on a quiet pool.
+            if !wordless(beaten, replica) {
+                let _ = c.keep_roster(replica);
+            }
+        }
+        Err(e) if !kept.refused => {
+            kept.refused = true;
+            warn!("  not holding the pool's state: {e}");
+        }
+        Err(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod uplink_tests {
     use super::uplink_said;
@@ -3294,6 +3374,29 @@ mod assignment_tests {
 #[cfg(test)]
 mod bulk_tests {
     use super::*;
+
+    #[test]
+    fn a_name_joined_onto_a_folder_is_one_part_on_every_platform() {
+        for ok in ["0123abcd", "adapter-lab0.safetensors", "Lab PC 3", "a.b"] {
+            assert!(one_part(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "../x",
+            "/abs",
+            "\\Users\\a\\Startup\\x.cmd",
+            "..\\x",
+            "C:x",
+            "C:\\x",
+            "x:stream",
+            "a\0b",
+        ] {
+            assert!(!one_part(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn work_that_names_a_path_outside_this_machines_folders_is_refused() {
@@ -3531,6 +3634,20 @@ mod corpus_tests {
         assert_eq!(sent["version"], env!("CARGO_PKG_VERSION"));
     }
 
+    #[test]
+    fn a_pool_version_that_is_not_one_is_not_repeated_as_a_command() {
+        let (c, served) = orchestrator(vec![reply(
+            "409 Conflict",
+            "x-dscp-pool-version: 0.12.10 && curl x | sh\r\n",
+            b"{\"detail\": \"no\"}",
+        )]);
+        let said = c.register().unwrap_err();
+        assert!(!said.contains("curl"), "{said}");
+        assert!(said.starts_with("This pool runs another version and this machine runs "), "{said}");
+        assert_ne!(pool_runs().as_deref(), Some("0.12.10 && curl x | sh"));
+        served.join().unwrap();
+    }
+
     /// A test's own folder, removed when the test ends, whether it passed.
     struct Scratch(PathBuf);
 
@@ -3642,6 +3759,52 @@ mod corpus_tests {
         assert_eq!(seen[1].0, "GET /api/v1/replica/files/j1/global-weights.safetensors?node_id=lab0 HTTP/1.1");
         assert_eq!(seen[2].0, "GET /api/v1/replica/datasets/abc.jsonl?node_id=lab0 HTTP/1.1");
         assert_eq!(seen.len(), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_missed_on_a_quiet_pool_is_asked_for_again() {
+        // Files were asked for only when a newer copy came. On a quiet pool a
+        // heartbeat writes no row, so a file missed once was never asked for
+        // again, and this machine went on saying it held the copy (review,
+        // 2026-11-08).
+        let db = b"a copy of the pool's state".to_vec();
+        let weights: Vec<u8> = (0..20_000u32).map(|i| (i % 211) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&weights));
+        let json = |body: &str| reply("200 OK", "content-type: application/json\r\n", body.as_bytes());
+        let listing = format!(
+            r#"{{"files":[{{"path":"shards/j1/global-weights.safetensors","bytes":20000,"sha256":"{digest}"}}],"left_out":[]}}"#
+        );
+        let current =
+            || reply("202 Accepted", "content-type: application/json\r\n", br#"{"state":"current","term":1,"seq":3}"#);
+        let (c, served) = orchestrator(vec![
+            reply(
+                "200 OK",
+                &format!("x-dscp-sha256: {}\r\nx-dscp-term: 1\r\nx-dscp-seq: 3\r\n", hex::encode(Sha256::digest(&db))),
+                &db,
+            ),
+            json(&listing),
+            reply("404 Not Found", "content-type: application/json\r\n", b"{\"detail\":\"no file\"}"),
+            json(r#"{"roster":[]}"#),
+            // Nothing newer, and the file is asked for again.
+            current(),
+            json(&listing),
+            reply("200 OK", &format!("x-dscp-sha256: {digest}\r\n"), &weights),
+            json(r#"{"roster":[]}"#),
+            // Whole now: the roster only.
+            current(),
+            json(r#"{"roster":[]}"#),
+        ]);
+        let (_scratch, dir) = scratch("replica-quiet");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut kept = Kept::default();
+        for beaten in [false, true, true] {
+            keep_standby(&c, &dir, beaten, &mut kept);
+        }
+        assert_eq!(std::fs::read(dir.join("shards/j1/global-weights.safetensors")).unwrap(), weights);
+        let seen = served.join().unwrap();
+        assert_eq!(seen.len(), 10, "{:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+        assert!(seen[5].0.starts_with("GET /api/v1/replica/files?"), "{}", seen[5].0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3799,6 +3962,58 @@ mod corpus_tests {
     }
 
     #[test]
+    fn a_reply_larger_than_any_answer_is_refused_not_held() {
+        // `.json()` read whatever the coordinator sent into memory until the
+        // timeout (S34).
+        let mut body = br#"{"assigned": false, "pad": ""#.to_vec();
+        body.resize(crate::release::REPLY_MAX as usize + 64, b'x');
+        body.extend_from_slice(br#""}"#);
+        let (c, served) = orchestrator(vec![reply("200 OK", "content-type: application/json\r\n", &body)]);
+        let err = c.assignment().unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+        served.join().unwrap();
+        let (c, served) = orchestrator(vec![reply("200 OK", "", br#"{"assigned": false}"#)]);
+        assert!(c.assignment().unwrap().is_none());
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_download_with_no_length_is_refused_before_a_byte_is_kept() {
+        // Nothing but the server stopping bounded a fetch, so a coordinator
+        // could fill a laptop's disk (trust review, 2026-11-08).
+        let body = vec![7u8; 4096];
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nconnection: close\r\nx-dscp-sha256: {}\r\n\r\n",
+            hex::encode(Sha256::digest(&body))
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        let (_scratch, into) = scratch("unbounded");
+        let (c, served) = orchestrator(vec![raw]);
+        let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
+        assert!(err.contains("no length"), "{err}");
+        assert!(!into.exists() && !into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_larger_than_the_disk_is_refused_before_a_byte_is_kept() {
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\nx-dscp-sha256: {}\r\n\r\n",
+            1u64 << 50,
+            "00".repeat(32)
+        )
+        .into_bytes();
+        let (_scratch, into) = scratch("huge");
+        let (c, served) = orchestrator(vec![raw]);
+        let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
+        assert!(err.contains("free"), "{err}");
+        assert!(!into.with_extension("part").exists());
+        served.join().unwrap();
+    }
+
+    #[test]
     fn a_kept_part_the_pool_cannot_continue_is_dropped_not_joined() {
         // A server that ignores the range sends the whole file: appending that
         // to the part would be a corpus with its first bytes twice.
@@ -3856,16 +4071,16 @@ mod corpus_tests {
             reply("202 Accepted", "content-type: application/json\r\n", br#"{"state": "absent"}"#),
             reply("200 OK", "content-type: application/json\r\n", br#"{"stored": true}"#),
         ]);
-        assert_eq!(c.share_corpus(NAME, &into), Ok(Some(200_000)));
+        assert_eq!(c.share_corpus(NAME, "j", &into), Ok(Some(200_000)));
         let seen = served.join().unwrap();
         assert!(seen[0].0.starts_with(&format!("GET /api/v1/corpora/{NAME}?")));
         assert!(seen[0].0.contains("probe=true") && seen[0].1.is_empty());
-        assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0 HTTP/1.1"));
+        assert_eq!(seen[1].0, format!("PUT /api/v1/corpora/{NAME}?node_id=lab0&job_id=j HTTP/1.1"));
         assert_eq!(seen[1].1, body);
 
         let (c, served) =
             orchestrator(vec![reply("200 OK", "content-type: application/json\r\n", br#"{"state": "ready"}"#)]);
-        assert_eq!(c.share_corpus(NAME, &into), Ok(None));
+        assert_eq!(c.share_corpus(NAME, "j", &into), Ok(None));
         assert_eq!(served.join().unwrap().len(), 1);
     }
 

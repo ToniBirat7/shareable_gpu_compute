@@ -394,7 +394,8 @@ def test_the_curve_shows_what_a_rollback_trained_not_the_spike_it_undid(monkeypa
     assert [curve[k] for k in range(8, 12)] == [1.5] * 4, curve
     assert 14 not in curve and 13 not in curve, "the spike outlived its rollback"
 
-    q.record_progress(job, node, [{"event": "done", "steps": 6, "first_step": 8,
+    last = max(group, key=lambda n: job.progress.stages[n].stage_index)
+    q.record_progress(job, last, [{"event": "done", "steps": 6, "first_step": 8,
                                    "losses": [1.5, 1.5, 1.5, 1.5, 1.25, 1.0]}], at=420.0)
     curve = dict(job.progress.losses[gid].points)
     assert (curve[12], curve[13]) == (1.25, 1.0) and curve[0] == 2.0
@@ -819,3 +820,20 @@ def test_a_spike_in_the_replay_after_a_rollback_rolls_back_again(tmp_path):
     job.progress.stages[node].step = 59
     _spike(q, job, node, 65)
     assert [d["rewound_to"] for d in q.rollback_spiked_groups(job)] == [60]
+
+
+def test_a_second_rollback_retires_every_window_the_trainer_steps_past(monkeypatch):
+    """The trainer is told the skip so far, and only the new part was recorded:
+    two rollbacks of 50 skipped 100 steps' windows and retired 50 (review,
+    2026-11-08)."""
+    q = JobQueue(pool())
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _rewindable(monkeypatch, 10)
+    q.note_corpus(job, {"windows": 100_000, "seed": 5})
+    _spike(q, job, node, 30)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    _spike(q, job, node, 31)
+    q.rollback_spiked_groups(job, skip_steps=50)
+    per_step = max(1, job.microbatches * job.batch)
+    assert q._schedules[job.job_id].done() == 100 * per_step

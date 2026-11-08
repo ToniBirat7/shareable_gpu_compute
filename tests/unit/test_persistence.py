@@ -457,7 +457,8 @@ def test_a_table_keyed_before_kind_joined_its_key_is_rebuilt(tmp_path):
     store = Store(path)
     # The row that was there survived the rebuild.
     assert [dict(r) for r in store._db.execute("SELECT step, kind, path FROM adapters")] == [
-        {"step": 19, "kind": "optimizer", "path": "/s/optimizer-a-19"}
+        {"step": 19, "kind": "optimizer",
+         "path": str((tmp_path / "shards" / "j" / "optimizer-a-19").resolve())}
     ]
     # And the kinds no longer replace each other.
     store.put_adapter("j", "a", b"", tensors=0, rank=8, alpha=16, targets="", at=2.0,

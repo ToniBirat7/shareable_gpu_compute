@@ -31,6 +31,7 @@ nothing left in it but I/O.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,8 @@ PROMPT_FIELDS = ("prompt", "instruction", "question", "input")
 COMPLETION_FIELDS = ("completion", "output", "response", "answer")
 
 FORMATS = ("text", "instruction")
+# A Hub repository id: `owner/name`, each part starting with a letter or digit.
+HUB_ID = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", re.ASCII)
 
 
 class DatasetError(ValueError):
@@ -104,6 +107,14 @@ class DatasetSpec:
                 f"source must be `hf:<name>` or `file:<id>`, got {self.source!r}. "
                 f"A bare path would name a file on the worker's disk, which is "
                 f"not the submitter's to read."
+            )
+        if kind == "hf" and (not HUB_ID.fullmatch(rest) or ".." in rest):
+            # `load_dataset` reads a name that is a folder as a local dataset,
+            # and a bare builder name (`json`, `text`) globs the working
+            # folder: anything but `owner/name` can be the worker's own files.
+            raise DatasetError(
+                f"source {self.source!r} is not a Hugging Face id: `hf:` takes "
+                f"`owner/name`, and anything else can name a folder on the worker"
             )
         if kind == "file" and (self.config or self.revision):
             raise DatasetError(
@@ -232,6 +243,10 @@ def read_lines(spec: DatasetSpec, uploads: Path) -> Iterator[str]:
             yield from handle
         return
 
+    if Path(spec.name).exists():
+        # `owner/name` relative to the working folder is a folder too, and
+        # `load_dataset` takes the folder before the Hub.
+        raise DatasetError(f"{spec.source} is also a local folder here, and is not read")
     try:
         from datasets import load_dataset
     except ImportError as exc:

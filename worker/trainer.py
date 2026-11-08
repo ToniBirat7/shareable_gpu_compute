@@ -64,7 +64,7 @@ from daemon.models.boundary import (  # noqa: E402
 from daemon.models.manifest import positional  # noqa: E402
 from daemon.net import codec, paths  # noqa: E402
 from daemon.net.channel import Channel  # noqa: E402
-from daemon.net.wire import job_token, mark_interactive  # noqa: E402
+from daemon.net.wire import mark_interactive  # noqa: E402
 from daemon.pipeline.schedule import OpKind, stage_schedule  # noqa: E402
 from daemon.scheduler import rates  # noqa: E402
 from daemon.scheduler.spike import (  # noqa: E402
@@ -457,6 +457,15 @@ def load_weights(model: Any, path: Path) -> int:
     from safetensors.torch import load_file
 
     saved = load_file(str(path))
+    head, embed = _end_keys(model)
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    if (head and embed and out.weight is not inp.weight and out.weight.numel()
+            and head not in saved and embed in saved):
+        # Written by a stage whose head was its embedding (one stage, tied), so
+        # the file names only the embedding. Without this the new last stage
+        # of a re-plan to more stages kept its own initial head while the rest
+        # of the model resumed (review, 2026-11-08).
+        saved = {**saved, head: saved[embed]}
     loaded = 0
     with torch.no_grad():
         for name, prm in model.named_parameters(recurse=True):
@@ -469,7 +478,37 @@ def load_weights(model: Any, path: Path) -> int:
     return loaded
 
 
-def untie_head(model: Any) -> bool:
+def _end_keys(model: Any) -> tuple[str, str]:
+    """The keys a file names the LM head's and the input embedding's weight
+    by: their module paths, which is what `save_weights` writes for each when
+    they are two tensors. Empty where the model has neither."""
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    names = {id(m): n for n, m in model.named_modules()}
+    if out is None or inp is None or id(out) not in names or id(inp) not in names:
+        return "", ""
+    return f"{names[id(out)]}.weight", f"{names[id(inp)]}.weight"
+
+
+def trained_apart(model: Any, path: Path) -> bool:
+    """Whether `path` holds a head trained apart from its embedding, for a
+    model whose head is its embedding: written by a split run, whose last
+    stage trains its own head (`untie_head`). One tied tensor cannot resume
+    both, and loaded by name it took the embedding and lost the trained head
+    (review, 2026-11-08)."""
+    from safetensors import safe_open
+
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    head, embed = _end_keys(model)
+    if not head or out.weight is not inp.weight:
+        return False
+    with safe_open(str(path), framework="pt") as f:
+        keys = set(f.keys())
+        if head not in keys or embed not in keys:
+            return False
+        return not torch.equal(f.get_tensor(head), f.get_tensor(embed))
+
+
+def untie_head(model: Any, keep_input: bool = False) -> bool:
     """Give the last stage of a split full-weight run its own LM head.
 
     A tied head is the embedding by another name, and `named_parameters`
@@ -483,12 +522,16 @@ def untie_head(model: Any) -> bool:
     The head becomes a copy of its own, and the input embedding on this stage,
     which it never reads, is let go of, so the stage holds one such tensor as
     the planner charges it. Returns whether anything was tied.
+
+    `keep_input` keeps the embedding too, for a stage that reads it: one
+    resuming a split run's head and embedding, each trained apart.
     """
     out, inp = model.get_output_embeddings(), model.get_input_embeddings()
     if out is None or inp is None or out.weight is not inp.weight:
         return False
     out.weight = nn.Parameter(inp.weight.detach().clone())
-    inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
+    if not keep_input:
+        inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
     model.config.tie_word_embeddings = False
     return True
 
@@ -1244,7 +1287,20 @@ def last_stage(args: Any) -> bool:
     return int(args.stage_idx) == int(args.total_stages) - 1
 
 
-def build_optimizer(trainable: list[Any], args: Any) -> Any:
+def decay_groups(trainable: list[Any], weight_decay: float, ends: set[int]) -> list[dict[str, Any]]:
+    """Weight decay on the matrices, and not on norms, biases, the embedding
+    or the head (`ends`, by `id`), as T9 asked: decaying an RMSNorm gain pulls
+    it toward zero. One group where nothing is left out, as before (review,
+    2026-11-08)."""
+    decay = [p for p in trainable if p.ndim >= 2 and id(p) not in ends]
+    rest = [p for p in trainable if not (p.ndim >= 2 and id(p) not in ends)]
+    if not weight_decay or not rest:
+        return [{"params": list(trainable), "weight_decay": weight_decay}]
+    return [{"params": decay, "weight_decay": weight_decay},
+            {"params": rest, "weight_decay": 0.0}]
+
+
+def build_optimizer(trainable: list[Any], args: Any, ends: set[int] | None = None) -> Any:
     """AdamW, or its 8-bit form when the state would not otherwise fit.
 
     **The optimiser is where full-weight training stops fitting.** Mixed-precision
@@ -1259,10 +1315,9 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
     in, on a different machine, with no indication that the flag was ignored.
     """
     kind = getattr(args, "optimizer", "adamw")
+    groups = decay_groups(trainable, args.weight_decay, ends or set())
     if kind == "adamw":
-        return torch.optim.AdamW(
-            trainable, lr=args.lr, weight_decay=args.weight_decay
-        )
+        return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay)
     if kind == "adamw8bit":
         try:
             import bitsandbytes as bnb
@@ -1273,16 +1328,17 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
                 "`--optimizer adamw` and size the job for 12 bytes per "
                 "parameter of optimiser state instead of 2."
             ) from exc
-        return bnb.optim.AdamW8bit(
-            trainable, lr=args.lr, weight_decay=args.weight_decay
-        )
+        return bnb.optim.AdamW8bit(groups, lr=args.lr, weight_decay=args.weight_decay)
     raise SystemExit(f"unknown --optimizer {kind!r}; expected adamw or adamw8bit")
 
 
 def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> list[Any]:
     """The held-out windows for a corpus, as `held_ids` picks them.
 
-    Shared by training and post-training evaluation so both score the exact same windows.
+    Shared by training and post-training evaluation so both score the exact same windows,
+    and only the ones that score a token (`teaches`): the evaluation after training
+    kept the all-prompt ones, and one batch of them made a good instruction
+    fine-tune's loss NaN, reported as diverged (data review, 2026-11-08).
     Empty when spec.holdout <= 0: no held-out windows exist, and training data must
     never be passed off as held-out.
     """
@@ -1299,7 +1355,7 @@ def select_held_out(corpus: Any, total_windows: int, width: int, spec: Any) -> l
             t if m else IGNORE_INDEX for t, m in zip(ids, mask, strict=True)
         ]
         held.append(Window(ids=tuple(ids), labels=tuple(labels)))
-    return held
+    return [w for w in held if teaches(w)]
 
 
 def into_lease(start_step: int, sync_every: int, rate: float, per_step: int) -> int:
@@ -1959,6 +2015,28 @@ def update_is_finite(grad_norm: float, loss: float | None) -> bool:
     an earlier stage can see; the loss is the last stage's own reading.
     """
     return math.isfinite(grad_norm) and (loss is None or math.isfinite(loss))
+
+
+def labels_in_range(labels: Any, vocab: int) -> None:
+    """Refuse labels from the wire that no row of the head can score.
+
+    The last stage takes them from the stage before it, which may be a Tier 2
+    laptop. Out of range, cross-entropy on CUDA is a device-side assert: the
+    honest stage's CUDA context is gone, where a refusal ends one link
+    (wire review, 2026-11-08). Checked on the CPU copy, before it is moved.
+    """
+    from daemon.data.corpus import IGNORE_INDEX
+    from daemon.net.wire import WireError
+
+    if not isinstance(labels, torch.Tensor) or labels.is_floating_point() or labels.is_complex():
+        raise WireError(f"labels are not integer token ids: {getattr(labels, 'dtype', type(labels))}")
+    if labels.numel() == 0:
+        return
+    scored = labels[labels != IGNORE_INDEX]
+    if scored.numel() and (int(scored.min()) < 0 or int(scored.max()) >= vocab):
+        raise WireError(
+            f"labels run {int(scored.min())}..{int(scored.max())}, outside a vocabulary of {vocab}"
+        )
 
 
 def chunked_loss(
@@ -2655,7 +2733,11 @@ def evaluate(
     nothing to do with the model.
     """
     up, down = links
-    was_training = model.training
+    # Each module's own mode, not the model's: `load_stage` leaves the model in
+    # eval and the adapters `apply_lora` adds after it in train, so restoring
+    # by the top-level flag turned LoRA dropout off for the rest of the run at
+    # the first evaluation (review, 2026-11-08).
+    modes = [(m, m.training) for m in model.modules()]
     model.eval()
     total, counted = 0.0, 0
     try:
@@ -2683,8 +2765,10 @@ def evaluate(
                     assert down is not None
                     down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
     finally:
-        if was_training:
-            model.train()
+        # Set, not `train(mode)`, which recurses and would undo a child
+        # restored before a parent that reaches it by another path.
+        for m, mode in modes:
+            m.training = mode
     return total / counted if counted else None
 
 
@@ -2875,6 +2959,25 @@ def timed_send(acct: Account, ch: Channel, tensors: dict[str, Any]) -> None:
     acct.move("codec", "wire", ch.send_blocked_s - blocked)
 
 
+def warm_up(model: Any, layers: Any, args: Any, first: bool, device: torch.device,
+            compute_dtype: torch.dtype) -> None:
+    """One forward through this stage's layers before a peer waits on it.
+
+    A later stage's input is in the dtype the stage before sends: its layers'
+    own, the job's precision, or the compute dtype under a quantised base. Not
+    `compute_dtype` itself, which is bfloat16 for a float16 job: the norm
+    promoted bfloat16 by float16 to float32, and `q_proj` refused it.
+    """
+    with torch.no_grad():
+        h = (
+            embed(model, torch.zeros(1, 8, dtype=torch.long, device=device))
+            if first
+            else torch.zeros(1, 8, model.config.hidden_size, device=device,
+                             dtype=TORCH_DTYPES.get(args.dtype, compute_dtype))
+        )
+        run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -2908,6 +3011,11 @@ def train(args, device: torch.device) -> int:
         if (getattr(args, "holds_head", False) and not getattr(args, "holds_embedding", False)
                 and untie_head(model)):
             note("untied the LM head: this stage trains its own (the embedding is stage 0's)")
+        elif (args.adapter_in and getattr(args, "holds_head", False)
+                and trained_apart(model, Path(args.adapter_in)) and untie_head(model, keep_input=True)):
+            # One more embedding-sized tensor than the planner charges a tied
+            # stage, and the price of not losing what the last stage trained.
+            note("untied the LM head: the checkpoint's head was trained apart from its embedding")
         trainable = unfreeze_stage(
             model, layers, args.layer_start, args.layer_end,
             embedding=bool(getattr(args, "holds_embedding", False)),
@@ -2968,7 +3076,9 @@ def train(args, device: torch.device) -> int:
         # the log of the stage that started fresh is the one somebody reads.
         note(f"resuming at step {args.start_step} WITHOUT a checkpoint: this "
              f"stage's weights start fresh while its peers' do not")
-    opt = build_optimizer(trainable, args)
+    ends = {id(m.weight) for m in (model.get_input_embeddings(), model.get_output_embeddings())
+            if m is not None} if pretrain else set()
+    opt = build_optimizer(trainable, args, ends)
     # Only the last stage computes a loss, so only it can see a spike. The other
     # stages learn about it the same way anyone else does: from the orchestrator.
     detector = SpikeDetector(
@@ -3087,26 +3197,18 @@ def train(args, device: torch.device) -> int:
     # setup and for cuBLAS and cuDNN being paged in, which on a slow disk is tens
     # of seconds; paying it inside step 0 makes a cold start look like a network
     # fault. It did, once.
-    with torch.no_grad():
-        h = (
-            embed(model, torch.zeros(1, 8, dtype=torch.long, device=device))
-            if first
-            else torch.zeros(1, 8, model.config.hidden_size, device=device,
-                             dtype=compute_dtype)
-        )
-        run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
+    warm_up(model, layers, args, first, device, compute_dtype)
     if device.type == "cuda":
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
 
-    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
-    if not token:
-        note("  data plane is unauthenticated: no DSCP_JOB_SECRET, so any host that "
+    if not (args.link_up or args.link_down) and args.total_stages > 1:
+        note("  data plane is unauthenticated: no link keys, so any host that "
              "reaches the port can be a stage")
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}", side="upstream")
+                   args.link_up, args.job_id, f"stage{args.stage_idx}", side="upstream")
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}", side="downstream")
+                     args.link_down, args.job_id, f"stage{args.stage_idx}", side="downstream")
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
     if not last and down is None:
@@ -3158,6 +3260,8 @@ def train(args, device: torch.device) -> int:
                     else:
                         assert up is not None
                         arrived = timed_take(acct, up, "h", "labels")
+                        if last:
+                            labels_in_range(arrived["labels"], model.config.vocab_size)
                         with acct.spend("codec", settle=True):
                             got = codec.decode(arrived, device)
                         x = got["h"].requires_grad_(True)
@@ -3410,6 +3514,9 @@ class Talk:
     at: int = 0
     ttft: float = 0.0
     out: list[int] = dc_field(default_factory=list)
+    # Pieces said so far: each is numbered, so the coordinator can tell a
+    # batch the supervisor sent again from new text.
+    said: int = 0
 
 
 def serve(
@@ -3595,7 +3702,8 @@ def serve(
 
     def say(t: Talk, piece: str) -> None:
         if piece:
-            emit(event="token", job_id=args.job_id, request=t.rid, text=piece)
+            emit(event="token", job_id=args.job_id, request=t.rid, text=piece, n=t.said)
+            t.said += 1
 
     def end(b: int, why: str) -> None:
         t = talks.pop(b)
@@ -3823,12 +3931,11 @@ def generate(args: Any, device: torch.device) -> int:
          total_stages=args.total_stages, layers=[args.layer_start, args.layer_end],
          mode="generate", prompts=len(mine), device=str(device.type))
 
-    token = job_token(args.job_secret, args.job_id, args.group_id) if args.job_secret else ""
     up = open_link(args.upstream_listen, args.upstream_dial,
-                   token, args.job_id, f"stage{args.stage_idx}", side="upstream",
+                   args.link_up, args.job_id, f"stage{args.stage_idx}", side="upstream",
                    interactive=True)
     down = open_link(args.downstream_listen, args.downstream_dial,
-                     token, args.job_id, f"stage{args.stage_idx}", side="downstream",
+                     args.link_down, args.job_id, f"stage{args.stage_idx}", side="downstream",
                      interactive=True)
     if not first and up is None:
         raise SystemExit("a stage after the first needs an upstream link")
@@ -4289,12 +4396,13 @@ def settle_mode(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 def main() -> int:
     ap = build_parser()
     args = ap.parse_args()
-    # The secret this job's data-plane token is derived from. In the environment,
-    # which only this user can read, never on the command line, which every
-    # user on the machine can (W2); taken out of it so nothing this starts
-    # inherits it. Empty leaves the sockets unauthenticated: whoever reaches the
-    # port first is the upstream stage.
-    args.job_secret = os.environ.pop("DSCP_JOB_SECRET", "")
+    # This stage's two boundaries' tokens (D79). In the environment, which only
+    # this user can read, never on the command line, which every user on the
+    # machine can (W2); taken out of it so nothing this starts inherits them.
+    # Empty leaves the sockets unauthenticated: whoever reaches the port first
+    # is the upstream stage.
+    args.link_up = os.environ.pop("DSCP_LINK_UP", "")
+    args.link_down = os.environ.pop("DSCP_LINK_DOWN", "")
 
     settle_mode(ap, args)
 

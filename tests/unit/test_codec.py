@@ -107,3 +107,18 @@ def test_over_a_channel_it_is_about_half_the_bytes_of_bf16():
     finally:
         ca.close()
         cb.close()
+
+
+@pytest.mark.parametrize("scale", [
+    torch.tensor(2.0),                                   # 0-d: `shape[-1]` raised IndexError
+    torch.full((4, 1), 300, dtype=torch.int64),          # decoded as int64
+    torch.full((4, 1), 300.0, dtype=torch.float64),      # decoded as float64
+    torch.full((4, 1), 44, dtype=torch.uint8),           # 300 wrapped to 44, silently
+])
+def test_a_scale_that_is_not_one_is_refused_as_a_wire_error(scale):
+    """The peer's scale decided the decoded dtype and was never checked, and a
+    0-d one beside a 1-d tensor raised `IndexError` (wire review, 2026-11-08).
+    Each is a crash or a wrong value on a stage that did nothing wrong."""
+    h = torch.ones(4, 8, dtype=torch.int8) if scale.dim() else torch.ones(8, dtype=torch.int8)
+    with pytest.raises(wire.WireError):
+        codec.decode({"h": h, "h" + codec.SCALE: scale})

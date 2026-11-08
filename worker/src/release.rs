@@ -185,12 +185,12 @@ pub fn digest_file(path: &Path) -> Result<String, String> {
 /// Put `staged` where `target` is, as nearly atomically as the filesystem
 /// allows, and never leave the caller with neither.
 ///
-/// `rename(2)` will not replace a non-empty directory, so an existing target is
-/// moved aside first and deleted after. That is two syscalls rather than one,
-/// and the window between them is the one moment where `target` does not exist.
-/// It is microseconds wide and it is recoverable: the displaced copy is still
-/// on disk under a `.old-` name, and `sweep_stale` clears whatever a crash in
-/// that window left behind.
+/// `rename(2)` will not replace a non-empty directory, so an existing target
+/// directory is moved aside first and deleted after. That is two syscalls
+/// rather than one, and the window between them is the one moment where
+/// `target` does not exist. It is microseconds wide and it is recoverable: the
+/// displaced copy is still on disk under a `.old-` name, and `sweep_stale` puts
+/// it back when a crash in that window left nothing at the target's name.
 ///
 /// Both paths must be on the same filesystem, which is why every caller stages
 /// inside the target's own parent directory rather than in `/tmp`.
@@ -203,6 +203,13 @@ pub fn replace_atomically(staged: &Path, target: &Path) -> Result<(), String> {
         target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         std::process::id()
     ));
+    // A file is replaced by one `rename(2)`, which leaves no moment with
+    // neither. Only a directory, which `rename` will not replace, and Windows,
+    // which will not rename over a running binary, are moved aside first.
+    if cfg!(unix) && staged.is_file() && !target.is_dir() {
+        return std::fs::rename(staged, target)
+            .map_err(|e| format!("cannot move {} into place at {}: {e}", staged.display(), target.display()));
+    }
     let had_target = target.exists();
     if had_target {
         std::fs::rename(target, &displaced).map_err(|e| format!("cannot move {} aside: {e}", target.display()))?;
@@ -241,11 +248,27 @@ pub fn sweep_stale(dir: &Path) -> usize {
         if !name.starts_with(".staging-") && !name.starts_with(".old-") {
             continue;
         }
-        let maker = name.rsplit('-').next().and_then(|p| p.parse::<u32>().ok());
-        if maker.is_some_and(|p| p != std::process::id() && alive(p)) {
+        // Ours end in the process that made them. A name that does not is
+        // another program's in a shared folder (the binary's own, `~/.local/bin`),
+        // and is left alone (release review, 2026-11-08).
+        let Some((stem, maker)) = name.rsplit_once('-').and_then(|(s, p)| Some((s, p.parse::<u32>().ok()?))) else {
+            continue;
+        };
+        if maker != std::process::id() && alive(maker) {
             continue;
         }
         let path = entry.path();
+        // A crash between moving the target aside and moving its replacement
+        // in leaves nothing at the target's name: what was moved aside goes
+        // back rather than being deleted with the copy that could restore it.
+        if let Some(target) = stem.strip_prefix(".old-").filter(|t| !t.is_empty()) {
+            let at = dir.join(target);
+            if !at.exists() && std::fs::rename(&path, &at).is_ok() {
+                println!("  put back {target}, moved aside by an interrupted run");
+                cleared += 1;
+                continue;
+            }
+        }
         let freed = path.is_dir();
         let _ = if freed { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         println!("  cleared a leftover from an interrupted run: {name}");
@@ -352,6 +375,24 @@ pub(crate) fn read_capped(r: impl Read, limit: u64, what: &str) -> Result<Vec<u8
         return Err(format!("{what} is longer than {limit} bytes; refused"));
     }
     Ok(out)
+}
+
+/// What a coordinator's JSON answer may be. The largest, a replica's file
+/// list or a roster, is tens of kilobytes; this is two orders above.
+pub(crate) const REPLY_MAX: u64 = 16 << 20;
+
+/// `.json()` read to at most `REPLY_MAX`. Bare, it read whatever a
+/// coordinator sent into memory until the timeout, about a gigabyte a
+/// second on a campus LAN (S34).
+pub(crate) trait CappedJson {
+    fn capped_json<T: serde::de::DeserializeOwned>(self) -> Result<T, String>;
+}
+
+impl CappedJson for reqwest::blocking::Response {
+    fn capped_json<T: serde::de::DeserializeOwned>(self) -> Result<T, String> {
+        let body = read_capped(self, REPLY_MAX, "the reply")?;
+        serde_json::from_slice(&body).map_err(|e| e.to_string())
+    }
 }
 
 fn get_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
@@ -622,8 +663,39 @@ fn replace_from(client: &reqwest::blocking::Client, base: &str, exe: &Path, want
     // Renaming over a running executable is fine on Linux: the kernel keeps the
     // old inode alive for this process, and the next launch gets the new one.
     replace_atomically(&staged, exe)?;
+    refresh_other_name(exe)?;
     keep(&kept(&crate::home()), &sums, &sig);
     Ok(said)
+}
+
+/// The other name this binary is installed under, when that is a copy and
+/// not a link. Windows has no link a user can make, so the installer puts
+/// `dscp.exe` and `dscp-worker.exe` side by side, and replacing only the one
+/// running left the other at the old release (S29).
+fn other_name(exe: &Path) -> Option<PathBuf> {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let other = match exe.file_name()?.to_str()?.strip_suffix(suffix)? {
+        "dscp" => "dscp-worker",
+        "dscp-worker" => "dscp",
+        _ => return None,
+    };
+    let at = exe.with_file_name(format!("{other}{suffix}"));
+    std::fs::symlink_metadata(&at).ok()?.file_type().is_file().then_some(at)
+}
+
+/// The same bytes at the other name, put in place as the first were.
+fn refresh_other_name(exe: &Path) -> Result<(), String> {
+    let Some(other) = other_name(exe) else {
+        return Ok(());
+    };
+    let name = other.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let staged = other.with_file_name(format!(".staging-{name}-{}", std::process::id()));
+    let failed = |e: String| {
+        let _ = std::fs::remove_file(&staged);
+        format!("{} is upgraded, and its copy {} is not: {e}", exe.display(), other.display())
+    };
+    std::fs::copy(exe, &staged).map_err(|e| failed(e.to_string()))?;
+    replace_atomically(&staged, &other).map_err(failed)
 }
 
 /// Where a machine keeps the signed list of the release it runs.
@@ -785,6 +857,38 @@ mod tests {
         let err = get_bytes(&http().unwrap(), &url).unwrap_err();
         assert!(err.contains("longer than"), "{err}");
         assert_eq!(read_capped(&b"small"[..], 16, "x").unwrap(), b"small");
+    }
+
+    #[test]
+    fn an_upgrade_reaches_the_copy_under_the_other_name() {
+        let dir = std::env::temp_dir().join(format!("dscp-s29-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = |n: &str| dir.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(exe("dscp-worker"), b"new").unwrap();
+        std::fs::write(exe("dscp"), b"old").unwrap();
+        refresh_other_name(&exe("dscp-worker")).unwrap();
+        assert_eq!(std::fs::read(exe("dscp")).unwrap(), b"new");
+        // Run as `dscp`, the other way round.
+        std::fs::write(exe("dscp"), b"newer").unwrap();
+        refresh_other_name(&exe("dscp")).unwrap();
+        assert_eq!(std::fs::read(exe("dscp-worker")).unwrap(), b"newer");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        // Any other name, or none beside it, is left alone.
+        std::fs::write(dir.join("tool"), b"x").unwrap();
+        assert!(other_name(&dir.join("tool")).is_none());
+        std::fs::remove_file(exe("dscp")).unwrap();
+        refresh_other_name(&exe("dscp-worker")).unwrap();
+        assert!(!exe("dscp").exists());
+        #[cfg(unix)]
+        {
+            // A link already follows: it is left a link.
+            std::os::unix::fs::symlink("dscp-worker", exe("dscp")).unwrap();
+            refresh_other_name(&exe("dscp-worker")).unwrap();
+            assert!(std::fs::symlink_metadata(exe("dscp")).unwrap().file_type().is_symlink());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1011,6 +1115,33 @@ mod tests {
         assert!(root.join(&live).exists(), "a build in progress was deleted");
         assert!(!root.join(".staging-4194999").exists());
         assert!(!root.join(".old-runtime-4194998").exists());
+        // Nothing stands where it was moved aside from: it is put back.
+        assert!(root.join("runtime/bin").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_sweep_puts_back_what_a_crash_left_aside_and_leaves_what_is_not_ours() {
+        // A crash between moving the binary aside and moving the new one in
+        // left neither at its name, and the sweep deleted the copy that could
+        // have restored it; it also deleted any `.staging-` or `.old-` file of
+        // another program's in the folder (release review, 2026-11-08).
+        let root = std::env::temp_dir().join(format!("dscp-sweep-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".old-dscp-worker-4194997"), b"the working binary").unwrap();
+        std::fs::write(root.join(".old-notes-4194996"), b"replaced").unwrap();
+        std::fs::write(root.join("notes"), b"current").unwrap();
+        std::fs::write(root.join(".staging-area"), b"another program's").unwrap();
+
+        sweep_stale(&root);
+
+        assert_eq!(std::fs::read(root.join("dscp-worker")).unwrap(), b"the working binary");
+        assert_eq!(std::fs::read(root.join("notes")).unwrap(), b"current");
+        assert!(!root.join(".old-notes-4194996").exists());
+        assert!(root.join(".staging-area").exists(), "not ours: its name ends in no process");
 
         let _ = std::fs::remove_dir_all(&root);
     }

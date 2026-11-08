@@ -772,3 +772,20 @@ def test_the_last_group_is_never_excused_in_favour_of_ones_already_gone(running)
 
     order = _leave_in_turn(d, q, job, reg, ids, die)
     assert set(job.excused_groups) != set(order), "every group excused, nobody training"
+
+
+def test_an_unpinned_hub_dataset_spread_over_groups_is_warned_of():
+    """Each group's first stage may build the corpus, and a Hub dataset with no
+    revision is whatever the Hub serves that day: two builds a commit apart give
+    different windows at the same positions (T27, data review, 2026-11-08)."""
+    import json
+
+    from daemon.scheduler.jobs import JobQueue
+
+    for spec, warned in (({"source": "hf:org/corpus"}, True),
+                         ({"source": "hf:org/corpus", "revision": "abc123"}, False)):
+        q = JobQueue(pool(4)[0])
+        job = q.plan(q.submit("m", model(layers=8, layer_gb=0.4), dataset=json.dumps(spec)),
+                     now=300.0)
+        assert job.plan is not None and job.plan.num_groups > 1, (job.state, job.reason)
+        assert any("names no revision" in w for w in job.warnings) is warned, job.warnings

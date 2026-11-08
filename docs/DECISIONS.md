@@ -1326,6 +1326,20 @@ Why: the cohort's training cards are NVIDIA (`REQUIREMENTS.md`), PyTorch's only 
 
 The matrix, the audit of the code against it, and the order the gaps close in: `research/PLATFORMS_2026-11.md`.
 
+## D42. An adapter trained on private data answers its submitter
+
+**Decided 2026-11-09**, by the owner: "Restrict prompting to the submitter's key by default."
+
+**What is decided:**
+- A LoRA adapter whose job read a private dataset (`dataset_privacy: private`) is prompted through `/v1/chat/completions` and `/v1/completions` only with the key the job names as `submitter_id`, or with the operator token.
+- Any other key is told the adapter is not there (404, as for one that does not exist) and does not see it in `/v1/models`.
+- An adapter trained on public data is the pool's, as before.
+- Downloading an adapter's weights stays the operator's alone.
+
+Why: a fine-tune remembers its data, so prompting it is a way to read the data, and a private dataset is the submitter's (D12).
+An explicit list of keys per adapter was the other option; it waits until somebody needs to share one.
+D41 is held for the heterogeneous-compute proposal, which is not decided.
+
 ---
 
 ## Spikes that can still invalidate the above

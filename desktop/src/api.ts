@@ -86,7 +86,7 @@ export interface Settings {
 }
 
 async function dev<T>(path: string): Promise<T> {
-  const r = await fetch(`/__dev/${path}`);
+  const r = await fetch(`/__dev/${path}`, { headers: { "x-dscp-dev": "1" } });
   const body = await r.json();
   if (!r.ok) throw new Error(body.error ?? String(r.status));
   return body as T;

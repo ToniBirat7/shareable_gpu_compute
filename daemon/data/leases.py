@@ -62,16 +62,27 @@ class Lease:
     start: int
     end: int
     issued_at: float
+    # Positions its holder counts as read before `start`: a lease issued
+    # mid-interval is read from the resume's offset in, so it is handed out
+    # as starting `lead` earlier and holds only what the interval has left;
+    # the `lead` positions before it went back to the free list (`issue`).
+    lead: int = 0
 
     @property
     def size(self) -> int:
         return self.end - self.start
+
+    @property
+    def read_from(self) -> int:
+        """Where its holder's addressing begins: every span handed out starts here."""
+        return self.start - self.lead
 
     def as_json(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id, "group_id": self.group_id,
             "node_id": self.node_id, "epoch": self.epoch,
             "start": self.start, "end": self.end, "issued_at": self.issued_at,
+            "lead": self.lead,
         }
 
 
@@ -100,7 +111,8 @@ class Ledger:
     # ───────────────────────── issuing ─────────────────────────
 
     def issue(
-        self, job_id: str, group_id: int, node_id: str, size: int, at: float
+        self, job_id: str, group_id: int, node_id: str, size: int, at: float,
+        lead: int = 0,
     ) -> Lease:
         """The next range for this group. Reclaimed ranges first.
 
@@ -119,30 +131,85 @@ class Ledger:
                 f"[{held[0].start}, {held[0].end}) of epoch {held[0].epoch}"
             )
 
-        if self.free:
-            epoch, start, end = self.free.pop(0)
+        # A holder starting `lead` in reads nothing of a range no longer than
+        # that, so it takes the first one it can read past its lead.
+        usable = [i for i, (_, a, b) in enumerate(self.free) if b - a > lead]
+        if usable:
+            epoch, start, end = self.free.pop(usable[0])
             if end - start > size:
                 # Split, and keep the remainder at the front so a reclaimed range
                 # is drained before the cursor moves on.
                 self.free.insert(0, (epoch, start + size, end))
                 end = start + size
-        else:
-            epoch, start = self.epoch, self.cursor
-            end = min(start + size, self.total)
-            self.cursor = end
-            if self.cursor >= self.total:
-                # A pass over the corpus is finished. The next epoch permutes the
-                # same windows into a different order, which is what makes a
-                # second pass a second pass rather than a repeat.
-                self.cursor = 0
-                self.epoch += 1
+        parked: tuple[int, int, int] | None = None
+        if not usable:
+            epoch, start, end = self._advance(size)
+            if end - start <= lead < self.total:
+                # The end of an epoch, no longer than the lead: a holder that
+                # skips `lead` in reads none of it, and cutting the lead to fit
+                # left the trainer, which skips the whole of it, reading past
+                # the lease (data review, 2026-11-08). It waits for a holder
+                # that reads from its start, and this one takes the next range.
+                parked = (epoch, start, end)
+                epoch, start, end = self._advance(size)
 
+        # The head a holder starting `lead` in never reads goes back first in
+        # line, for the next group to ask; the lease holds the rest.
+        lead = max(0, min(lead, end - start - 1))
+        if lead:
+            self.free.insert(0, (epoch, start, start + lead))
+            start += lead
+        if parked is not None:
+            self.free.insert(0, parked)
         lease = Lease(
             job_id=job_id, group_id=group_id, node_id=node_id,
-            epoch=epoch, start=start, end=end, issued_at=at,
+            epoch=epoch, start=start, end=end, issued_at=at, lead=lead,
         )
         self.outstanding[(epoch, start)] = lease
         return lease
+
+    def _advance(self, size: int) -> tuple[int, int, int]:
+        """The next `size` positions at the cursor, as `(epoch, start, end)`."""
+        epoch, start = self.epoch, self.cursor
+        end = min(start + size, self.total)
+        self.cursor = end
+        if self.cursor >= self.total:
+            # A pass over the corpus is finished. The next epoch permutes the
+            # same windows into a different order, which is what makes a
+            # second pass a second pass rather than a repeat.
+            self.cursor = 0
+            self.epoch += 1
+        return epoch, start, end
+
+    def carve(self, epoch: int, start: int, end: int) -> None:
+        """Mark `[start, end)` of `epoch` spoken for, with no lease.
+
+        For what a group trained before there was a ledger: the group that
+        builds the corpus starts before anyone knows its size, reading from
+        where `groups` puts it, and the ledger made from its report handed
+        those positions out again (T28). What the cursor skips to get past
+        the range goes to `free`, so it leaves no hole; a part of it already
+        leased to another group stays leased, a duplicate, never a gap.
+        """
+        if not 0 <= start < end <= self.total:
+            raise LeaseError(f"[{start}, {end}) is not a range of {self.total} windows")
+        if epoch == self.epoch and start >= self.cursor:
+            if start > self.cursor:
+                self.free.append((epoch, self.cursor, start))
+            self.cursor = end
+            if self.cursor >= self.total:
+                self.cursor = 0
+                self.epoch += 1
+        kept: list[tuple[int, int, int]] = []
+        for e, a, b in self.free:
+            if e != epoch or b <= start or a >= end:
+                kept.append((e, a, b))
+                continue
+            if a < start:
+                kept.append((e, a, start))
+            if b > end:
+                kept.append((e, end, b))
+        self.free = sorted(kept)
 
     # ───────────────────────── returning ─────────────────────────
 
@@ -229,7 +296,7 @@ class Ledger:
                 job_id=str(entry["job_id"]), group_id=int(entry["group_id"]),
                 node_id=str(entry["node_id"]), epoch=int(entry["epoch"]),
                 start=int(entry["start"]), end=int(entry["end"]),
-                issued_at=float(entry["issued_at"]),
+                issued_at=float(entry["issued_at"]), lead=int(entry.get("lead", 0)),
             )
             led.outstanding[(lease.epoch, lease.start)] = lease
         return led

@@ -143,6 +143,9 @@ def _model_dir(repo: str) -> Path:
 # the exact problem this module exists to remove.
 _warming: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
+# D86: models at once. Each is a whole model through the one uplink, and a
+# request past this is answered "come back" like any other cold one.
+MAX_WARMING = 2
 
 
 def is_warming(repo: str) -> bool:
@@ -244,6 +247,8 @@ def warm_in_background(repo: str) -> bool:
     with _lock:
         existing = _warming.get(repo)
         if existing is not None and existing.is_alive():
+            return False
+        if sum(t.is_alive() for t in _warming.values()) >= MAX_WARMING:
             return False
 
         def run() -> None:

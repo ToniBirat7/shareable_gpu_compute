@@ -423,36 +423,34 @@ def scale_logits(model: Any, logits: Any) -> Any:
 
 MLP_NAMES = ("mlp", "feed_forward", "block_sparse_moe", "feedforward")
 
-# Built once and cached. Defining it inside `recompute_mlp` made every call
-# produce a *different* class, so the `isinstance` guard below never matched and
-# a second call wrapped the wrapper - which a re-plan onto the same process does.
-_RECOMPUTED: Any = None
+# Set on an MLP whose forward is recomputed, so a second call (a re-plan onto
+# the same process) does not recompute a recompute.
+RECOMPUTED = "_dscp_recomputed"
 
 
-def _recomputed_class() -> Any:
-    """A module that runs its inner one without storing its internals."""
-    global _RECOMPUTED
-    if _RECOMPUTED is not None:
-        return _RECOMPUTED
+def _recompute_forward(mod: Any) -> None:
+    """Run `mod`'s own forward under a checkpoint, in place.
 
-    import torch
+    In place and not in a wrapper module: a wrapper's `self.inner` put `.inner.`
+    in the name of every MLP parameter and adapter, so the saved adapter, the
+    pre-train artefact and the verifier's copy all named the MLPs by a path no
+    model without recomputation has. PEFT and the post-training eval dropped
+    half the adapter, and serving refused it (review, 2026-11-08).
+    """
     from torch.utils.checkpoint import checkpoint
 
-    class Recomputed(torch.nn.Module):  # type: ignore[misc]  # torch is untyped here
-        def __init__(self, inner: Any) -> None:
-            super().__init__()
-            self.inner = inner
+    own = mod.forward
 
-        def forward(self, *args: Any, **kwargs: Any) -> Any:
-            # `use_reentrant=False` for the reason `run_layers` gives: the
-            # reentrant implementation returns `requires_grad=False` when no
-            # input requires grad, which for a frozen base plus adapters is
-            # every MLP fed by a frozen attention block. It would produce an
-            # adapter of untouched zeros rather than an error.
-            return checkpoint(self.inner, *args, use_reentrant=False, **kwargs)
+    def forward(*args: Any, **kwargs: Any) -> Any:
+        # `use_reentrant=False` for the reason `run_layers` gives: the
+        # reentrant implementation returns `requires_grad=False` when no
+        # input requires grad, which for a frozen base plus adapters is
+        # every MLP fed by a frozen attention block. It would produce an
+        # adapter of untouched zeros rather than an error.
+        return checkpoint(own, *args, use_reentrant=False, **kwargs)
 
-    _RECOMPUTED = Recomputed
-    return Recomputed
+    mod.forward = forward
+    setattr(mod, RECOMPUTED, True)
 
 
 def find_mlp(block: Any) -> tuple[str, Any] | None:
@@ -481,21 +479,18 @@ def recompute_mlp(layers: Any, start: int, end: int) -> int:
     (The issue that asked for this said 82%, from the coefficients before Spike 9
     refitted them. The idea survives the correction; the number did not.)
 
-    Wrapped once here rather than per forward call, so the cost is a module
-    swap at setup instead of a branch on the hot path. Returns how many blocks
-    were wrapped.
+    Set once here rather than per forward call, so the cost is at setup
+    instead of a branch on the hot path. Returns how many blocks were changed.
     """
-    Recomputed = _recomputed_class()
-
     wrapped = 0
     for i in range(start, end):
         found = find_mlp(layers[i])
         if found is None:
             continue
-        name, mod = found
-        if isinstance(mod, Recomputed):
+        _, mod = found
+        if getattr(mod, RECOMPUTED, False):
             continue
-        setattr(layers[i], name, Recomputed(mod))
+        _recompute_forward(mod)
         wrapped += 1
     return wrapped
 

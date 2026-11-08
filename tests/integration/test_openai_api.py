@@ -823,7 +823,10 @@ async def test_what_was_generated_for_a_client_who_hung_up_is_still_counted():
         job_id, first = await _serve(c)
         key_id, _ = await _key(c, "asha")
         s = get_serving()
-        ask = s.ask(job_id, {}, key_id)
+        # A request as one arrives: the counts are held to its size and its
+        # `max_tokens` (input review, 2026-11-09).
+        ask = s.ask(job_id, {"messages": [{"role": "user", "content": "x" * 40}],
+                             "max_tokens": 16}, key_id)
         s.take(job_id, first)
         s.drop(ask)
         await c.post(f"/api/v1/jobs/{job_id}/progress", json={"node_id": first, "events": [
@@ -967,3 +970,139 @@ async def test_a_client_that_hangs_up_before_its_answer_leaves_the_line(stream):
     in_line.set()
     await asyncio.wait_for(call, timeout=10)
     assert get_serving().waiting(job_id) == 0, "the request left the line with its client"
+
+
+async def test_only_a_first_stage_takes_requests():
+    """Any stage of the job was let take requests, read every user's prompt
+    and answer in the model's name (review, 2026-11-08)."""
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = (await c.get(f"/api/v1/jobs/{job_id}")).json()
+        later = next(s["node_id"] for a in job["plan"]["assignments"] for s in a["stages"]
+                     if s["node_id"] != first)
+        r = await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": later, "wait": 0})
+        assert r.status_code == 409, r.text
+
+
+async def _no_request_taken(c, job_id: str, first: str, between) -> None:
+    """A poll opened, `between` run while it is held, then a client asks."""
+    poll = asyncio.create_task(c.get(f"/api/v1/jobs/{job_id}/requests",
+                                     params={"node_id": first, "wait": 1.0}))
+    await asyncio.sleep(0.1)
+    between()
+    chat = asyncio.create_task(c.post("/v1/chat/completions", json=ASK))
+    try:
+        got = (await poll).json()
+        assert got["request"] is None, got
+    finally:
+        chat.cancel()
+
+
+async def test_a_poll_held_across_a_re_placement_takes_nothing_for_the_stage_that_left():
+    """The old first stage's poll took the next request after it left the
+    plan, and the client waited out the pickup timeout (review, 2026-11-08)."""
+    import dataclasses
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = orchestrator._jobs.get(job_id)
+
+        def replan() -> None:
+            job.plan = dataclasses.replace(job.plan)
+
+        await _no_request_taken(c, job_id, first, replan)
+
+
+async def test_a_poll_held_across_a_sleep_takes_nothing():
+    from daemon.api import orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        job = orchestrator._jobs.get(job_id)
+
+        def sleep() -> None:
+            job.state = JobState.HIBERNATING
+
+        await _no_request_taken(c, job_id, first, sleep)
+
+
+async def test_a_sleeping_models_first_stage_asking_does_not_make_it_ready():
+    """A fresh poll from a hibernating job's first stage counted it alive,
+    and `/v1/models` said `ready` for a model that was asleep (I17,
+    review, 2026-11-08)."""
+    import time
+
+    from daemon.api import orchestrator
+
+    async with _app() as c:
+        job_id, first = await _serve(c)
+        await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        report = orchestrator.get_dispatcher().tick(now=time.time() + 3600)
+        orchestrator._after_tick(report)
+        assert report.hibernated, report
+        r = await c.get(f"/api/v1/jobs/{job_id}/requests", params={"node_id": first, "wait": 0})
+        assert r.json()["request"] is None
+        assert [m["status"] for m in (await c.get("/v1/models")).json()["data"]] == ["asleep"]
+
+
+async def test_two_copies_of_a_model_send_a_request_to_the_one_that_can_answer():
+    """Two serving jobs of one model, neither with anybody waiting: the tie
+    went to the one submitted first even asleep, so a request waited minutes
+    for it to wake while the other copy was idle, and `/v1/models` called the
+    model asleep (serving review, 2026-11-08)."""
+    from daemon.api import openai, orchestrator
+    from daemon.scheduler.jobs import JobState
+
+    async with _app() as c:
+        asleep, _ = await _serve(c)
+        for i in (2, 3):
+            await c.post("/api/v1/workers/register", json={
+                "node_id": f"lab{i}", "tier": 1, "vram_free_gb": 12.0, "vram_total_gb": 12.0,
+                "tflops": 12.7, "gpu_name": "RTX 3060", "host": f"10.0.0.{i + 1}",
+            })
+        r = await c.post("/api/v1/jobs", json={
+            "model_name": MODEL, "config": json.loads((CONFIGS / "qwen3-8b.json").read_text()),
+            "seq_len": 256, "dtype": "bfloat16", "mode": "generate", "serve": True,
+        })
+        assert r.status_code == 200, r.text
+        awake = r.json()["job_id"]
+        first = r.json()["plan"]["assignments"][0]["stages"][0]["node_id"]
+        orchestrator._jobs.get(asleep).state = JobState.HIBERNATING
+        await c.get(f"/api/v1/jobs/{awake}/requests", params={"node_id": first, "wait": 0})
+
+        placed = await openai._place(MODEL, openai.OPERATOR)
+        assert not isinstance(placed, openai.JSONResponse)
+        assert placed[0].job_id == awake
+        listed = (await c.get("/v1/models")).json()["data"]
+        assert [(m["id"], m["status"]) for m in listed] == [(MODEL, "ready")]
+
+
+async def test_an_adapter_trained_on_private_data_answers_its_submitter_alone(tmp_path):
+    """The owner's decision (D42, 2026-11-09): an adapter trained on private
+    data is prompted by the key its job names as submitter, and the operator;
+    anybody else is told it is not there, and does not see it listed."""
+    from daemon.api.orchestrator import get_queue
+
+    async with _app() as c:
+        adapter = await _trained_adapter(c, tmp_path)
+        job_id, first = await _serve(c)
+        owner_id, owner = await _key(c, "asha")
+        _, other = await _key(c, "ravi")
+        trained = get_queue().get(adapter)
+        trained.dataset_privacy, trained.submitter_id = "private", owner_id
+        name = f"{MODEL}:{adapter}"
+
+        listed = [m["id"] for m in (await c.get("/v1/models", headers=_auth(other))).json()["data"]]
+        assert name not in listed and MODEL in listed
+        refused = await c.post("/v1/chat/completions", json={**ASK, "model": name}, headers=_auth(other))
+        assert refused.status_code == 404, refused.text
+
+        assert name in [m["id"] for m in (await c.get("/v1/models", headers=_auth(owner))).json()["data"]]
+        answer, req = await asyncio.gather(
+            c.post("/v1/chat/completions", json={**ASK, "model": name}, headers=_auth(owner)),
+            _stage(c, job_id, first, TOKENS))
+        assert answer.status_code == 200, answer.text
+        assert req["adapter"]["id"] == adapter

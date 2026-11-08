@@ -403,7 +403,16 @@ fn mac_sleeps(said: &str) -> Option<bool> {
         .map(|minutes| minutes > 0)
 }
 
+// On Windows the first block of each of these answers (W41): with none, a
+// Windows machine's doctor said "unknown" for all four, its storage report
+// had no free space, and `disk-low` never fired there.
+#[cfg_attr(windows, allow(unreachable_code))]
 fn uptime_seconds() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // SAFETY: no arguments; milliseconds since the machine started.
+        return Some(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000);
+    }
     if let Some(boot) = mac_said("sysctl", &["-n", "kern.boottime"]).as_deref().and_then(mac_boot_second) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         return now.checked_sub(boot);
@@ -411,7 +420,18 @@ fn uptime_seconds() -> Option<u64> {
     std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse::<f64>().ok().map(|s| s as u64)
 }
 
+#[cfg_attr(windows, allow(unreachable_code))]
 fn ram_total_gb() -> Option<f64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: zero is a valid MEMORYSTATUSEX; its length is set before the
+        // one call that fills it.
+        let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: one call filling a structure this function owns.
+        return (unsafe { GlobalMemoryStatusEx(&mut st) } != 0).then(|| st.ullTotalPhys as f64 / 1e9);
+    }
     if let Some(bytes) = mac_said("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse::<u64>().ok()) {
         return Some(bytes as f64 / 1e9);
     }
@@ -423,7 +443,25 @@ fn ram_total_gb() -> Option<f64> {
     Some(kb as f64 / 1_000_000.0)
 }
 
+/// `SYSTEM_POWER_STATUS.BatteryFlag`: 128 is "no system battery", 255 "cannot
+/// tell".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_battery(flag: u8) -> Option<bool> {
+    match flag {
+        255 => None,
+        f => Some(f & 128 == 0),
+    }
+}
+
 fn has_battery() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        // SAFETY: zero is a valid SYSTEM_POWER_STATUS.
+        let mut st: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        // SAFETY: one call filling a structure this function owns.
+        return (unsafe { GetSystemPowerStatus(&mut st) } != 0).then_some(st.BatteryFlag).and_then(windows_battery);
+    }
     #[cfg(target_os = "linux")]
     {
         let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
@@ -1343,7 +1381,24 @@ fn measure_storage() {
     }
 }
 
+#[cfg_attr(windows, allow(unreachable_code))]
 fn disk_free_gb(path: &std::path::Path) -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut free, mut total, mut all_free) = (0u64, 0u64, 0u64);
+        // SAFETY: a NUL-terminated path and three integers this function owns.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                &mut total,
+                &mut all_free,
+            )
+        };
+        return (ok != 0).then(|| (free as f64 / 1e9, total as f64 / 1e9));
+    }
     let out = Command::new("df").args(["-kP"]).arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let row = text.lines().nth(1)?;
@@ -3854,14 +3909,16 @@ fn launch_eval(
     Ok(())
 }
 
-/// Give the trainer the secret its data-plane token is derived from, in its
-/// environment rather than on its command line (W2): any user on a shared lab
-/// machine reads every process's `/proc/<pid>/cmdline`, and from the secret
-/// derives the token of every group and can be a stage. A process's
-/// environment is readable by its own user only.
-fn hand_data_plane_key(cmd: &mut Command, secret: &str) {
-    if !secret.is_empty() {
-        cmd.env("DSCP_JOB_SECRET", secret);
+/// Give the trainer its boundaries' tokens, in its environment rather than on
+/// its command line (W2): any user on a shared lab machine reads every
+/// process's `/proc/<pid>/cmdline`. A process's environment is readable by its
+/// own user only. Each token is one boundary's, made by the coordinator for
+/// the two machines at its ends (D79).
+fn hand_link_keys(cmd: &mut Command, up: &str, down: &str) {
+    for (name, key) in [("DSCP_LINK_UP", up), ("DSCP_LINK_DOWN", down)] {
+        if !key.is_empty() {
+            cmd.env(name, key);
+        }
     }
 }
 
@@ -3973,7 +4030,7 @@ fn trainer_command(
     if a.holds_head {
         cmd.arg("--holds-head");
     }
-    hand_data_plane_key(&mut cmd, &a.job_secret);
+    hand_link_keys(&mut cmd, &a.link_up, &a.link_down);
     if a.loss_chunk > 0 {
         cmd.arg("--loss-chunk").arg(a.loss_chunk.to_string());
     }
@@ -4379,16 +4436,48 @@ fn carry_request(base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path
         Ok(c) => c,
         Err(e) => return error!("  serve: {e}"),
     };
-    while !gone.load(Ordering::Relaxed) && !shutting_down() {
-        match c.next_request(job_id) {
+    carry_with(
+        || c.next_request(job_id),
+        |said| c.report_progress(job_id, said).map(|_| ()),
+        job_id,
+        inbox,
+        || gone.load(Ordering::Relaxed) || shutting_down(),
+        Duration::from_secs(5),
+    );
+}
+
+/// Ask for requests until one is in the trainer's inbox.
+///
+/// A request the coordinator handed over is this stage's: one that cannot be
+/// written to the inbox is answered as refused at once and the next asked for.
+/// Returning on the failure left the trainer waiting for a file that never
+/// came, so the stage asked for nothing again, and the client waited out its
+/// timeout (serving review, 2026-11-08). `pause` keeps a stage whose disk is
+/// failing from taking the queue from a group that can answer it.
+fn carry_with(
+    mut next: impl FnMut() -> Result<(Option<serde_json::Value>, String), String>,
+    mut tell: impl FnMut(&[serde_json::Value]) -> Result<(), String>,
+    job_id: &str,
+    inbox: &Path,
+    stop: impl Fn() -> bool,
+    pause: Duration,
+) {
+    while !stop() {
+        match next() {
             Ok((Some(req), _)) => {
                 let part = inbox.join("next.json.part");
                 let placed = std::fs::write(&part, req.to_string())
                     .and_then(|_| std::fs::rename(&part, inbox.join("next.json")));
-                if let Err(e) = placed {
-                    error!("  serve: cannot hand the trainer a request: {e}");
+                let Err(e) = placed else { return };
+                error!("  serve: cannot hand the trainer a request: {e}");
+                let said = serde_json::json!({
+                    "event": "answered", "job_id": job_id, "request": req["id"], "status": 503,
+                    "error": "the machine answering this model could not take the request; ask again",
+                });
+                if let Err(e) = tell(&[said]) {
+                    warn!("  serve: {e}");
                 }
-                return;
+                thread::sleep(pause);
             }
             // Cancelled or failed: the reporter's next keepalive stops the
             // trainer, and there is nothing more to ask for.
@@ -4463,10 +4552,7 @@ fn carry_corpus(
         // What it is built from, if that is an upload the pool holds.
         if let (Some(id), Some(dir)) = (
             // A name, never a path: it is joined to this machine's folder.
-            v["source"]
-                .as_str()
-                .and_then(|s| s.strip_prefix("file:"))
-                .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains("..")),
+            v["source"].as_str().and_then(|s| s.strip_prefix("file:")).filter(|id| client::one_part(id)),
             v["dataset_dir"].as_str(),
         ) {
             match client::Client::new(base, node_id, tier, data_port())
@@ -4600,12 +4686,15 @@ fn carry_span(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
 /// A warning when it fails, never an error: the job has its corpus and runs.
 /// What is lost is the next machine's shortcut.
 fn share_corpus(base: &str, node_id: &str, tier: u8, v: &serde_json::Value) {
-    if shutting_down() {
+    // The pool takes a corpus from a Tier 1 machine only: nothing can check
+    // the bytes against the name, and every group trains on what it stores.
+    if shutting_down() || tier != 1 {
         return;
     }
     let name = v["corpus"].as_str().unwrap_or_default();
+    let job_id = v["job_id"].as_str().unwrap_or_default();
     let path = PathBuf::from(v["path"].as_str().unwrap_or_default());
-    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, &path)) {
+    match client::Client::new(base, node_id, tier, data_port()).and_then(|c| c.share_corpus(name, job_id, &path)) {
         Ok(Some(n)) => println!("  corpus {name}: shared with the pool ({n} bytes)"),
         Ok(None) => {}
         Err(e) => {
@@ -5924,6 +6013,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_request_that_cannot_reach_the_trainer_is_refused_and_the_next_asked_for() {
+        // The write failed, the supervisor gave up, and the trainer waited for
+        // a file that never came: the stage asked for nothing again, and the
+        // client waited out its timeout (serving review, 2026-11-08).
+        let inbox = std::env::temp_dir().join(format!("dscp-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&inbox);
+        let mut asked = 0;
+        let mut told: Vec<serde_json::Value> = Vec::new();
+        carry_with(
+            || {
+                asked += 1;
+                if asked == 2 {
+                    // The disk is back.
+                    std::fs::create_dir_all(&inbox).unwrap();
+                }
+                Ok((Some(serde_json::json!({"id": format!("r{asked}")})), "running".into()))
+            },
+            |said| {
+                told.extend_from_slice(said);
+                Ok(())
+            },
+            "j1",
+            &inbox,
+            || false,
+            Duration::ZERO,
+        );
+        assert_eq!(asked, 2);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0]["event"].as_str(), told[0]["request"].as_str()), (Some("answered"), Some("r1")));
+        assert_eq!(told[0]["status"], 503);
+        let got: serde_json::Value = serde_json::from_slice(&std::fs::read(inbox.join("next.json")).unwrap()).unwrap();
+        assert_eq!(got["id"], "r2");
+        std::fs::remove_dir_all(&inbox).unwrap();
+    }
+
+    #[test]
+    fn a_windows_battery_flag_says_whether_there_is_one() {
+        // 128 is "no system battery" (node-b's desktop twin), 255 "cannot tell".
+        assert_eq!(windows_battery(128), Some(false));
+        assert_eq!(windows_battery(255), None);
+        assert_eq!(windows_battery(0), Some(true));
+        assert_eq!(windows_battery(8), Some(true));
+    }
+
+    #[test]
     fn a_disk_too_small_for_the_runtime_says_so_with_the_app_s_free_space_button() {
         let short = runtime_room(Some(3.1)).expect("3 GB is short of a staged build");
         assert_eq!(short.code, "runtime-no-room");
@@ -6056,17 +6190,23 @@ mod tests {
     }
 
     #[test]
-    fn the_data_plane_key_is_never_on_the_trainers_command_line() {
+    fn the_link_keys_are_never_on_the_trainers_command_line() {
         let mut cmd = Command::new("python3");
         cmd.arg("trainer.py");
-        hand_data_plane_key(&mut cmd, "s3cret");
-        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("s3cret")));
+        hand_link_keys(&mut cmd, "up-key", "down-key");
+        assert!(cmd.get_args().all(|a| !a.to_string_lossy().contains("-key")));
         let env: Vec<_> = cmd.get_envs().collect();
-        assert_eq!(env, [(std::ffi::OsStr::new("DSCP_JOB_SECRET"), Some(std::ffi::OsStr::new("s3cret")))]);
+        assert_eq!(
+            env,
+            [
+                (std::ffi::OsStr::new("DSCP_LINK_DOWN"), Some(std::ffi::OsStr::new("down-key"))),
+                (std::ffi::OsStr::new("DSCP_LINK_UP"), Some(std::ffi::OsStr::new("up-key"))),
+            ]
+        );
 
-        let mut none = Command::new("python3");
-        hand_data_plane_key(&mut none, "");
-        assert_eq!(none.get_envs().count(), 0);
+        let mut first = Command::new("python3");
+        hand_link_keys(&mut first, "", "down-key");
+        assert_eq!(first.get_envs().count(), 1);
     }
 
     #[test]

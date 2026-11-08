@@ -138,6 +138,19 @@ async def test_a_malformed_commitment_is_refused(client, tmp_path):
     assert r.status_code == 422
 
 
+@pytest.mark.parametrize("step,microbatch", [(-1, 0), (10**12, 0), (20, -1), (20, 10**6)])
+async def test_a_claim_outside_the_job_is_refused(client, tmp_path, step, microbatch):
+    """D92. Each (step, microbatch) is a row in the store and in every
+    replica: one beyond the job's steps or microbatches is no work the job
+    asked for, and taking them made the table as large as a stage liked."""
+    job = await planned(client, tmp_path)
+    r = await client.post(
+        f"/api/v1/jobs/{job['job_id']}/commitments", params={"node_id": some_stage(job)},
+        json=claim_for(activation(), step=step, microbatch=microbatch),
+    )
+    assert r.status_code == 422, r.text
+
+
 async def test_resending_the_same_commitment_is_not_a_second_claim(client, tmp_path):
     """A worker that retries a failed POST resends what it already sent."""
     from daemon.api.orchestrator import get_queue

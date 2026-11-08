@@ -371,6 +371,15 @@ def fixed_bytes(
 _fixed_bytes = fixed_bytes
 
 
+def _load(layers: int, capacity: float) -> float:
+    """How full a stage is for the layers it is handed. A stage with nothing
+    left for layers is full whatever it holds: dividing by its zero raised a
+    `ZeroDivisionError` past the depth search, which failed the submission and
+    then every dispatcher pass after it (review, 2026-11-08). The fit check
+    below refuses it as `TopologyError`, which the search does catch."""
+    return layers / capacity if capacity > 0 else math.inf
+
+
 def _assign_layers(
     model: ModelProfile,
     members: list[Peer],
@@ -477,9 +486,9 @@ def _assign_layers(
                 movable = [j for j in rest if shares[j] > 1]
                 if not movable:
                     break
-                shares[max(movable, key=lambda j: shares[j] / capacity[j])] -= 1
+                shares[max(movable, key=lambda j: _load(shares[j], capacity[j]))] -= 1
             while sum(shares) < n:
-                shares[min(rest, key=lambda j: shares[j] / capacity[j])] += 1
+                shares[min(rest, key=lambda j: _load(shares[j], capacity[j]))] += 1
         else:
             # One stage holds every layer, so it holds layers 0..k as well. D12
             # asks that raw-adjacent activations never leave the submitter's
@@ -790,13 +799,18 @@ def _build_groups(
                     f"group {g} has {len(members)} of {stages_per_group} stages"
                 )
             ordered = _order_by_link(members, links, ports)
+            sub = None
             if submitter_id is not None and pinned_first_k > 0:
                 sub = next((p for p in ordered if p.node_id == submitter_id), None)
                 if sub is not None:
                     ordered.remove(sub)
                     ordered.insert(0, sub)
+            # The pin is the submitter's (D12), so it goes where the submitter
+            # is. It went on group 0's first machine, which was the submitter
+            # only by chance: another lab machine held the first layers and
+            # the submitter, in group 1, held none pinned (review, 2026-11-08).
             stages = _assign_layers(
-                model, ordered, pinned_first_k if g == 0 else 0, tokens, microbatches,
+                model, ordered, pinned_first_k if sub is not None else 0, tokens, microbatches,
                 recompute, loss_chunk, train_per_param, generate,
             )
             hops = [
@@ -950,6 +964,21 @@ def solve(
                 f"tier1_only: {counted(len(volunteers), 'contributor')} excluded, "
                 f"planned on {counted(len(peers), 'anchor')} alone"
             )
+    # A machine that cannot hold one layer anywhere, a card mostly in use by
+    # another program, is left out before anything is grouped: packed into a
+    # group, it made a pool that fits the job on its good machines refuse it at
+    # every depth (review, 2026-11-08). Checked as a middle stage, the cheapest
+    # position, so only a machine no position could use goes.
+    smallest = min(b + k for b, k in zip(model.per_layer_bytes, model.per_layer_kv_bytes,
+                                          strict=True))
+    middle = _fixed_bytes(model, 1, 2, tokens, loss_chunk, mode == "generate")
+    useless = [p for p in peers if p.usable_gb * 1e9 - middle < smallest]
+    if useless and len(useless) < len(peers):
+        peers = [p for p in peers if p not in useless]
+        warnings.append(
+            f"left out: {', '.join(p.node_id for p in useless)}, which cannot "
+            f"hold one layer of {model.name}"
+        )
     lab = [p for p in peers if p.tier == TIER_LAB]
     if not lab:
         warnings.append(
@@ -1071,7 +1100,12 @@ def solve(
         groups=tuple(groups),
         stages_per_group=stages_per_group,
         unassigned=unassigned,
-        activation_bytes=model.activation_bytes(seq_len),
+        # A micro-batch's worth, in the dtype it crosses in: at batch 1 and
+        # two bytes, a float32 job's or a batch of four's boundary time was
+        # shown two to four times too short (review, 2026-11-08).
+        activation_bytes=model.activation_bytes(
+            seq_len, 1 if mode == "generate" else max(batch, 1),
+            4 if model.weight_bytes_per_param >= 4 else 2),
         warnings=tuple(warnings),
         tier1_group_limit_warning=tier1_group_limit_warning,
     )

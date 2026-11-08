@@ -1198,7 +1198,7 @@ async def finished(client, submitter: str | None = "lab0", steps: int = 24):
     await lab_pool(client)
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
-        "dtype": "bfloat16", "submitter_id": submitter,
+        "dtype": "bfloat16", "submitter_id": submitter, "microbatches": 2,
     })).json()
     nodes = [s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]]
     for n in nodes:
@@ -1269,7 +1269,8 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
     })).json()
-    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+    # The last stage: the one that computes a loss.
+    node = job["plan"]["assignments"][0]["stages"][-1]["node_id"]
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
         "node_id": node,
         "events": [
@@ -1285,7 +1286,7 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     assert r.status_code == 200
     assert r.json()["applied"] == 2
     body = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
-    assert body["progress"]["stages"][0]["step"] == 2
+    assert next(s for s in body["progress"]["stages"] if s["node_id"] == node)["step"] == 2
     curve = body["progress"]["losses"]["0"]["points"]
     assert [p["step"] for p in curve] == [2], "a null loss reached the curve"
 
@@ -1299,7 +1300,8 @@ async def test_a_job_nobody_submitted_is_unbilled_not_unbalanced(client):
     assert body["net"] == 0.0
     earned = sum(r["balance"] for r in body["balances"])
     assert earned > 0
-    assert body["unbilled"] == pytest.approx(earned)
+    # Balances are rounded to six places for reading, `unbilled` is not.
+    assert body["unbilled"] == pytest.approx(earned, abs=1e-6 * len(body["balances"]))
 
 
 async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
@@ -1313,14 +1315,14 @@ async def test_the_net_is_summed_from_entries_not_from_rounded_rows(client):
 # ───────────────────────── the artefact ─────────────────────────
 
 
-def lora_shard(layers, targets=("q_proj", "v_proj")) -> bytes:
+def lora_shard(layers, targets=("q_proj", "v_proj"), rank: int = 2) -> bytes:
     """One stage's adapter weights, in the convention the trainer writes."""
     from daemon.models.adapter import Tensor, write
 
     return write([
         Tensor(
             name=f"base_model.model.model.layers.{i}.self_attn.{t}.lora_{ab}.weight",
-            dtype="F32", shape=(2, 4), data=b"\x01" * 32,
+            dtype="F32", shape=(rank, 4), data=b"\x01" * (16 * rank),
         )
         for i in layers for t in targets for ab in ("A", "B")
     ])
@@ -1484,8 +1486,8 @@ async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_
         content=lora_shard(layers),
     )
     assert gone.status_code == 409
-    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}-*"))
-    assert names == [f"adapter-{node}-19.safetensors"], "the recorded one stays, the refused one goes"
+    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}@*"))
+    assert names == [f"adapter-{node}@19.safetensors"], "the recorded one stays, the refused one goes"
 
 
 async def test_a_partial_adapter_is_refused_rather_than_served(client, tmp_path):
@@ -1520,11 +1522,15 @@ async def test_the_job_says_whether_there_is_anything_to_download(client, tmp_pa
 
 async def test_the_config_is_peft_s_so_the_pair_loads_anywhere(client, tmp_path):
     job_id, spans = await planned_with_store(client, tmp_path)
+    from daemon.api import orchestrator
+
+    # The rank is the file's and the alpha the job's (input review, 2026-11-09).
+    orchestrator._jobs.get(job_id).lora_alpha = 32
     node, layers = next(iter(spans.items()))
     await client.post(
         f"/api/v1/jobs/{job_id}/adapter",
         params={"node_id": node, "rank": 16, "alpha": 32, "targets": "q_proj,v_proj"},
-        content=lora_shard(layers),
+        content=lora_shard(layers, rank=16),
     )
     cfg = (await client.get(f"/api/v1/jobs/{job_id}/adapter/config")).json()
     assert cfg["peft_type"] == "LORA"

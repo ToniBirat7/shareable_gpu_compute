@@ -447,3 +447,110 @@ def test_the_ledger_survives_an_orchestrator_restart():
 
     assert third is not None
     assert third.start == second.end, "the cursor came back at zero"
+
+
+def _read_by(q, job, reg, node, at):
+    """The positions a stage's trainer reads of its lease, by the trainer's own
+    arithmetic (`into_lease`, `skipped_into_lease` at no skip)."""
+    from daemon.scheduler import rates
+
+    a = q.assignment_for(node, reg, at=at)
+    assert a is not None and a.span_start >= 0, a
+    per_step = max(1, job.microbatches * job.batch)
+    into = rates.updates_before(max(0, a.resume_step) % job.sync_every, a.rate) * per_step
+    return a.group_id, (a.span_start + into, a.span_end)
+
+
+def test_a_whole_job_plan_mid_interval_leaves_no_position_leased_unread():
+    """A wake or a recovery resumes every group at its frozen step, mid-interval,
+    and re-plans the whole job. A group kept its lease at the rate it no longer
+    had, and a lease issued then was read from the resume's offset in: the head
+    or the tail was marked trained and nobody read it (review, 2026-11-08)."""
+    from daemon.scheduler.jobs import JobState
+
+    q, job, reg = _queue_with_corpus(windows=100_000)
+    assert job.sync_every > 0
+    first = {sp.group_id: n for n, sp in job.progress.stages.items() if sp.stage_index == 0}
+    job.group_rates[0] = 2.0
+    for n in first.values():
+        q.assignment_for(n, reg, at=300.0)
+
+    job.state = JobState.HIBERNATING
+    job.resume_step = job.sync_every + job.sync_every // 2
+    for t in (330.0, 360.0, 390.0, 400.0):
+        for n in [f"lab{i}" for i in range(4)]:
+            reg.heartbeat(n, vram_free_gb=8.0, at=t)
+    woke = q.plan(job, now=400.0, soft=True)
+    assert woke.state is JobState.PLANNED, woke.reason
+    led = q.ledger_for(job)
+    for n in sorted({n for n, sp in job.progress.stages.items() if sp.stage_index == 0}):
+        gid, read = _read_by(q, job, reg, n, 400.0)
+        [lease] = [x for x in led.outstanding.values() if x.group_id == gid]
+        assert read == (lease.start, lease.end), f"group {gid} reads {read} of {lease}"
+
+
+def test_a_lease_issued_mid_interval_near_an_epochs_end_holds_its_whole_lead():
+    """A range at the end of an epoch no longer than the lead had its lead cut
+    to fit, and the trainer, which skips the whole of it (`into_lease`), read
+    nothing of the lease: the position it held was marked trained and never
+    was (data review, 2026-11-08). The short tail waits for a holder that reads
+    it from its start, and this one takes the next epoch's range."""
+    led = Ledger(total=1000, cursor=990)
+    lease = led.issue("j", 0, "lab0", 200, 0.0, lead=50)
+    assert lease.lead == 50
+    assert lease.end - lease.start > 0
+    # And the tail is not lost: a holder with no lead takes it.
+    tail = led.issue("j", 1, "lab1", 200, 0.0)
+    assert (tail.epoch, tail.start, tail.end) == (0, 990, 1000)
+
+
+def test_what_a_group_trained_before_the_ledger_is_never_leased_again():
+    """The group that builds the corpus trains before anyone knows its size,
+    so with no lease, from `T * g // G`; the ledger made from its report then
+    handed those positions out again, an interval trained twice (T28, data
+    review, 2026-11-08). Its `corpus` event says what it is reading."""
+    q, job, _ = _queue_with_corpus(windows=0)
+    assert q.ledger_for(job) is None
+    builder = job.plan.groups[1].stages[0].node_id
+    q.record_progress(job, builder, [{
+        "event": "corpus", "windows": 1000, "seed": 7, "leased": False,
+        "span": [500, 1000], "span_epoch": 0, "resume_offset": 0,
+    }])
+    trained = (500, 500 + q.interval_windows(job, 1))
+    nodes = {0: job.plan.groups[0].stages[0].node_id, 1: builder}
+    led = q.ledger_for(job)
+    seen = [trained]
+    while led.epoch == 0:
+        for gid, node in nodes.items():
+            lease = q.lease_for(job, gid, node)
+            assert lease is not None
+            if lease.epoch == 0:
+                seen.append((lease.start, lease.end))
+            led.complete(lease)
+    # Every position of the first pass once: none twice, none never.
+    covered = sorted(seen)
+    assert covered[0][0] == 0 and covered[-1][1] == 1000, covered
+    assert all(a[1] == b[0] for a, b in zip(covered, covered[1:], strict=False)), covered
+
+
+def test_a_leased_groups_report_carves_nothing():
+    q, job, _ = _queue_with_corpus()
+    lease = q.lease_for(job, 0, job.plan.groups[0].stages[0].node_id)
+    before = (q.ledger_for(job).cursor, list(q.ledger_for(job).free))
+    q.record_progress(job, job.plan.groups[0].stages[0].node_id, [{
+        "event": "corpus", "windows": 1000, "seed": 7, "leased": True,
+        "span": [lease.start, lease.end], "span_epoch": 0, "resume_offset": 0,
+    }])
+    assert (q.ledger_for(job).cursor, list(q.ledger_for(job).free)) == before
+
+
+def test_carving_a_range_moves_the_cursor_past_it_and_keeps_the_gap():
+    from daemon.data.leases import Ledger
+
+    led = Ledger(total=100)
+    led.carve(0, 40, 60)
+    assert (led.cursor, led.free) == (60, [(0, 0, 40)])
+    led.carve(0, 10, 20)
+    assert led.free == [(0, 0, 10), (0, 20, 40)]
+    led.carve(0, 90, 100)
+    assert (led.epoch, led.cursor) == (1, 0) and (0, 60, 90) in led.free

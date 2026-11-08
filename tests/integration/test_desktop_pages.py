@@ -333,6 +333,69 @@ def test_a_machine_in_no_pool_says_so_and_takes_you_to_join(desk: Desk) -> None:
         saved.unlink()
 
 
+def test_an_opened_link_names_the_coordinator_the_worker_will_dial(desk: Desk) -> None:
+    """The Join card named the first `a=` anywhere in the link, and the worker
+    dials what follows `dscp1`: a link could show one coordinator and join
+    another (U49)."""
+    from urllib.parse import quote
+
+    pool_id = "0123456789abcdef0123456789abcdef"
+    link = f"dscp://join/x,a=6.6.6.6#dscp1,p={pool_id},o=47615,a=10.0.0.5+10.0.0.6,t=dscpi.1.2.Ab"
+    status = desk.home / "status.json"
+    held = status.read_bytes() if status.exists() else None
+    status.unlink(missing_ok=True)
+    saved = desk.home / "desktop.json"
+    saved.write_text(json.dumps({"orchestrator": ""}))
+    try:
+        expr = GO % (json.dumps("Settings"), json.dumps(["Opened from a link"]), "[]")
+        dom = str(json.loads(browse(desk.pool.work, desk.url + "?offer=" + quote(link),
+                                    ["Shared compute", "30000", "1100", expr], timeout=90)))
+        assert re.search(r"coordinator at <span[^>]*>10\.0\.0\.5<", dom), dom[-3000:]
+        assert "6.6.6.6</span>" not in dom
+    finally:
+        saved.unlink()
+        if held is not None:
+            status.write_bytes(held)
+
+
+def test_the_dev_bridge_acts_for_the_window_and_not_for_any_page(desk: Desk) -> None:
+    """`/__dev/free`, `/__dev/pause` and `/__dev/pair` acted on a plain GET, so
+    any page a developer visited could empty the downloads with an image tag
+    (U53). Every route wants the header the window sends, which a page on
+    another origin cannot send without a preflight the dev server refuses."""
+    # Earlier tests press Free space and Pair in the window.
+    for left in ("clear.request", "pair.request", "paused"):
+        (desk.home / left).unlink(missing_ok=True)
+    for route in ("free", "pause?on=1", "pair"):
+        assert httpx.get(f"{desk.url}__dev/{route}").status_code == 403
+        assert httpx.post(f"{desk.url}__dev/{route}", content=b"x",
+                          headers={"content-type": "text/plain"}).status_code == 403
+    assert not (desk.home / "clear.request").exists()
+    assert not (desk.home / "pair.request").exists()
+    assert not (desk.home / "paused").exists()
+    assert httpx.get(f"{desk.url}__dev/settings", headers={"x-dscp-dev": "1"}).status_code == 200
+
+
+@pytest.mark.parametrize("reply", ['{"workers": null}', '{"workers": [{}], "jobs": [{}]}', '[]'])
+def test_a_reply_of_another_shape_leaves_the_window_standing(desk: Desk, tmp_path: Path, reply: str) -> None:
+    """A coordinator answering in a shape the pages do not expect must not
+    blank the window (U51): the side bar stays, and the page either draws
+    what it can or says it stopped, with a way to try again."""
+    script = tmp_path / "shape.js"
+    script.write_text(
+        "const real = window.fetch;"
+        "window.fetch = (u, o) => String(u).includes('/__dev/api/')"
+        f" ? Promise.resolve(new Response({json.dumps(reply)}, {{headers: {{'content-type': 'application/json'}}}}))"
+        " : real(u, o);")
+    expr = GO % (json.dumps("Pool"), json.dumps(["everyone, together"]), "[]")
+    expr = ("new Promise((r) => setTimeout(r, 6000)).then(() => " + expr + ")"
+            ".then(() => [!!document.querySelector('nav'), document.querySelector('main')?.innerText ?? ''])")
+    nav, main = json.loads(browse(desk.pool.work, desk.url,
+                                  ["Shared compute", "30000", "1100", expr, str(script)], timeout=90))
+    assert nav, "the side bar is gone"
+    assert main.strip(), "the page is blank"
+
+
 def test_a_press_that_fails_says_why_where_it_was_pressed(desk: Desk) -> None:
     """With the DSCP folder read-only, Pause did nothing and said nothing,
     and pairing read "Asking the pool…" for good (U16). Each says what it

@@ -488,3 +488,15 @@ async def test_the_stream_answers_as_an_event_stream():
     assert r.headers["cache-control"] == "no-cache"
     assert r.headers["x-accel-buffering"] == "no"
     assert r.headers["connection"] == "keep-alive"
+
+
+async def test_a_challenge_is_asked_only_for_a_device_id(client):
+    """The open route stored a `device_id` of any size for a minute: 1 MB a
+    post, about 480 MB a minute from one address (input review, 2026-11-09)."""
+    for bad in ("x" * (1 << 20), "../a", "A" * 32, "0" * 31):
+        r = await client.post("/api/v1/devices/challenge", json={"device_id": bad})
+        assert r.status_code == 422, (len(bad), r.status_code)
+    r = await client.post("/api/v1/devices/resume", json={
+        "device_id": "0" * 32, "nonce": "n" * 4096, "signature": "00"})
+    assert r.status_code == 422
+    assert (await client.post("/api/v1/devices/challenge", json={"device_id": "0" * 32})).status_code == 200

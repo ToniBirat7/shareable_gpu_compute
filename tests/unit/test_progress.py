@@ -503,3 +503,33 @@ def test_a_path_field_from_a_worker_is_bounded():
     link = p.stages["b"].links["upstream"]
     assert len(link["peer"]) <= 128
     assert "extra" not in link
+
+
+def _two_stage_group() -> JobProgress:
+    p = JobProgress()
+    p.track("first", group_id=0, stage_index=0)
+    p.track("last", group_id=0, stage_index=1)
+    return p
+
+
+def test_only_the_stage_that_computes_the_loss_draws_the_curve():
+    """The curve is the group's, and one stage reporting step 2^61 froze it:
+    every real loss after was a resend (input review, 2026-11-09). Only the
+    last stage holds the head and computes a loss."""
+    p = _two_stage_group()
+    assert p.accept("first", {"event": "step", "step": 2**61, "loss": 0.0, "ms": 1})
+    assert p.accept("last", {"event": "step", "step": 5, "loss": 3.2, "ms": 1})
+    assert p.losses[0].points == [(5, 3.2)]
+    p.accept("first", {"event": "done", "steps": 9, "losses": [0.0] * 9, "first_step": 6})
+    assert p.losses[0].points == [(5, 3.2)]
+
+
+def test_a_done_events_curve_is_bounded():
+    """2.5 million losses in one `done` held the shared lock 1.3 s, and could be
+    sent again at will (input review, 2026-11-09)."""
+    from daemon.scheduler import progress
+
+    p = _two_stage_group()
+    p.accept("last", {"event": "done", "steps": 9, "first_step": 0,
+                      "losses": [1.0] * (progress.DONE_LOSSES_MAX + 10)})
+    assert p.losses[0].last_step == progress.DONE_LOSSES_MAX - 1
