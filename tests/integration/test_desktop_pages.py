@@ -358,6 +358,24 @@ def test_an_opened_link_names_the_coordinator_the_worker_will_dial(desk: Desk) -
             status.write_bytes(held)
 
 
+def test_the_dev_bridge_acts_for_the_window_and_not_for_any_page(desk: Desk) -> None:
+    """`/__dev/free`, `/__dev/pause` and `/__dev/pair` acted on a plain GET, so
+    any page a developer visited could empty the downloads with an image tag
+    (U53). Every route wants the header the window sends, which a page on
+    another origin cannot send without a preflight the dev server refuses."""
+    # Earlier tests press Free space and Pair in the window.
+    for left in ("clear.request", "pair.request", "paused"):
+        (desk.home / left).unlink(missing_ok=True)
+    for route in ("free", "pause?on=1", "pair"):
+        assert httpx.get(f"{desk.url}__dev/{route}").status_code == 403
+        assert httpx.post(f"{desk.url}__dev/{route}", content=b"x",
+                          headers={"content-type": "text/plain"}).status_code == 403
+    assert not (desk.home / "clear.request").exists()
+    assert not (desk.home / "pair.request").exists()
+    assert not (desk.home / "paused").exists()
+    assert httpx.get(f"{desk.url}__dev/settings", headers={"x-dscp-dev": "1"}).status_code == 200
+
+
 def test_a_press_that_fails_says_why_where_it_was_pressed(desk: Desk) -> None:
     """With the DSCP folder read-only, Pause did nothing and said nothing,
     and pairing read "Asking the pool…" for good (U16). Each says what it

@@ -46,6 +46,11 @@ function devBridge(): Plugin {
           res.setHeader("content-type", "application/json");
           res.end(JSON.stringify(body));
         };
+        // The window's own requests carry this header. A page on another
+        // origin cannot send it without a preflight the dev server refuses,
+        // and without it `<img src=".../__dev/free">` emptied the downloads
+        // of any developer who opened that page (U53).
+        if (req.headers["x-dscp-dev"] !== "1") return send(403, { error: "not from the app's window" });
         try {
           if (url.pathname === "/status") {
             const raw = fs.readFileSync(path.join(home, "status.json"), "utf8");
