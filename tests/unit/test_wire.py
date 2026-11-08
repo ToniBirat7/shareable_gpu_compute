@@ -532,3 +532,77 @@ def test_a_proof_that_is_not_ascii_is_not_our_peer():
 
     with pytest.raises(NotOurPeer):
         _proved({"proof": "\xe9" * 64}, "ab" * 32)
+
+
+def _hello_from_stranger(raw: bytes, timeout: float = 5.0) -> tuple[object, float]:
+    """What `hello_listen` raises when a stranger's first bytes are `raw`, and how soon."""
+    import threading
+    import time
+
+    from daemon.net import wire
+
+    a, b = socket.socketpair()
+    a.sendall(raw)
+    t0 = time.monotonic()
+    try:
+        wire.hello_listen(b, wire.job_token("pool-secret", "job1", 0), "stage1", timeout=timeout)
+        got: object = None
+    except BaseException as exc:  # noqa: BLE001 - what it raises is the point
+        got = exc
+    took = time.monotonic() - t0
+    threading.Thread(target=a.close, daemon=True).start()
+    b.close()
+    return got, took
+
+
+def test_a_strangers_deeply_nested_handshake_is_refused_not_raised():
+    """`json.loads` of `[[[[...` raises `RecursionError`, which is not a
+    `ValueError`: it went past `accept_peer`, closed the listening socket and
+    ended the stage (wire review, 2026-11-08)."""
+    from daemon.net import wire
+
+    body = b"[" * 100_000
+    frame = wire._HEADER.pack(len(body), wire.KIND_HELLO, wire._checksum(wire.KIND_HELLO, body)) + body
+    got, _ = _hello_from_stranger(frame)
+    assert isinstance(got, wire.NotOurPeer), repr(got)
+
+
+def test_a_handshake_claiming_a_huge_frame_is_refused_before_anything_is_allocated():
+    """Thirteen bytes from anyone made the stage zero-fill 256 MB and then
+    wait for them (wire review, 2026-11-08). A greeting is about 200 bytes."""
+    from daemon.net import wire
+
+    got, took = _hello_from_stranger(wire._HEADER.pack(wire.MAX_FRAME, wire.KIND_HELLO, 0))
+    assert isinstance(got, wire.NotOurPeer), repr(got)
+    assert took < 1.0, f"waited {took:.1f} s for bytes it should never have asked for"
+
+
+def test_a_handshake_trickled_a_byte_at_a_time_ends_at_its_deadline():
+    """The deadline was per read: a byte every few seconds kept a listener in
+    one stranger's handshake for as long as the stranger liked (wire review,
+    2026-11-08)."""
+    import threading
+    import time
+
+    from daemon.net import wire
+
+    a, b = socket.socketpair()
+    a.sendall(wire._HEADER.pack(300, wire.KIND_HELLO, 0))
+    stop = threading.Event()
+
+    def trickle() -> None:
+        while not stop.wait(0.1):
+            try:
+                a.send(b"x")
+            except OSError:
+                return
+
+    threading.Thread(target=trickle, daemon=True).start()
+    t0 = time.monotonic()
+    with pytest.raises(wire.NotOurPeer):
+        wire.hello_listen(b, wire.job_token("pool-secret", "job1", 0), "stage1", timeout=1.0)
+    took = time.monotonic() - t0
+    stop.set()
+    a.close()
+    b.close()
+    assert took < 2.0, f"a 1 s handshake lasted {took:.1f} s"

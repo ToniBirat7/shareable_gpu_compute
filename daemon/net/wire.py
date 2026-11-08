@@ -613,10 +613,43 @@ def _sealed(token: str, private: Any, theirs: str, dialler: str, listener: str,
     return Seal(key(mine), key(other))
 
 
-def _said(sock: socket.socket, max_frame: int) -> dict[str, Any]:
-    """One frame of a handshake, as what it says."""
+# A greeting is about 200 bytes of JSON. Bounded on its own, before the peer
+# has proved anything: the data plane's bound let thirteen bytes from anyone
+# make a stage zero-fill 256 MB and wait for them (wire review, 2026-11-08).
+HELLO_MAX_BYTES = 4096
+
+
+def _recv_by(sock: socket.socket, n: int, until: float) -> bytes:
+    """Exactly `n` bytes, all of them before `until` (monotonic)."""
+    import time
+
+    buf = bytearray()
+    while len(buf) < n:
+        left = until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"handshake deadline passed after {len(buf)} of {n} bytes")
+        sock.settimeout(left)
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise WireError(f"peer closed after {len(buf)} of {n} bytes")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _said(sock: socket.socket, until: float) -> dict[str, Any]:
+    """One frame of a handshake, as what it says, read whole before `until`.
+
+    The deadline is the handshake's, not each read's: a socket timeout bounds
+    one `recv`, and a stranger sending a byte every few seconds held a
+    listener in its handshake for as long as it liked (wire review, 2026-11-08).
+    """
     try:
-        kind, payload = recv_frame(sock, max_frame)
+        size, kind, crc = _HEADER.unpack(_recv_by(sock, HEADER_BYTES, until))
+        if size > HELLO_MAX_BYTES:
+            raise FrameTooLarge(size, HELLO_MAX_BYTES)
+        payload = _recv_by(sock, size, until)
+        if _checksum(kind, payload) != crc:
+            raise FrameCorrupt(crc, _checksum(kind, payload), size)
     except (WireError, OSError) as exc:
         # `OSError` covers the case the deadline exists for: a socket timeout
         # is not a `WireError`, and catching only those left a silent peer
@@ -626,8 +659,11 @@ def _said(sock: socket.socket, max_frame: int) -> dict[str, Any]:
         raise NotOurPeer(f"expected a handshake, got frame kind {kind}")
     try:
         got = json.loads(payload.decode())
-    except ValueError as exc:
-        raise NotOurPeer(f"handshake is not JSON: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        # `[[[[...` is valid JSON too deep to read, and `RecursionError` is not
+        # a `ValueError`: it went past `accept_peer`, closed the listening
+        # socket and ended the stage (wire review, 2026-11-08).
+        raise NotOurPeer(f"handshake is not JSON: {type(exc).__name__}") from exc
     if not isinstance(got, dict):
         raise NotOurPeer("handshake is not an object")
     return got
@@ -665,17 +701,19 @@ class _Deadline:
         # once, at import, and would sever this from the module attribute.
         self._timeout = HANDSHAKE_TIMEOUT_S if timeout is None else timeout
 
-    def __enter__(self) -> None:
+    def __enter__(self) -> float:
+        import time
+
         self._previous = self._sock.gettimeout()
         self._sock.settimeout(self._timeout)
+        return time.monotonic() + self._timeout
 
     def __exit__(self, *exc: object) -> None:
         self._sock.settimeout(self._previous)
 
 
 def hello_dial(
-    sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
-    timeout: float | None = None,
+    sock: socket.socket, token: str, who: str, timeout: float | None = None,
 ) -> tuple[str, Seal | None]:
     """The dialling end's half of the handshake. Returns the listener's node id
     and what seals the link, which is `None` when either end cannot.
@@ -695,10 +733,10 @@ def hello_dial(
 
     private, offer = _offer()
     mine = f"{secrets.token_hex(16)}:{offer}"
-    with _Deadline(sock, timeout):
+    with _Deadline(sock, timeout) as until:
         send_frame(sock, KIND_HELLO, json.dumps(
             {"node_id": who, "nonce": mine.split(":")[0], "key": offer}).encode())
-        got = _said(sock, max_frame)
+        got = _said(sock, until)
         theirs = f"{_nonce(got)}:{_offered(got)}"
         _proved(got, _proof(token, "listen", mine, theirs))
         send_frame(sock, KIND_HELLO,
@@ -708,8 +746,7 @@ def hello_dial(
 
 
 def hello_listen(
-    sock: socket.socket, token: str, who: str, max_frame: int = MAX_FRAME,
-    timeout: float | None = None,
+    sock: socket.socket, token: str, who: str, timeout: float | None = None,
 ) -> tuple[str, Seal | None]:
     """The listening end's half. Returns the dialler's node id once it proved
     itself, and what seals the link.
@@ -721,8 +758,8 @@ def hello_listen(
     """
     import secrets
 
-    with _Deadline(sock, timeout):
-        first = _said(sock, max_frame)
+    with _Deadline(sock, timeout) as until:
+        first = _said(sock, until)
         theirs = f"{_nonce(first)}:{_offered(first)}"
         private, offer = _offer()
         mine = f"{secrets.token_hex(16)}:{offer}"
@@ -733,7 +770,7 @@ def hello_listen(
             }).encode())
         except OSError as exc:
             raise NotOurPeer(f"peer did not complete the handshake: {exc}") from exc
-        _proved(_said(sock, max_frame), _proof(token, "dial", theirs, mine))
+        _proved(_said(sock, until), _proof(token, "dial", theirs, mine))
     seal = _sealed(token, private, theirs.split(":")[1], theirs, mine, dialling=False)
     return str(first.get("node_id", "unknown")), seal
 

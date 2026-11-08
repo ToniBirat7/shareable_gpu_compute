@@ -214,7 +214,10 @@ def dial(
                 harden(s)
                 seal = None
                 if token:
-                    peer, seal = hello_dial(s, token, who, timeout=ACK_TIMEOUT_S)
+                    # Within the dial's own deadline: a wrong host answering a
+                    # candidate held `dial` past `timeout_s` (wire review, 2026-11-08).
+                    peer, seal = hello_dial(s, token, who, timeout=max(
+                        1.0, min(ACK_TIMEOUT_S, deadline - time.monotonic())))
                     note(f"  connected to {c} ({c.label or 'unlabelled'}), peer {peer}, "
                          f"{'sealed' if seal else 'in the clear'}")
                 else:
@@ -260,6 +263,12 @@ def listen(port: int, wait_s: float = LISTEN_WAIT_S) -> socket.socket:
             time.sleep(0.25)
 
 
+# Handshakes a listener runs at once. Past it a connection is closed unread:
+# the real peer's dial tries again, and a stranger holding this many open is
+# one the kernel's own limits were going to meet anyway.
+MAX_HANDSHAKES = 32
+
+
 def accept_peer(
     srv: socket.socket,
     token: str = "",
@@ -269,27 +278,70 @@ def accept_peer(
     """Accept until a connection proves it is the peer. Returns it, its address
     and what seals the link.
 
+    Each connection's handshake runs on its own thread. One at a time, a
+    stranger that connected first and said nothing held the listener for its
+    whole deadline, and the real peer's dial gave up meanwhile (wire review,
+    2026-11-08).
+
     Closes `srv` once it has one: a boundary has exactly one peer, and a port
     left listening afterwards is a port a stranger can hold open.
     """
-    try:
-        while True:
+    import threading
+
+    if not token:
+        try:
             conn, addr = srv.accept()
-            host = str(addr[0])
-            harden(conn)
-            if not token:
-                note(f"  peer connected from {host} (unauthenticated: no job token)")
-                return conn, host, None
+        finally:
+            srv.close()
+        harden(conn)
+        note(f"  peer connected from {addr[0]} (unauthenticated: no job token)")
+        return conn, str(addr[0]), None
+
+    lock = threading.Lock()
+    won: list[tuple[socket.socket, str, Seal | None, str]] = []
+    shaking = threading.Semaphore(MAX_HANDSHAKES)
+
+    def shake(conn: socket.socket, host: str) -> None:
+        try:
+            peer, seal = hello_listen(conn, token, who, timeout=HELLO_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - anything a stranger's bytes raise
+            reason = exc if isinstance(exc, NotOurPeer) else f"{type(exc).__name__}: {exc}"
+            note(f"  refused a connection from {host}: {reason}")
+            with contextlib.suppress(OSError):
+                conn.close()
+            return
+        finally:
+            shaking.release()
+        with lock:
+            if not won:
+                won.append((conn, host, seal, peer))
+                return
+        with contextlib.suppress(OSError):
+            conn.close()
+
+    try:
+        srv.settimeout(0.2)
+        while True:
+            with lock:
+                if won:
+                    break
             try:
-                peer, seal = hello_listen(conn, token, who, timeout=HELLO_TIMEOUT_S)
-            except (WireError, OSError) as exc:
-                reason = exc if isinstance(exc, NotOurPeer) else f"{type(exc).__name__}: {exc}"
-                note(f"  refused a connection from {host}: {reason}")
+                conn, addr = srv.accept()
+            except TimeoutError:
+                continue
+            conn.settimeout(None)
+            harden(conn)
+            host = str(addr[0])
+            if not shaking.acquire(blocking=False):
+                note(f"  refused a connection from {host}: {MAX_HANDSHAKES} handshakes already open")
                 with contextlib.suppress(OSError):
                     conn.close()
                 continue
-            note(f"  peer {peer} connected from {host} and proved it holds the job, "
-                 f"{'sealed' if seal else 'in the clear'}")
-            return conn, host, seal
+            threading.Thread(target=shake, args=(conn, host), daemon=True,
+                             name=f"handshake-{host}").start()
     finally:
         srv.close()
+    conn, host, seal, peer = won[0]
+    note(f"  peer {peer} connected from {host} and proved it holds the job, "
+         f"{'sealed' if seal else 'in the clear'}")
+    return conn, host, seal
