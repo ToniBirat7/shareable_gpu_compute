@@ -351,6 +351,11 @@ class JobProgress:
     spikes: list[Spiked] = field(default_factory=list)
     # What a `generate` job produced, one entry per prompt, in prompt order.
     outputs: list[dict[str, Any]] = field(default_factory=list)
+    # Machines that held a stage of the launch before this one and hold one of
+    # this, until each fetches its new assignment: what they say until then is
+    # their old trainer's, a socket timing out a minute after the re-plan
+    # (D102). Not stored: after a restart every stage is trusted, as before.
+    relaunched: set[str] = field(default_factory=set)
 
     def rewind_group(self, group_id: int, step: int) -> bool:
         """Both of a group's curves, from `step` on (`LossSeries.rewind`)."""

@@ -8,6 +8,7 @@ whether a job can run at all, which is the point of the profiler.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1867,7 +1868,10 @@ async def test_the_dispatcher_and_the_api_do_not_race_on_the_same_job(client):
     def report_and_render():
         while not stop.is_set():
             try:
-                queue.record_progress(job, node, [{"event": "step", "step": 1, "loss": 1.9}])
+                # Re-placed and not yet handed its stage again, it is told it
+                # holds none, as its old trainer should be (D102).
+                with contextlib.suppress(KeyError):
+                    queue.record_progress(job, node, [{"event": "step", "step": 1, "loss": 1.9}])
                 queue.all()
                 json.dumps([s.as_json() for s in job.progress.stages.values()])
             except BaseException as exc:        # noqa: BLE001

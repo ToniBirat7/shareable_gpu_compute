@@ -1745,11 +1745,13 @@ class JobQueue:
         job.group_restarts.clear()
         job.group_rollbacks.clear()
         job.reseeded_groups.clear()
+        before = set(job.progress.stages)
         job.progress = JobProgress()
         job.progress.losses = losses
         job.progress.eval_losses = evals
         for a in assignments_for_plan(job, self.registry):
             job.progress.track(a.node_id, a.group_id, a.stage_index)
+        job.progress.relaunched = before & set(job.progress.stages)
         self._persist(job, progress=True)
 
     @guarded
@@ -1779,6 +1781,11 @@ class JobQueue:
         and the dispatcher fails the job then - with a reason that has been
         through a recovery attempt rather than one that assumed it was pointless.
         """
+        # A machine re-placed in this job speaks for its new stage only once it
+        # has fetched it; until then it is the old launch's trainer (D102), and
+        # it is told it holds no stage, which stops that trainer.
+        if node_id in job.progress.relaunched and job.state not in TERMINAL:
+            raise KeyError(node_id)
         events = [clean_event(e) for e in events]
         # Only a group's first stage reads the corpus, and only one of this
         # job's: folded before `_apply` refused the stranger, a laptop in no
@@ -2280,6 +2287,7 @@ class JobQueue:
                     # sending activations to.
                     if job.handed_out_at is None:
                         job.handed_out_at = time.monotonic() if at is None else at
+                    job.progress.relaunched.discard(node_id)
                     # D25. The span is the orchestrator's answer, not the
                     # trainer's: a stage deriving `lo`/`hi` from `groups` is
                     # exact only while every group agrees on `groups`, which
@@ -4556,6 +4564,7 @@ class JobQueue:
             job.progress.stages.pop(node, None)
         for i, stage in enumerate(replacement.stages):
             job.progress.track(stage.node_id, group_id, i)
+        job.progress.relaunched |= set(before) & {s.node_id for s in replacement.stages}
         # And out of the store, as `drop_group` does: a restart brought a
         # replaced stage back, to be paid again and to count in its old
         # group's median (review, 2026-11-08).
