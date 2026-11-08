@@ -87,8 +87,13 @@ def jobs(steps: int, pretrain_model: str, generate_model: str, int8: bool = Fals
     pre = {"model_name": pretrain_model, "config": model_config(pretrain_model),
            "dtype": "bfloat16", "microbatches": 2, "batch": 2, "seq_len": 256,
            "steps": steps, "mode": "pretrain", "init": "random", "optimizer": "adamw"}
+    # Eight conversations of 2048: decoding is planned without the training
+    # activations (Q3), so four of 256 fit one machine and the job was served
+    # as two replicas with no boundary on the cable (`netns_pair --scenario
+    # compare`, 2026-11-08). The key-value cache, one per conversation sized
+    # for the window, is what makes it two stages, as in `netns_pair`'s pipeline.
     gen = {"model_name": generate_model, "config": model_config(generate_model),
-           "dtype": "bfloat16", "microbatches": 2, "batch": 4, "seq_len": 256,
+           "dtype": "bfloat16", "batch": 8, "seq_len": 2048,
            "recompute": "block", "mode": "generate", "prompts": PROMPTS,
            "max_new_tokens": 48, "temperature": 0.0}
     out = [("pre-train, 2 stages", pre), ("inference, 2 stages", gen)]
