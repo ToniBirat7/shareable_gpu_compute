@@ -1,7 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The one window: the app's own commands, opening the web dashboard, and start-at-login.",
+  "description": "The one window: the pool's events, opening the web dashboard, and start-at-login. The app's own commands need no grant.",
   "windows": ["main"],
-  "permissions": ["core:default", "opener:default", "autostart:default"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
+  ]
 }

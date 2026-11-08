@@ -565,6 +565,57 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// What the window may ask of Tauri, against what its code imports (U54).
+    /// `core:default` and `opener:default` granted every window, webview,
+    /// menu and tray command and revealing any file, none of which it uses.
+    #[test]
+    fn the_window_is_granted_what_its_code_uses_and_nothing_else() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cap: Value =
+            serde_json::from_str(&std::fs::read_to_string(here.join("capabilities/default.json")).unwrap()).unwrap();
+        let mut granted: Vec<&str> = cap["permissions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        granted.sort_unstable();
+        assert_eq!(
+            granted,
+            [
+                "autostart:allow-disable",
+                "autostart:allow-enable",
+                "autostart:allow-is-enabled",
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "opener:allow-default-urls",
+                "opener:allow-open-url",
+            ]
+        );
+        // And the code imports no other part of Tauri, which would fail in
+        // the app with nothing granting it.
+        let mut used = std::collections::BTreeSet::new();
+        let mut dirs = vec![here.join("../src")];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "ts" || x == "tsx") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for (i, _) in text.match_indices("\"@tauri-apps/") {
+                        let rest = &text[i + 1..];
+                        used.insert(rest[..rest.find('"').unwrap()].to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            used.into_iter().collect::<Vec<_>>(),
+            [
+                "@tauri-apps/api/core",
+                "@tauri-apps/api/event",
+                "@tauri-apps/plugin-autostart",
+                "@tauri-apps/plugin-opener"
+            ]
+        );
+    }
+
     /// A server that answers one request with `body` as JSON.
     fn answering(body: Vec<u8>) -> String {
         use std::io::{Read, Write};
