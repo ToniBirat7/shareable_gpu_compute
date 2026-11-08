@@ -219,6 +219,7 @@ Warm a model before a lab session.
 A worker asking for one that is not there gets **503 with `Retry-After`** and
 waits while the mirror fetches it, which works but means the first worker waits
 for the whole download.
+The mirror fetches on its own only a model that a job of the pool that has not ended names, two at a time (D86); a worker asking for any other gets 404, and `warm` is how the operator adds one.
 
 **On a closed network**, put the weights in `$DSCP_MIRROR_DIR/<org>/<model>/`
 along with the `manifest.json` a previous fetch wrote, and the mirror serves
