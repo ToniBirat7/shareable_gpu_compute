@@ -1269,7 +1269,8 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     job = (await client.post("/api/v1/jobs", json={
         "model_name": SPLIT_NAME, "config": config(SPLIT_SLUG), "seq_len": SPLIT_SEQ,
     })).json()
-    node = job["plan"]["assignments"][0]["stages"][0]["node_id"]
+    # The last stage: the one that computes a loss.
+    node = job["plan"]["assignments"][0]["stages"][-1]["node_id"]
     r = await client.post(f"/api/v1/jobs/{job['job_id']}/progress", json={
         "node_id": node,
         "events": [
@@ -1285,7 +1286,7 @@ async def test_a_malformed_event_does_not_lose_the_good_ones_beside_it(client):
     assert r.status_code == 200
     assert r.json()["applied"] == 2
     body = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
-    assert body["progress"]["stages"][0]["step"] == 2
+    assert next(s for s in body["progress"]["stages"] if s["node_id"] == node)["step"] == 2
     curve = body["progress"]["losses"]["0"]["points"]
     assert [p["step"] for p in curve] == [2], "a null loss reached the curve"
 

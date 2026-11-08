@@ -394,7 +394,8 @@ def test_the_curve_shows_what_a_rollback_trained_not_the_spike_it_undid(monkeypa
     assert [curve[k] for k in range(8, 12)] == [1.5] * 4, curve
     assert 14 not in curve and 13 not in curve, "the spike outlived its rollback"
 
-    q.record_progress(job, node, [{"event": "done", "steps": 6, "first_step": 8,
+    last = max(group, key=lambda n: job.progress.stages[n].stage_index)
+    q.record_progress(job, last, [{"event": "done", "steps": 6, "first_step": 8,
                                    "losses": [1.5, 1.5, 1.5, 1.5, 1.25, 1.0]}], at=420.0)
     curve = dict(job.progress.losses[gid].points)
     assert (curve[12], curve[13]) == (1.25, 1.0) and curve[0] == 2.0
