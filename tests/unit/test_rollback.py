@@ -69,6 +69,8 @@ def _rewindable(monkeypatch, step: int) -> None:
     `test_a_rollback_serves_the_weights_it_rewound_to`, with nothing stubbed.
     """
     monkeypatch.setattr(JobQueue, "checkpoint_step", _at(step))
+    monkeypatch.setattr(JobQueue, "_group_resume_point",
+                        lambda self, job, group_id, before: step if step <= before else -1)
     monkeypatch.setattr(JobQueue, "freeze_for_rollback",
                         lambda self, job, group_id, at_step, at=None: at_step == step)
 
@@ -149,11 +151,11 @@ def test_several_spikes_rewind_to_before_the_first_of_them(monkeypatch):
     node = next(iter(job.progress.stages))
     gid = job.progress.stages[node].group_id
 
-    def checkpoint_step(self, job, before=None):
-        kept = [c for c in (20, 47) if before is None or c <= before]
+    def resume_point(self, job, group_id, before):
+        kept = [c for c in (20, 47) if c <= before]
         return max(kept) if kept else -1
 
-    monkeypatch.setattr(JobQueue, "checkpoint_step", checkpoint_step)
+    monkeypatch.setattr(JobQueue, "_group_resume_point", resume_point)
     monkeypatch.setattr(JobQueue, "freeze_for_rollback",
                         lambda self, job, group_id, at_step, at=None: True)
 
@@ -770,3 +772,50 @@ def test_a_rollback_never_resumes_from_a_shard_taken_at_the_spike(tmp_path):
     assert done["rewound_to"] == 51
     blob, step = q.resume_checkpoint(job, at_most=51)
     assert step == 51 and bytes([1]) * 16 in blob
+
+
+def _shards(q, job, peers, steps_fills):
+    for step, fill in steps_fills:
+        for peer in peers:
+            q.record_adapter(job, peer, _blob(job, fill, peer), rank=8, alpha=16,
+                             targets="q", step=step, at=300.0)
+
+
+def test_a_rollback_leaves_no_checkpoint_from_the_future_it_abandoned(tmp_path):
+    """The shards after the rewind stayed live: a freeze before every stage
+    checkpointed again made a model of the spiked weights at 80, and after one
+    stage's replay sent 79, of its new 79 beside the others' old (review,
+    2026-11-08)."""
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _, peers = _group(job, node)
+    _shards(q, job, peers, ((59, 1), (79, 2)))
+    _spike(q, job, node, 70)
+    [done] = q.rollback_spiked_groups(job)
+    assert done["rewound_to"] == 60
+    assert all(int(r["step"]) < 60 for rows in q.store.adapter_history(job.job_id).values()
+               for r in rows)
+    assert q.checkpoint_step(job) == 60
+    q.record_adapter(job, peers[0], _blob(job, 3, peers[0]), rank=8, alpha=16,
+                     targets="q", step=79, at=300.0)
+    assert q.checkpoint_step(job) == 60, "one stage's replay beside the others' old run"
+
+
+def test_a_spike_in_the_replay_after_a_rollback_rolls_back_again(tmp_path):
+    """A step watermark at the spike rewound from (75) filtered out a spike at
+    65 in the replay from 60 (review, 2026-11-08)."""
+    from daemon.store.sqlite import Store
+
+    q = JobQueue(pool(), Store(str(tmp_path / "o.db")))
+    job = _job(q)
+    node = next(iter(job.progress.stages))
+    _, peers = _group(job, node)
+    _shards(q, job, peers, ((39, 1), (59, 2)))
+    _spike(q, job, node, 75)
+    assert [d["rewound_to"] for d in q.rollback_spiked_groups(job)] == [60]
+    job.progress.stages[node].step = 59
+    _spike(q, job, node, 65)
+    assert [d["rewound_to"] for d in q.rollback_spiked_groups(job)] == [60]

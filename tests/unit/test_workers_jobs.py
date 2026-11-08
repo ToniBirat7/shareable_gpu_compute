@@ -1224,6 +1224,32 @@ def test_a_stage_asking_again_is_not_promised_a_step_its_group_holds_no_checkpoi
     assert queue._rejoin_step(job, 0) == 60  # noqa: SLF001
 
 
+def test_a_spiked_group_rewinds_to_its_own_checkpoint_when_another_group_is_ahead(tmp_path):
+    """The rollback asked for the best checkpoint of any group, here group 1's
+    at 80, which group 0's shards (59) cannot make, and refused the rewind on
+    every pass (review, 2026-11-08)."""
+    queue, job, shard = two_group_job(tmp_path)
+    for node, layers, step in (("g0s0", [0, 1], 59), ("g0s1", [2, 3], 59),
+                               ("g1s0", [0, 1], 79), ("g1s1", [2, 3], 79)):
+        queue.record_adapter(job, node, shard(layers), rank=8, alpha=16, targets="q", step=step)
+    queue.record_progress(job, "g0s1", [{
+        "event": "step", "step": 85, "loss": 99.0,
+        "spike": {"step": 85, "loss": 99.0, "ema": 2.0, "reason": "above threshold"},
+    }], at=0.0)
+    assert [(d["group"], d["rewound_to"]) for d in queue.rollback_spiked_groups(job)] == [(0, 60)]
+
+
+def test_a_stage_asking_again_resumes_from_its_own_group_not_the_one_ahead(tmp_path):
+    """The rejoin froze the job's best checkpoint, group 0's at 60, and promised
+    it to a group-1 stage whose group holds 39 (review, 2026-11-08)."""
+    queue, job, shard = two_group_job(tmp_path)
+    for node, layers, step in (("g0s0", [0, 1], 59), ("g0s1", [2, 3], 59),
+                               ("g1s0", [0, 1], 39), ("g1s1", [2, 3], 39)):
+        queue.record_adapter(job, node, shard(layers), rank=8, alpha=16, targets="q", step=step)
+    assert queue._rejoin_step(job, 1) == 40  # noqa: SLF001
+    assert queue.resume_checkpoint(job, at_most=40)[1] == 40
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError

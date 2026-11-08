@@ -2456,8 +2456,7 @@ class JobQueue:
         """
         done: list[dict[str, Any]] = []
         for group_id in sorted({s.group_id for s in job.progress.stages.values()}):
-            handled = job.group_spiked_at.get(group_id, -1)
-            spikes = job.progress.spikes_since(handled + 1, group_id)
+            spikes = job.progress.unhandled_spikes(group_id)
             if not spikes:
                 continue
             seen = job.group_rollbacks.get(group_id, 0)
@@ -2485,8 +2484,12 @@ class JobQueue:
             # the part that stops being true.
             # Before the *first* spike seen, not the newest: a checkpoint
             # between them holds weights that already took a bad update.
+            #
+            # And this group's own: the best over every group was another's
+            # further on, which this one's shards cannot make, and the rewind
+            # was refused on every pass (review, 2026-11-08).
             first = min(s.step for s in spikes)
-            checkpoint = self.checkpoint_step(job, before=first)
+            checkpoint = self._group_resume_point(job, group_id, before=first)
             if checkpoint < 0:
                 log.error(
                     "loss spike with no checkpoint before it to rewind to",
@@ -2508,6 +2511,13 @@ class JobQueue:
 
             job.group_resume[group_id] = checkpoint
             job.group_spiked_at[group_id] = spikes[-1].step
+            job.progress.handle_spikes(group_id)
+            # The shards from the rewind on are the future it abandons. Left,
+            # a later freeze made a model of the spiked weights, or of one
+            # stage's replay beside another's old run (review, 2026-11-08).
+            if self.store is not None:
+                for n in self.groups(job).get(group_id) or []:
+                    self.store.drop_shards_from(job.job_id, n, checkpoint)
             job.group_rollbacks[group_id] = seen + 1
             job.group_skip[group_id] = job.group_skip.get(group_id, 0) + skip_steps
             record = {
@@ -2594,6 +2604,10 @@ class JobQueue:
         if sp is not None and sp.step >= resume:
             sp.step = resume - 1
             sp.state = "assigned"
+        # Anything its old trainer sent between the rollback and now is the
+        # abandoned run too; from here what it sends is the replay.
+        if self.store is not None:
+            self.store.drop_shards_from(job.job_id, a.node_id, resume)
         group = [s for s in job.progress.stages.values() if s.group_id == a.group_id]
         if all(s.step < resume for s in group):
             job.group_resume.pop(a.group_id, None)
@@ -3725,16 +3739,16 @@ class JobQueue:
         closed = self.sync_step(job)
         if job.sync_every > 0 and closed > 0:
             return closed * job.sync_every
+        # This group's own checkpoint, frozen for it: the job's best was
+        # another group's further on, whose weights this one never trained
+        # toward (review, 2026-11-08). The shard ran `at_step` (T18).
         at_step = self._group_checkpoint(job, group_id)
-        if at_step >= 0:
-            frozen = self.freeze_checkpoint(job)
-            if frozen >= 0:
-                return frozen
-            return at_step + 1     # the shard ran `at_step` (T18)
-        return at_step
+        if at_step >= 0 and self.freeze_for_rollback(job, group_id, at_step + 1):
+            return at_step + 1
+        return -1
 
     @guarded
-    def _group_checkpoint(self, job: Job, group_id: int) -> int:
+    def _group_checkpoint(self, job: Job, group_id: int, before: int | None = None) -> int:
         """The last step this one group has a shard for on every stage, or -1.
 
         `checkpoint_step` answers the same question for the *best* complete
@@ -3752,8 +3766,27 @@ class JobQueue:
         if not nodes:
             return -1
         history = self.store.adapter_history(job.job_id)
-        have = [{int(r["step"]) for r in history.get(n, [])} for n in nodes]
+        have = [{int(r["step"]) for r in history.get(n, [])
+                 if before is None or int(r["step"]) < before} for n in nodes]
         return max(set.intersection(*have), default=-1)
+
+    @guarded
+    def _group_resume_point(self, job: Job, group_id: int, before: int) -> int:
+        """Where one group can rewind to from a spike at `before`, or -1.
+
+        Its own shards' common step (a resume at the step after it), or the
+        last outer boundary at or before `before`: the two things
+        `freeze_for_rollback` can serve for this group.
+        """
+        at = self._group_checkpoint(job, group_id, before=before)
+        best = at + 1 if at >= 0 else -1
+        if job.sync_every > 0 and self.store is not None:
+            meta = self.store.sync_meta(job.job_id)
+            if meta is not None and int(meta["outer_step"]) > 0:
+                boundary = int(meta["outer_step"]) * job.sync_every
+                if boundary <= before:
+                    best = max(best, boundary)
+        return best
 
     @guarded
     def groups(self, job: Job) -> dict[int, list[str]]:

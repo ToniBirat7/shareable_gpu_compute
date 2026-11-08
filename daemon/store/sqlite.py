@@ -1939,6 +1939,36 @@ class Store:
                 (job_id, node_id, prev_kind),
             )
 
+    def drop_shards_from(self, job_id: str, node_id: str, step: int) -> None:
+        """Forget one machine's shards at or after `step`, of every kind.
+
+        For a rollback: they are the future it abandons. A previous shard left
+        without its current one becomes the current.
+        """
+        kinds = [*HISTORY_KINDS, *(k + PREV for k in HISTORY_KINDS), KEPT_MOMENTS]
+        marks = ",".join("?" * len(kinds))
+        with self._lock:
+            gone = [r["path"] for r in self._db.execute(
+                f"SELECT path FROM adapters WHERE job_id = ? AND node_id = ? "  # noqa: S608
+                f"AND step >= ? AND kind IN ({marks})", (job_id, node_id, step, *kinds)).fetchall()]
+            if not gone:
+                return
+            self._db.execute(
+                f"DELETE FROM adapters WHERE job_id = ? AND node_id = ? "  # noqa: S608
+                f"AND step >= ? AND kind IN ({marks})", (job_id, node_id, step, *kinds))
+            for kind in HISTORY_KINDS:
+                if self._db.execute(
+                    "SELECT 1 FROM adapters WHERE job_id = ? AND node_id = ? AND kind = ?",
+                    (job_id, node_id, kind)).fetchone() is None:
+                    self._db.execute(
+                        "UPDATE adapters SET kind = ? WHERE job_id = ? AND node_id = ? AND kind = ?",
+                        (kind, job_id, node_id, kind + PREV))
+            kept = {r["path"] for r in self._db.execute(
+                "SELECT path FROM adapters WHERE job_id = ?", (job_id,)).fetchall()}
+            self._db.commit()
+        for path in gone:
+            self._unlink_unless(path, *kept)
+
     def discard_unrecorded(self, path: str) -> None:
         """Delete an uploaded file no shard row points at: one refused after it
         landed. A re-upload of a recorded step lands on the recorded file's own

@@ -33,7 +33,7 @@ import json
 import math
 import statistics
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from daemon.utils.account import PARTS, STEP_PARTS
@@ -72,6 +72,9 @@ class Spiked:
     reason: str
     loss: float | None = None
     ema: float | None = None
+    # Set by the rollback that acted on it. A step watermark missed a spike
+    # in the replay after a rewind: its step is below the one rewound from.
+    handled: bool = False
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -348,18 +351,20 @@ class JobProgress:
                 changed = True
         return changed
 
-    def spikes_since(self, step: int, group_id: int | None = None) -> list[Spiked]:
-        """Spikes at or after `step`, optionally for one group.
+    def unhandled_spikes(self, group_id: int) -> list[Spiked]:
+        """One group's spikes no rollback has acted on yet.
 
-        A rollback rewinds to a checkpoint and resumes; the spikes that led to it
-        are then history, and the ones that matter are the ones since. Without
-        this a job that rolled back once would keep rediscovering the same
-        spike and rewinding to the same place forever.
+        Without this a job that rolled back once would keep rediscovering the
+        same spike and rewinding to the same place forever. By flag, not by
+        step: the replay after a rewind runs steps below the spike it undid,
+        and a spike there was filtered out as old (review, 2026-11-08).
         """
-        return [
-            s for s in self.spikes
-            if s.step >= step and (group_id is None or s.group_id == group_id)
-        ]
+        return [s for s in self.spikes if s.group_id == group_id and not s.handled]
+
+    def handle_spikes(self, group_id: int) -> None:
+        """Mark one group's spikes as acted on, by the rollback that did."""
+        self.spikes = [replace(s, handled=True) if s.group_id == group_id else s
+                       for s in self.spikes]
 
     @classmethod
     def restore(
