@@ -487,3 +487,18 @@ def test_a_whole_job_plan_mid_interval_leaves_no_position_leased_unread():
         gid, read = _read_by(q, job, reg, n, 400.0)
         [lease] = [x for x in led.outstanding.values() if x.group_id == gid]
         assert read == (lease.start, lease.end), f"group {gid} reads {read} of {lease}"
+
+
+def test_a_lease_issued_mid_interval_near_an_epochs_end_holds_its_whole_lead():
+    """A range at the end of an epoch no longer than the lead had its lead cut
+    to fit, and the trainer, which skips the whole of it (`into_lease`), read
+    nothing of the lease: the position it held was marked trained and never
+    was (data review, 2026-11-08). The short tail waits for a holder that reads
+    it from its start, and this one takes the next epoch's range."""
+    led = Ledger(total=1000, cursor=990)
+    lease = led.issue("j", 0, "lab0", 200, 0.0, lead=50)
+    assert lease.lead == 50
+    assert lease.end - lease.start > 0
+    # And the tail is not lost: a holder with no lead takes it.
+    tail = led.issue("j", 1, "lab1", 200, 0.0)
+    assert (tail.epoch, tail.start, tail.end) == (0, 990, 1000)

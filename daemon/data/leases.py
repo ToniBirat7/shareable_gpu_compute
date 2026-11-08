@@ -141,16 +141,17 @@ class Ledger:
                 # is drained before the cursor moves on.
                 self.free.insert(0, (epoch, start + size, end))
                 end = start + size
-        else:
-            epoch, start = self.epoch, self.cursor
-            end = min(start + size, self.total)
-            self.cursor = end
-            if self.cursor >= self.total:
-                # A pass over the corpus is finished. The next epoch permutes the
-                # same windows into a different order, which is what makes a
-                # second pass a second pass rather than a repeat.
-                self.cursor = 0
-                self.epoch += 1
+        parked: tuple[int, int, int] | None = None
+        if not usable:
+            epoch, start, end = self._advance(size)
+            if end - start <= lead < self.total:
+                # The end of an epoch, no longer than the lead: a holder that
+                # skips `lead` in reads none of it, and cutting the lead to fit
+                # left the trainer, which skips the whole of it, reading past
+                # the lease (data review, 2026-11-08). It waits for a holder
+                # that reads from its start, and this one takes the next range.
+                parked = (epoch, start, end)
+                epoch, start, end = self._advance(size)
 
         # The head a holder starting `lead` in never reads goes back first in
         # line, for the next group to ask; the lease holds the rest.
@@ -158,12 +159,27 @@ class Ledger:
         if lead:
             self.free.insert(0, (epoch, start, start + lead))
             start += lead
+        if parked is not None:
+            self.free.insert(0, parked)
         lease = Lease(
             job_id=job_id, group_id=group_id, node_id=node_id,
             epoch=epoch, start=start, end=end, issued_at=at, lead=lead,
         )
         self.outstanding[(epoch, start)] = lease
         return lease
+
+    def _advance(self, size: int) -> tuple[int, int, int]:
+        """The next `size` positions at the cursor, as `(epoch, start, end)`."""
+        epoch, start = self.epoch, self.cursor
+        end = min(start + size, self.total)
+        self.cursor = end
+        if self.cursor >= self.total:
+            # A pass over the corpus is finished. The next epoch permutes the
+            # same windows into a different order, which is what makes a
+            # second pass a second pass rather than a repeat.
+            self.cursor = 0
+            self.epoch += 1
+        return epoch, start, end
 
     # ───────────────────────── returning ─────────────────────────
 
