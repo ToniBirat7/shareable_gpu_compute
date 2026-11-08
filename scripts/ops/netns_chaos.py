@@ -1177,7 +1177,13 @@ def run_scenario_8_lost_group(run_dir: Path) -> dict[str, bool]:
         results["lost_span_returned_whole"] = returned
         results["lost_span_reissued_to_survivor"] = retrained
         results["job_finished_on_the_survivor"] = j["state"] == "done"
-        results["no_span_left_unread"] = not led.get("free")
+        # The lost span is not left in `free`. Since T28 `free` also holds the
+        # rest of the epoch the cursor skipped to get past the second group's
+        # first, unleased read (at the corpus's midpoint), which a job that
+        # ends before the epoch never needs.
+        results["no_span_left_unread"] = not any(
+            f["epoch"] == span[0] and f["start"] < span[2] and span[1] < f["end"]
+            for f in led.get("free", []))
     finally:
         cluster.teardown()
     return results
