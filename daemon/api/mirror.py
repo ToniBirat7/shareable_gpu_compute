@@ -58,6 +58,14 @@ def mirror_manifest(org: str, model: str, request: Request) -> dict[str, Any]:
         ) from exc
 
 
+def _a_job_trains(repo: str) -> bool:
+    """Whether a job of this pool that has not ended names `repo`."""
+    from daemon.api.orchestrator import get_queue
+    from daemon.scheduler.jobs import TERMINAL
+
+    return any(j.model_name == repo and j.state not in TERMINAL for j in get_queue().all())
+
+
 @mirror_router.get("/{org}/{model}/resolve/{revision}/{filename:path}")
 def mirror_file(
     org: str, model: str, revision: str, filename: str, request: Request
@@ -88,12 +96,25 @@ def mirror_file(
         )
 
     if not path.exists():
+        # D86: downloaded for the pool's own jobs only. Any enrolled worker
+        # could otherwise have the mirror fetch any repository on the Hub,
+        # evicting the pool's models to make room for it.
+        if not _a_job_trains(repo):
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"{repo} is not in this mirror and no job in this pool uses it; "
+                    f"the operator can add it with `python -m daemon.models.mirror warm {repo}`."
+                ),
+            )
         started = mirror.warm_in_background(repo)
         raise HTTPException(
             status_code=503,
             detail=(
                 f"{repo} is not in this mirror yet; "
-                + ("fetching it now" if started else "a fetch is already running")
+                + ("fetching it now" if started
+                   else "a fetch is already running" if mirror.is_warming(repo)
+                   else "it starts once the fetches running now end")
                 + f". Retry in {mirror.RETRY_AFTER_S}s, or warm it deliberately "
                 f"with `python -m daemon.models.mirror warm {repo}`."
             ),

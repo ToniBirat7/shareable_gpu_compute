@@ -236,14 +236,54 @@ def test_the_mirror_refuses_to_serve_outside_its_own_directory(served):
 # ─────────────────────────── the cold cache ───────────────────────────
 
 
+def a_job_on(base: str, repo: str) -> None:
+    """A job in the pool that trains `repo`, which is what the mirror warms for."""
+    configs = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
+    api = f"{base.removesuffix('/mirror')}/api/v1"
+    httpx.post(f"{api}/workers/register", json={
+        "node_id": "lab0", "tier": 1, "vram_free_gb": 8.0, "vram_total_gb": 8.0,
+    }).raise_for_status()
+    r = httpx.post(f"{api}/jobs", json={
+        "model_name": repo, "config": json.loads((configs / "smollm2-135m.json").read_text()),
+        "seq_len": 256, "dtype": "bfloat16",
+    })
+    assert r.status_code == 200, r.text
+
+
 def test_a_model_the_mirror_does_not_have_is_a_503_and_not_a_404(served):
     """503 says "come back", 404 says "there is no such thing". A worker told
     404 would fail its job over a model that is on its way."""
     base, root = served
+    a_job_on(base, "org/absent")
     r = httpx.get(f"{base}/org/absent/resolve/main/model.safetensors")
     assert r.status_code == 503
     assert int(r.headers["retry-after"]) > 0
     assert "warm" in r.text
+
+
+def test_the_mirror_downloads_only_what_a_job_in_the_pool_trains(served):
+    """D86. Any enrolled worker could make the mirror download any repository
+    on the Hub, and make room for it by evicting the pool's own models."""
+    from daemon.models import mirror
+
+    base, root = served
+    r = httpx.get(f"{base}/someone/huge-model/resolve/main/model.safetensors")
+    assert r.status_code == 404, r.text
+    assert "no job" in r.text
+    assert not mirror.is_warming("someone/huge-model")
+
+
+def test_the_mirror_warms_a_few_models_at_a_time(served, monkeypatch):
+    from daemon.models import mirror
+
+    base, root = served
+    gate = threading.Event()
+    monkeypatch.setattr(mirror, "warm", lambda repo, **_: gate.wait(10) and {})
+    try:
+        started = [mirror.warm_in_background(f"org/m{i}") for i in range(mirror.MAX_WARMING + 2)]
+        assert started == [True] * mirror.MAX_WARMING + [False, False]
+    finally:
+        gate.set()
 
 
 def test_the_manifest_is_served_from_the_cache_when_there_is_no_hub(served):
