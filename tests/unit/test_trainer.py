@@ -2513,6 +2513,32 @@ def test_a_streamed_stage_computes_what_from_pretrained_does(tmp_path):
         assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
 
 
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16", "float32"])
+def test_a_later_stage_warms_up_in_the_precision_it_will_be_sent(tmp_path, dtype):
+    """A float16 pipeline failed as its second stage started, node-a with
+    node-b (a GTX 1650 Ti, which has no bfloat16) on 2026-11-09: the warm-up
+    fed bfloat16 into float16 layers, the norm promoted it to float32, and
+    `q_proj` refused it. The first stage sends its layers' dtype."""
+    import json
+    from types import SimpleNamespace
+
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.for_model(
+        "llama", vocab_size=128, hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=256,
+    )
+    out = tmp_path / "tiny"
+    AutoModelForCausalLM.from_config(cfg).save_pretrained(out, safe_serialization=True)
+    (out / "config.json").write_text(json.dumps(cfg.to_dict()))
+    model, layers, _ = trainer.load_stage(out, torch.device("cpu"), 1, 2, dtype)
+    compute = torch.float32 if dtype == "float32" else torch.bfloat16
+    trainer.apply_lora(layers, range(1, 2), 2, 4, compute)
+    args = SimpleNamespace(layer_start=1, layer_end=2, dtype=dtype)
+    trainer.warm_up(model, layers, args, False, torch.device("cpu"), compute)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="bitsandbytes quantises on a GPU")
 def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
     """nf4 used to go through `from_pretrained`, which quantises the whole model

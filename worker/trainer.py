@@ -2959,6 +2959,25 @@ def timed_send(acct: Account, ch: Channel, tensors: dict[str, Any]) -> None:
     acct.move("codec", "wire", ch.send_blocked_s - blocked)
 
 
+def warm_up(model: Any, layers: Any, args: Any, first: bool, device: torch.device,
+            compute_dtype: torch.dtype) -> None:
+    """One forward through this stage's layers before a peer waits on it.
+
+    A later stage's input is in the dtype the stage before sends: its layers'
+    own, the job's precision, or the compute dtype under a quantised base. Not
+    `compute_dtype` itself, which is bfloat16 for a float16 job: the norm
+    promoted bfloat16 by float16 to float32, and `q_proj` refused it.
+    """
+    with torch.no_grad():
+        h = (
+            embed(model, torch.zeros(1, 8, dtype=torch.long, device=device))
+            if first
+            else torch.zeros(1, 8, model.config.hidden_size, device=device,
+                             dtype=TORCH_DTYPES.get(args.dtype, compute_dtype))
+        )
+        run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
+
+
 def train(args, device: torch.device) -> int:
     model_dir = Path(args.model_dir)
     model, layers, total_layers = load_stage(
@@ -3178,14 +3197,7 @@ def train(args, device: torch.device) -> int:
     # setup and for cuBLAS and cuDNN being paged in, which on a slow disk is tens
     # of seconds; paying it inside step 0 makes a cold start look like a network
     # fault. It did, once.
-    with torch.no_grad():
-        h = (
-            embed(model, torch.zeros(1, 8, dtype=torch.long, device=device))
-            if first
-            else torch.zeros(1, 8, model.config.hidden_size, device=device,
-                             dtype=compute_dtype)
-        )
-        run_layers(layers, h, boundary_kwargs(model, h)[0], args.layer_start, args.layer_end)
+    warm_up(model, layers, args, first, device, compute_dtype)
     if device.type == "cuda":
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
