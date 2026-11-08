@@ -457,6 +457,15 @@ def load_weights(model: Any, path: Path) -> int:
     from safetensors.torch import load_file
 
     saved = load_file(str(path))
+    head, embed = _end_keys(model)
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    if (head and embed and out.weight is not inp.weight and out.weight.numel()
+            and head not in saved and embed in saved):
+        # Written by a stage whose head was its embedding (one stage, tied), so
+        # the file names only the embedding. Without this the new last stage
+        # of a re-plan to more stages kept its own initial head while the rest
+        # of the model resumed (review, 2026-11-08).
+        saved = {**saved, head: saved[embed]}
     loaded = 0
     with torch.no_grad():
         for name, prm in model.named_parameters(recurse=True):
@@ -469,7 +478,37 @@ def load_weights(model: Any, path: Path) -> int:
     return loaded
 
 
-def untie_head(model: Any) -> bool:
+def _end_keys(model: Any) -> tuple[str, str]:
+    """The keys a file names the LM head's and the input embedding's weight
+    by: their module paths, which is what `save_weights` writes for each when
+    they are two tensors. Empty where the model has neither."""
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    names = {id(m): n for n, m in model.named_modules()}
+    if out is None or inp is None or id(out) not in names or id(inp) not in names:
+        return "", ""
+    return f"{names[id(out)]}.weight", f"{names[id(inp)]}.weight"
+
+
+def trained_apart(model: Any, path: Path) -> bool:
+    """Whether `path` holds a head trained apart from its embedding, for a
+    model whose head is its embedding: written by a split run, whose last
+    stage trains its own head (`untie_head`). One tied tensor cannot resume
+    both, and loaded by name it took the embedding and lost the trained head
+    (review, 2026-11-08)."""
+    from safetensors import safe_open
+
+    out, inp = model.get_output_embeddings(), model.get_input_embeddings()
+    head, embed = _end_keys(model)
+    if not head or out.weight is not inp.weight:
+        return False
+    with safe_open(str(path), framework="pt") as f:
+        keys = set(f.keys())
+        if head not in keys or embed not in keys:
+            return False
+        return not torch.equal(f.get_tensor(head), f.get_tensor(embed))
+
+
+def untie_head(model: Any, keep_input: bool = False) -> bool:
     """Give the last stage of a split full-weight run its own LM head.
 
     A tied head is the embedding by another name, and `named_parameters`
@@ -483,12 +522,16 @@ def untie_head(model: Any) -> bool:
     The head becomes a copy of its own, and the input embedding on this stage,
     which it never reads, is let go of, so the stage holds one such tensor as
     the planner charges it. Returns whether anything was tied.
+
+    `keep_input` keeps the embedding too, for a stage that reads it: one
+    resuming a split run's head and embedding, each trained apart.
     """
     out, inp = model.get_output_embeddings(), model.get_input_embeddings()
     if out is None or inp is None or out.weight is not inp.weight:
         return False
     out.weight = nn.Parameter(inp.weight.detach().clone())
-    inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
+    if not keep_input:
+        inp.weight = nn.Parameter(inp.weight.new_empty(0), requires_grad=False)
     model.config.tie_word_embeddings = False
     return True
 
@@ -1244,7 +1287,20 @@ def last_stage(args: Any) -> bool:
     return int(args.stage_idx) == int(args.total_stages) - 1
 
 
-def build_optimizer(trainable: list[Any], args: Any) -> Any:
+def decay_groups(trainable: list[Any], weight_decay: float, ends: set[int]) -> list[dict[str, Any]]:
+    """Weight decay on the matrices, and not on norms, biases, the embedding
+    or the head (`ends`, by `id`), as T9 asked: decaying an RMSNorm gain pulls
+    it toward zero. One group where nothing is left out, as before (review,
+    2026-11-08)."""
+    decay = [p for p in trainable if p.ndim >= 2 and id(p) not in ends]
+    rest = [p for p in trainable if not (p.ndim >= 2 and id(p) not in ends)]
+    if not weight_decay or not rest:
+        return [{"params": list(trainable), "weight_decay": weight_decay}]
+    return [{"params": decay, "weight_decay": weight_decay},
+            {"params": rest, "weight_decay": 0.0}]
+
+
+def build_optimizer(trainable: list[Any], args: Any, ends: set[int] | None = None) -> Any:
     """AdamW, or its 8-bit form when the state would not otherwise fit.
 
     **The optimiser is where full-weight training stops fitting.** Mixed-precision
@@ -1259,10 +1315,9 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
     in, on a different machine, with no indication that the flag was ignored.
     """
     kind = getattr(args, "optimizer", "adamw")
+    groups = decay_groups(trainable, args.weight_decay, ends or set())
     if kind == "adamw":
-        return torch.optim.AdamW(
-            trainable, lr=args.lr, weight_decay=args.weight_decay
-        )
+        return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay)
     if kind == "adamw8bit":
         try:
             import bitsandbytes as bnb
@@ -1273,9 +1328,7 @@ def build_optimizer(trainable: list[Any], args: Any) -> Any:
                 "`--optimizer adamw` and size the job for 12 bytes per "
                 "parameter of optimiser state instead of 2."
             ) from exc
-        return bnb.optim.AdamW8bit(
-            trainable, lr=args.lr, weight_decay=args.weight_decay
-        )
+        return bnb.optim.AdamW8bit(groups, lr=args.lr, weight_decay=args.weight_decay)
     raise SystemExit(f"unknown --optimizer {kind!r}; expected adamw or adamw8bit")
 
 
@@ -2655,7 +2708,11 @@ def evaluate(
     nothing to do with the model.
     """
     up, down = links
-    was_training = model.training
+    # Each module's own mode, not the model's: `load_stage` leaves the model in
+    # eval and the adapters `apply_lora` adds after it in train, so restoring
+    # by the top-level flag turned LoRA dropout off for the rest of the run at
+    # the first evaluation (review, 2026-11-08).
+    modes = [(m, m.training) for m in model.modules()]
     model.eval()
     total, counted = 0.0, 0
     try:
@@ -2683,8 +2740,10 @@ def evaluate(
                     assert down is not None
                     down.send_tensors(outgoing(args, {"h": y, "labels": labels}))
     finally:
-        if was_training:
-            model.train()
+        # Set, not `train(mode)`, which recurses and would undo a child
+        # restored before a parent that reaches it by another path.
+        for m, mode in modes:
+            m.training = mode
     return total / counted if counted else None
 
 
@@ -2908,6 +2967,11 @@ def train(args, device: torch.device) -> int:
         if (getattr(args, "holds_head", False) and not getattr(args, "holds_embedding", False)
                 and untie_head(model)):
             note("untied the LM head: this stage trains its own (the embedding is stage 0's)")
+        elif (args.adapter_in and getattr(args, "holds_head", False)
+                and trained_apart(model, Path(args.adapter_in)) and untie_head(model, keep_input=True)):
+            # One more embedding-sized tensor than the planner charges a tied
+            # stage, and the price of not losing what the last stage trained.
+            note("untied the LM head: the checkpoint's head was trained apart from its embedding")
         trainable = unfreeze_stage(
             model, layers, args.layer_start, args.layer_end,
             embedding=bool(getattr(args, "holds_embedding", False)),
@@ -2968,7 +3032,9 @@ def train(args, device: torch.device) -> int:
         # the log of the stage that started fresh is the one somebody reads.
         note(f"resuming at step {args.start_step} WITHOUT a checkpoint: this "
              f"stage's weights start fresh while its peers' do not")
-    opt = build_optimizer(trainable, args)
+    ends = {id(m.weight) for m in (model.get_input_embeddings(), model.get_output_embeddings())
+            if m is not None} if pretrain else set()
+    opt = build_optimizer(trainable, args, ends)
     # Only the last stage computes a loss, so only it can see a spike. The other
     # stages learn about it the same way anyone else does: from the orchestrator.
     detector = SpikeDetector(

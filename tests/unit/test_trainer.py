@@ -1034,6 +1034,31 @@ def test_evaluation_runs_without_gradients_and_restores_training_mode(model):
     assert model.training is True, "training mode was not restored"
 
 
+def test_evaluation_leaves_the_adapters_dropout_as_it_found_it(model):
+    """`load_stage` leaves the model in eval, and the adapters added after it
+    are in train. Restoring by the model's flag turned their dropout off for the
+    rest of the run at the first evaluation (review, 2026-11-08)."""
+    from daemon.data.corpus import Window
+
+    model.eval()
+    trainer.apply_lora(model.layers, range(0, 1), rank=4, alpha=8, dropout=0.5)
+    drops = [m for m in model.modules() if isinstance(m, nn.Dropout)]
+    assert drops and all(d.training for d in drops)
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(trainer, "run_layers", lambda layers, hidden, kwargs, start, end, **kw: hidden)
+    monkey.setattr(trainer, "run_epilogue", lambda m, h: torch.randn(h.shape[0], h.shape[1], 16))
+    monkey.setattr(trainer, "boundary_kwargs", lambda m, h: ({}, {}))
+    try:
+        windows = [Window(ids=tuple(range(9)), labels=tuple(range(9)))] * 4
+        trainer.evaluate(evargs(batch=2, layer_start=0, layer_end=1), model, model.layers,
+                         torch.device("cpu"), (None, None), windows, first=True, last=True)
+    finally:
+        monkey.undo()
+    assert all(d.training for d in drops), "the adapters' dropout was left off"
+    assert model.training is False
+
+
 def test_only_the_last_stage_reports_a_number(model):
     """It is the only one that sees logits."""
     from daemon.data.corpus import Window
@@ -1555,6 +1580,59 @@ def test_the_last_stage_of_a_split_tied_model_trains_a_head_of_its_own(tmp_path)
     assert bool((m.lm_head.weight == 3.0).all())
 
 
+def _tied_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    return LlamaForCausalLM(LlamaConfig(
+        vocab_size=64, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+        num_attention_heads=2, num_key_value_heads=2, tie_word_embeddings=True))
+
+
+def test_a_new_last_stage_takes_its_head_from_a_tied_checkpoint(tmp_path):
+    """One stage to two: the one stage's shard names only the embedding, and
+    the new last stage kept its own initial head while the rest resumed
+    (review, 2026-11-08)."""
+    from safetensors.torch import save_file
+
+    m = _tied_llama()
+    assert trainer.untie_head(m)
+    saved = tmp_path / "resume.safetensors"
+    save_file({"model.embed_tokens.weight": torch.full((64, 16), 3.0)}, str(saved))
+    trainer.load_weights(m, saved)
+    assert bool((m.lm_head.weight == 3.0).all())
+
+
+def test_one_stage_resuming_a_split_run_keeps_the_head_it_trained(tmp_path):
+    """Two stages to one: tied, the stage named only the embedding, and the
+    head the last stage trained was replaced by stage 0's embedding (review,
+    2026-11-08)."""
+    from safetensors.torch import save_file
+
+    m = _tied_llama()
+    saved = tmp_path / "resume.safetensors"
+    save_file({"model.embed_tokens.weight": torch.full((64, 16), 1.0),
+               "lm_head.weight": torch.full((64, 16), 2.0)}, str(saved))
+    assert trainer.trained_apart(m, saved)
+    assert trainer.untie_head(m, keep_input=True)
+    trainer.load_weights(m, saved)
+    assert bool((m.lm_head.weight == 2.0).all())
+    assert bool((m.get_input_embeddings().weight == 1.0).all())
+    params = dict(m.named_parameters())
+    assert "lm_head.weight" in params and params["model.embed_tokens.weight"].numel() == 64 * 16
+
+
+def test_a_tied_checkpoint_does_not_untie_a_tied_stage(tmp_path):
+    from safetensors.torch import save_file
+
+    m = _tied_llama()
+    w = torch.full((64, 16), 1.0)
+    saved = tmp_path / "resume.safetensors"
+    save_file({"model.embed_tokens.weight": w}, str(saved))
+    assert not trainer.trained_apart(m, saved)
+    save_file({"model.embed_tokens.weight": w, "lm_head.weight": w.clone()}, str(saved))
+    assert not trainer.trained_apart(m, saved)
+
+
 def test_every_stage_refuses_a_non_finite_update():
     """Only the last stage used to skip a step with a NaN loss; the stages
     before it received the NaN gradient and applied it (T1)."""
@@ -1579,13 +1657,13 @@ def test_a_fully_masked_batch_is_nan_either_way(model):
 
 def test_recomputing_the_mlp_leaves_attention_alone(model):
     """Selective recomputation: the feed-forward half only."""
-    from daemon.models.boundary import recompute_mlp
+    from daemon.models.boundary import RECOMPUTED, recompute_mlp
 
     wrapped = recompute_mlp(model.layers, 0, 4)
     assert wrapped == 4
     for block in model.layers:
-        assert type(block.mlp).__name__ == "Recomputed"
-        assert type(block.self_attn).__name__ == "Attn", "attention was wrapped too"
+        assert getattr(block.mlp, RECOMPUTED, False)
+        assert not getattr(block.self_attn, RECOMPUTED, False), "attention was recomputed too"
 
 
 def test_wrapping_twice_does_not_nest(model):
@@ -1594,7 +1672,7 @@ def test_wrapping_twice_does_not_nest(model):
 
     recompute_mlp(model.layers, 0, 4)
     assert recompute_mlp(model.layers, 0, 4) == 0
-    assert type(model.layers[0].mlp.inner).__name__ == "Mlp"
+    assert type(model.layers[0].mlp).__name__ == "Mlp"
 
 
 def test_a_block_with_no_separable_mlp_is_skipped_not_refused(model):
@@ -1616,11 +1694,50 @@ def test_the_recomputed_mlp_still_produces_gradients(model):
     recompute_mlp(model.layers, 0, 1)
 
     x = torch.randn(2, 8)
-    out = model.layers[0].mlp.inner.down_proj(
-        model.layers[0].mlp.inner.up_proj(x)
-    )
+    out = model.layers[0].mlp.down_proj(model.layers[0].mlp.up_proj(x))
     out.sum().backward()
-    assert model.layers[0].mlp.inner.up_proj.lora_a.grad is not None
+    assert model.layers[0].mlp.up_proj.lora_a.grad is not None
+
+
+def test_recomputing_the_mlp_keeps_every_name_a_model_without_it_has(model):
+    """A wrapper put `.inner.` in every MLP name: the adapter, the pre-train
+    artefact and the verifier's copy named the MLPs by a path no model without
+    recomputation has, so half an adapter was dropped where it was loaded and
+    serving refused it (review, 2026-11-08)."""
+    from daemon.models.boundary import recompute_mlp
+
+    before = [n for n, _ in model.named_parameters()]
+    recompute_mlp(model.layers, 0, 4)
+    assert [n for n, _ in model.named_parameters()] == before
+
+
+def test_a_recomputed_forward_gives_the_same_output_and_gradients():
+    """Checkpointed in place: the same numbers forward and back."""
+    from daemon.models.boundary import recompute_mlp
+
+    class Gated(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up_proj = nn.Linear(8, 8, bias=False)
+            self.down_proj = nn.Linear(8, 8, bias=False)
+
+        def forward(self, x):
+            return self.down_proj(torch.relu(self.up_proj(x)))
+
+    torch.manual_seed(0)
+    plain = nn.ModuleList([nn.Module()])
+    plain[0].mlp = Gated()
+    again = nn.ModuleList([nn.Module()])
+    again[0].mlp = Gated()
+    again[0].mlp.load_state_dict(plain[0].mlp.state_dict())
+    assert recompute_mlp(again, 0, 1) == 1
+    x = torch.randn(3, 8, requires_grad=True)
+    a, b = plain[0].mlp(x), again[0].mlp(x)
+    assert torch.equal(a, b)
+    a.sum().backward()
+    ga = plain[0].mlp.up_proj.weight.grad.clone()
+    b.sum().backward()
+    assert torch.allclose(again[0].mlp.up_proj.weight.grad, ga)
 
 
 # ─────────────── commitments: two implementations of one thing ───────────────
@@ -2750,3 +2867,15 @@ def test_a_streamed_moe_stage_reads_a_checkpoint_of_one_tensor_per_expert(
     ids = torch.arange(40).remainder(128).unsqueeze(0)
     with torch.no_grad():
         assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
+
+
+def test_weight_decay_leaves_norms_biases_and_the_ends_alone():
+    """T9 asked for decay excluding norms, biases and embeddings; one group
+    over everything pulled every RMSNorm gain toward zero (review, 2026-11-08)."""
+    lin, norm, emb = nn.Linear(8, 8), nn.LayerNorm(8), nn.Embedding(16, 8)
+    trainable = [lin.weight, lin.bias, norm.weight, emb.weight]
+    groups = trainer.decay_groups(trainable, 0.1, {id(emb.weight)})
+    decayed = {id(p) for g in groups if g["weight_decay"] for p in g["params"]}
+    assert decayed == {id(lin.weight)}
+    assert sum(len(g["params"]) for g in groups) == 4
+    assert len(trainer.decay_groups(trainable, 0.0, set())) == 1
