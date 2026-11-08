@@ -1363,6 +1363,7 @@ class Dispatcher:
 
         before = set(job.progress.stages)
         was = job.resume_step
+        every = job.checkpoint_every
 
         # The resume point is set **before** the job becomes assignable, not
         # after. `plan()` makes it PLANNED, and workers poll every few seconds:
@@ -1414,8 +1415,11 @@ class Dispatcher:
         if after == before:
             # The solver put it back on the same machines, including the quiet
             # one. Nothing has changed, so restarting would only lose the steps
-            # since the checkpoint again, and again.
+            # since the checkpoint again, and again. Their trainers go on with
+            # the interval they were given, which a stage fetching its
+            # assignment again must be given too (T14b).
             job.resume_step = was
+            job.checkpoint_every = every
             job.state = JobState.RUNNING
             log.warning(
                 "recovery refused: the solver returned the same machines",

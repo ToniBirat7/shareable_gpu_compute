@@ -569,6 +569,26 @@ def test_a_replan_that_changes_nothing_leaves_the_job_recoverable():
     assert q.checkpoint_step(job) == RESUMES_AT, "freezing must not consume the shards"
 
 
+def test_a_recovery_back_onto_the_same_machines_keeps_their_checkpoint_interval(monkeypatch):
+    """The re-plan sizes the launch's interval, and a recovery the solver put
+    back on the same machines leaves their trainers running on the one they
+    were given. A stage fetching its assignment again got the new one, the
+    group's stages checkpointed on two intervals, and the two shards the
+    store keeps of each could share no step (review, 2026-11-08)."""
+    from daemon.scheduler.dispatch import DispatchReport
+
+    d, q, job, reg, ids, nodes = running(spare=0, checkpoint_at=40)
+    given = job.checkpoint_every
+
+    def resize(j, plan, readings):
+        j.checkpoint_every = given * 4
+
+    monkeypatch.setattr(q, "_size_checkpoints", resize)
+    assert d._recover(job, 300.0, DispatchReport(), "a stall") is False   # noqa: SLF001
+    assert job.state is JobState.RUNNING
+    assert job.checkpoint_every == given
+
+
 def test_a_restored_job_is_not_failed_before_its_machines_can_re_register():
     """Workers are never told the orchestrator restarted.
 
