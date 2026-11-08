@@ -19,6 +19,9 @@ const KINDS: [&str; 3] = ["cluster", "job_state", "job_progress"];
 /// died where nothing said so.
 const SILENT: Duration = Duration::from_secs(40);
 const RETRY: Duration = Duration::from_secs(5);
+/// The most a frame may hold before its blank line. The coordinator's are a
+/// few hundred bytes; a stream past this one is let go (U50).
+pub const FRAME_MAX: usize = 1 << 20;
 
 /// Take the whole frames out of `buf`, as (kind, data), leaving a partial one.
 pub fn frames(buf: &mut String) -> Vec<(String, String)> {
@@ -98,6 +101,9 @@ async fn follow(url: &str, http: &reqwest::Client, emit: &dyn Fn(&str, Value), o
                 emit("pool-event", json!({ "kind": kind, "data": data }));
             }
         }
+        if buf.len() > FRAME_MAX {
+            return;
+        }
     }
 }
 
@@ -146,6 +152,18 @@ mod tests {
         let kinds: Vec<_> = events.iter().map(|v| v["kind"].as_str().unwrap_or("")).collect();
         assert_eq!(kinds, ["cluster", "job_state"]);
         assert_eq!(events[1]["data"]["job_id"], "j");
+    }
+
+    #[test]
+    fn a_stream_that_never_ends_a_frame_is_let_go() {
+        // 2 MB with no blank line: held, it grew without end and every chunk
+        // searched all of it again (U50).
+        let body: &'static str = Box::leak("data: x".repeat(300_000).into_boxed_str());
+        let url = a_stream_that_goes_quiet(body);
+        let http = reqwest::Client::builder().read_timeout(Duration::from_secs(3)).build().unwrap();
+        let began = Instant::now();
+        tauri::async_runtime::block_on(follow(&url, &http, &|_: &str, _: Value| {}, &|| true));
+        assert!(began.elapsed() < Duration::from_secs(2), "held past {} bytes", super::FRAME_MAX);
     }
 
     #[test]
