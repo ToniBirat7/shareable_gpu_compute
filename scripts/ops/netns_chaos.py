@@ -255,6 +255,11 @@ class ChaosCluster:
             proc = self.procs.pop(name, None)
             if proc:
                 with contextlib.suppress(Exception):
+                    # A wrapper that forks (faketime) leaves its child running
+                    # when only it is killed, so one started in a session of its
+                    # own goes with its whole group.
+                    if os.getpgid(proc.pid) == proc.pid:
+                        os.killpg(proc.pid, signal.SIGKILL)
                     proc.send_signal(signal.SIGKILL)
                     proc.wait(timeout=2)
         if self.orch_proc:
@@ -1034,7 +1039,8 @@ def run_scenario_7_clock_skew(run_dir: Path) -> dict[str, bool]:
             "faketime", "+1 hour",
             str(WORKER_BIN), "agent",
         ]
-        proc_a = subprocess.Popen(cmd, env=env_a, stdout=log_file, stderr=subprocess.STDOUT, cwd=REPO)
+        proc_a = subprocess.Popen(cmd, env=env_a, stdout=log_file, stderr=subprocess.STDOUT, cwd=REPO,
+                                  start_new_session=True)
         cluster.procs["a"] = proc_a
 
         # Wait for worker a to register and heartbeat with skewed clock
