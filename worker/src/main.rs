@@ -4379,16 +4379,48 @@ fn carry_request(base: &str, node_id: &str, tier: u8, job_id: &str, inbox: &Path
         Ok(c) => c,
         Err(e) => return error!("  serve: {e}"),
     };
-    while !gone.load(Ordering::Relaxed) && !shutting_down() {
-        match c.next_request(job_id) {
+    carry_with(
+        || c.next_request(job_id),
+        |said| c.report_progress(job_id, said).map(|_| ()),
+        job_id,
+        inbox,
+        || gone.load(Ordering::Relaxed) || shutting_down(),
+        Duration::from_secs(5),
+    );
+}
+
+/// Ask for requests until one is in the trainer's inbox.
+///
+/// A request the coordinator handed over is this stage's: one that cannot be
+/// written to the inbox is answered as refused at once and the next asked for.
+/// Returning on the failure left the trainer waiting for a file that never
+/// came, so the stage asked for nothing again, and the client waited out its
+/// timeout (serving review, 2026-11-08). `pause` keeps a stage whose disk is
+/// failing from taking the queue from a group that can answer it.
+fn carry_with(
+    mut next: impl FnMut() -> Result<(Option<serde_json::Value>, String), String>,
+    mut tell: impl FnMut(&[serde_json::Value]) -> Result<(), String>,
+    job_id: &str,
+    inbox: &Path,
+    stop: impl Fn() -> bool,
+    pause: Duration,
+) {
+    while !stop() {
+        match next() {
             Ok((Some(req), _)) => {
                 let part = inbox.join("next.json.part");
                 let placed = std::fs::write(&part, req.to_string())
                     .and_then(|_| std::fs::rename(&part, inbox.join("next.json")));
-                if let Err(e) = placed {
-                    error!("  serve: cannot hand the trainer a request: {e}");
+                let Err(e) = placed else { return };
+                error!("  serve: cannot hand the trainer a request: {e}");
+                let said = serde_json::json!({
+                    "event": "answered", "job_id": job_id, "request": req["id"], "status": 503,
+                    "error": "the machine answering this model could not take the request; ask again",
+                });
+                if let Err(e) = tell(&[said]) {
+                    warn!("  serve: {e}");
                 }
-                return;
+                thread::sleep(pause);
             }
             // Cancelled or failed: the reporter's next keepalive stops the
             // trainer, and there is nothing more to ask for.
@@ -5925,6 +5957,42 @@ mod unfinished_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_cannot_reach_the_trainer_is_refused_and_the_next_asked_for() {
+        // The write failed, the supervisor gave up, and the trainer waited for
+        // a file that never came: the stage asked for nothing again, and the
+        // client waited out its timeout (serving review, 2026-11-08).
+        let inbox = std::env::temp_dir().join(format!("dscp-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&inbox);
+        let mut asked = 0;
+        let mut told: Vec<serde_json::Value> = Vec::new();
+        carry_with(
+            || {
+                asked += 1;
+                if asked == 2 {
+                    // The disk is back.
+                    std::fs::create_dir_all(&inbox).unwrap();
+                }
+                Ok((Some(serde_json::json!({"id": format!("r{asked}")})), "running".into()))
+            },
+            |said| {
+                told.extend_from_slice(said);
+                Ok(())
+            },
+            "j1",
+            &inbox,
+            || false,
+            Duration::ZERO,
+        );
+        assert_eq!(asked, 2);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0]["event"].as_str(), told[0]["request"].as_str()), (Some("answered"), Some("r1")));
+        assert_eq!(told[0]["status"], 503);
+        let got: serde_json::Value = serde_json::from_slice(&std::fs::read(inbox.join("next.json")).unwrap()).unwrap();
+        assert_eq!(got["id"], "r2");
+        std::fs::remove_dir_all(&inbox).unwrap();
+    }
 
     #[test]
     fn a_disk_too_small_for_the_runtime_says_so_with_the_app_s_free_space_button() {
