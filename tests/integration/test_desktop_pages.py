@@ -376,6 +376,26 @@ def test_the_dev_bridge_acts_for_the_window_and_not_for_any_page(desk: Desk) -> 
     assert httpx.get(f"{desk.url}__dev/settings", headers={"x-dscp-dev": "1"}).status_code == 200
 
 
+@pytest.mark.parametrize("reply", ['{"workers": null}', '{"workers": [{}], "jobs": [{}]}', '[]'])
+def test_a_reply_of_another_shape_leaves_the_window_standing(desk: Desk, tmp_path: Path, reply: str) -> None:
+    """A coordinator answering in a shape the pages do not expect must not
+    blank the window (U51): the side bar stays, and the page either draws
+    what it can or says it stopped, with a way to try again."""
+    script = tmp_path / "shape.js"
+    script.write_text(
+        "const real = window.fetch;"
+        "window.fetch = (u, o) => String(u).includes('/__dev/api/')"
+        f" ? Promise.resolve(new Response({json.dumps(reply)}, {{headers: {{'content-type': 'application/json'}}}}))"
+        " : real(u, o);")
+    expr = GO % (json.dumps("Pool"), json.dumps(["everyone, together"]), "[]")
+    expr = ("new Promise((r) => setTimeout(r, 6000)).then(() => " + expr + ")"
+            ".then(() => [!!document.querySelector('nav'), document.querySelector('main')?.innerText ?? ''])")
+    nav, main = json.loads(browse(desk.pool.work, desk.url,
+                                  ["Shared compute", "30000", "1100", expr, str(script)], timeout=90))
+    assert nav, "the side bar is gone"
+    assert main.strip(), "the page is blank"
+
+
 def test_a_press_that_fails_says_why_where_it_was_pressed(desk: Desk) -> None:
     """With the DSCP folder read-only, Pause did nothing and said nothing,
     and pairing read "Asking the pool…" for good (U16). Each says what it
