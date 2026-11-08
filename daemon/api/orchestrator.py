@@ -2948,6 +2948,13 @@ async def peer_share(
     dest = _shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
     if (held := _held(request, dest)) is not None:
         return {"held": held}
+    # A share sent again (a cut, a reply that outlived the client's timeout)
+    # is the one already taken. Written over and then removed as refused, it
+    # was the file the closer was stitching, and the step went to the hub
+    # (review, 2026-11-08).
+    taken = _jobs.peer_share_taken(job, node_id, outer_step)
+    if taken is not None:
+        return {"accepted": True, "outer_step": outer_step, "closed": taken, "path": "peer"}
     try:
         size = await _stream_to_file(request, dest, MAX_ADAPTER_BYTES)
     except _TooLarge as exc:

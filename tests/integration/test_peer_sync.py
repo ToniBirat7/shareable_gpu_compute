@@ -300,3 +300,91 @@ async def test_after_a_missing_group_times_out_the_survivors_all_count(client, t
     assert answers[-1]["groups"] == survivors
     mean = sum(values[g] for g in survivors) / len(survivors)
     assert await global_value(client, jid, node, 1) == {mean}
+
+
+async def test_a_member_that_goes_to_the_hub_takes_the_step_there_for_everyone(client, tmp_path):
+    """Its manifest refused (a 401 after a takeover, a cut), a member uploads
+    to the hub. The peers kept waiting on a plan while the hub's deadline ran
+    from that upload, and the step closed over that group alone (review,
+    2026-11-08)."""
+    job, groups = await peer_job(client, tmp_path)
+    jid = job["job_id"]
+    values = {g: float(1 + g) for g in groups}
+    await hub_step(client, jid, groups, 0, values)
+    own = files(tmp_path, groups, 1, values)
+    last = max(groups)
+    members = {n for n, _ in groups[last]}
+    await send_manifests(client, jid, {n: p for n, p in own.items() if n not in members}, 1)
+    for node, layers in groups[last]:
+        assert (await upload(client, jid, node, 1, values[last], layers)).status_code == 200
+    first = next(n for n in own if n not in members)
+    r = await client.get(f"/api/v1/jobs/{jid}/sync/1/plan", params={"node_id": first})
+    assert r.status_code == 200 and r.json()["path"] == "hub", r.text
+    await hub_step(client, jid, {g: s for g, s in groups.items() if g != last}, 1, values)
+    mean = sum(values.values()) / len(values)
+    assert await global_value(client, jid, first, 1) == {mean}
+
+
+async def test_a_wake_forgets_the_exchange_from_before_the_sleep(client, tmp_path):
+    """Kept, it held `sync_open` true and, hours old, closed the morning's
+    step over whichever group got there first (review, 2026-11-08)."""
+    from daemon.api import orchestrator
+
+    job, groups = await peer_job(client, tmp_path)
+    jid = job["job_id"]
+    values = {g: 1.0 for g in groups}
+    await hub_step(client, jid, groups, 0, values)
+    own = files(tmp_path, groups, 1, values)
+    await send_manifests(client, jid, dict(list(own.items())[:1]), 1)
+    held = orchestrator._jobs.get(jid)
+    assert held.peer_steps
+    orchestrator._jobs.forget_open_sync(held)
+    assert held.peer_steps == {}
+    assert not orchestrator._jobs.sync_open(held)
+
+
+async def test_a_step_that_falls_back_leaves_no_share_behind(client, tmp_path):
+    from daemon.api import orchestrator
+
+    job, groups = await peer_job(client, tmp_path)
+    jid = job["job_id"]
+    values = {g: float(1 + g) for g in groups}
+    await hub_step(client, jid, groups, 0, values)
+    own = files(tmp_path, groups, 1, values)
+    await send_manifests(client, jid, own, 1)
+    views = await plans(client, jid, list(own), 1)
+    first = next(iter(views))
+    await exchange(client, jid, own, {first: views[first]}, 1, tmp_path)
+    shares = list(orchestrator._jobs.get(jid).peer_steps[1].shares.values())
+    assert shares and all(p.exists() for p in shares)
+    await client.post(f"/api/v1/jobs/{jid}/sync/1/fallback",
+                      params={"node_id": list(own)[-1]}, json={"reason": "peer timed out"})
+    assert not [p for p in shares if p.exists()]
+
+
+async def test_a_share_sent_again_leaves_the_one_taken_alone(client, tmp_path):
+    """Written over and then removed as refused, it was the file the closer
+    was stitching, and a finished exchange went to the hub (review,
+    2026-11-08)."""
+    from daemon.api import orchestrator
+
+    job, groups = await peer_job(client, tmp_path)
+    jid = job["job_id"]
+    values = {g: float(1 + g) for g in groups}
+    await hub_step(client, jid, groups, 0, values)
+    own = files(tmp_path, groups, 1, values)
+    await send_manifests(client, jid, own, 1)
+    views = await plans(client, jid, list(own), 1)
+    first = next(iter(views))
+    await exchange(client, jid, own, {first: views[first]}, 1, tmp_path)
+    taken = orchestrator._jobs.get(jid).peer_steps[1].shares[first]
+    before = taken.read_bytes()
+    r = await client.post(f"/api/v1/jobs/{jid}/sync/1/share", params={"node_id": first},
+                          content=b"\0" * 64)
+    assert r.status_code == 200 and r.json()["closed"] is False, r.text
+    assert taken.read_bytes() == before
+    answers = await exchange(client, jid, own, {n: v for n, v in views.items() if n != first}, 1, tmp_path)
+    assert answers[-1]["closed"] is True
+    r = await client.post(f"/api/v1/jobs/{jid}/sync/1/share", params={"node_id": first},
+                          content=before)
+    assert r.status_code == 200 and r.json()["closed"] is True, r.text

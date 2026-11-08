@@ -3654,6 +3654,7 @@ class JobQueue:
         """
         if self.store is not None:
             self.store.clear_adapters(job.job_id)
+        self._forget_peer_steps(job)
 
     @guarded
     def resume_checkpoint(
@@ -4754,6 +4755,13 @@ class JobQueue:
         )
         if outer_step == current:
             job.sync_arrived[node_id] = now
+            # A member that went to the hub (its manifest refused, a cut) takes
+            # the step there for everyone: left open, the peers waited on a
+            # plan while the hub's deadline ran from this upload, and the step
+            # closed over this group alone (review, 2026-11-08).
+            ps = job.peer_steps.get(outer_step)
+            if ps is not None:
+                self._peer_to_hub(job, outer_step, ps, f"{node_id} sent its weights to the hub")
         weighs = size if size >= 0 else len(blob)
         if weighs > 0:
             self._sync_sizes.setdefault(job.job_id, {})[node_id] = weighs
@@ -4920,6 +4928,7 @@ class JobQueue:
             for r in self.store.adapter_meta(job.job_id, kind="sync"):
                 self.store.drop_adapter(job.job_id, r["node_id"], kind="sync")
         job.sync_arrived.clear()
+        self._forget_peer_steps(job)
 
     @guarded
     def sync_open(self, job: Job) -> bool:
@@ -5072,8 +5081,37 @@ class JobQueue:
         if ps.hub or ps.closed:
             return
         ps.hub = why
+        # Nobody stitches a step that fell back, and only a close removed them.
+        self._drop_shares(ps)
         log.warning("a peer outer sync fell back to the hub", job_id=job.job_id,
                     outer_step=outer_step, reason=why)
+
+    @guarded
+    def _drop_shares(self, ps: peer_sync.PeerStep) -> None:
+        for share in ps.shares.values():
+            share.unlink(missing_ok=True)
+        ps.shares.clear()
+
+    @guarded
+    def _forget_peer_steps(self, job: Job) -> None:
+        """Every exchange still open, and its shares: one from before a sleep or
+        a recovery kept `sync_open` true from the first second and, its `began`
+        hours old, fell back at once and closed the morning's step over
+        whichever group got there first (review, 2026-11-08). A closed one is
+        its closer's to clean up."""
+        for ps in job.peer_steps.values():
+            if not ps.closed:
+                self._drop_shares(ps)
+        job.peer_steps.clear()
+
+    @guarded
+    def peer_share_taken(self, job: Job, node_id: str, outer_step: int) -> bool | None:
+        """Whether the step closed, when this owner's share is already in; None
+        when it is not."""
+        ps = job.peer_steps.get(outer_step)
+        if ps is None or node_id not in ps.shares:
+            return None
+        return ps.closed
 
     @guarded
     def peer_share(
