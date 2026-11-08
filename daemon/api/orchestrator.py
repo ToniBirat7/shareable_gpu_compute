@@ -3019,6 +3019,9 @@ def download_resume(
     # rest of this route: any enrolled worker may fetch a checkpoint.
     on_disk = (_jobs.own_moments_path(job, node_id, step) if kind == "optimizer" else None) \
         or _jobs.resume_checkpoint_path(job, kind, step)
+    # Not the step it resumes at: its own shard from the step before is.
+    if step is not None and node_id and (on_disk is None or on_disk[1] != step):
+        on_disk = _jobs.own_checkpoint_path(job, node_id, kind, step) or on_disk
     if on_disk is not None and on_disk[0].exists():
         headers = {
             "content-disposition": f'attachment; filename="resume.{kind}.safetensors"',

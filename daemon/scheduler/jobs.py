@@ -3682,6 +3682,26 @@ class JobQueue:
         return self._held_by(job, node_id)
 
     @guarded
+    def own_checkpoint_path(
+        self, job: Job, node_id: str, kind: str, step: int
+    ) -> tuple[Path, int] | None:
+        """This stage's own shard of `kind` written at `step - 1`, or None.
+
+        What a resume at `step` is, for a stage still in the plan that wrote
+        it (a re-plan clears every shard). The job has one resume file, so a
+        freeze for one group, a rollback or a rejoin, replaced the one another
+        group's stages were about to fetch, and they resumed on the other's
+        weights from an earlier step (review, 2026-11-08). For where the job's
+        own answer does not carry the step asked for.
+        """
+        if self.store is None or not node_id or step <= 0:
+            return None
+        for r in self.store.adapter_history(job.job_id, kind).get(node_id, []):
+            if int(r["step"]) == step - 1 and r["path"] and Path(r["path"]).exists():
+                return Path(r["path"]), step
+        return None
+
+    @guarded
     def own_moments_path(
         self, job: Job, node_id: str, at_most: int | None = None
     ) -> tuple[Path, int] | None:

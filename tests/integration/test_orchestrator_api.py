@@ -1398,6 +1398,35 @@ async def test_a_stage_asking_again_mid_run_resumes_at_its_group_checkpoint(clie
     assert rest.headers["x-dscp-sha256"] == r.headers["x-dscp-sha256"]
 
 
+async def test_a_stage_resuming_is_served_its_own_checkpoint_not_the_job_s_last_freeze(
+    client, tmp_path,
+):
+    """A job has one resume file, so a freeze for one group (a rollback, a
+    rejoin) replaced the one another group's stages were about to fetch, and
+    they resumed at 60 on the other's weights from 40 (review, 2026-11-08).
+    A stage resuming at `s` within its plan is its own shard at `s - 1`."""
+    from daemon.api import orchestrator
+    from daemon.models.adapter import Tensor, write
+
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node, layers = next(iter(spans.items()))
+    own = write([
+        Tensor(name=f"base_model.model.model.layers.{i}.self_attn.q_proj.lora_{ab}.weight",
+               dtype="F32", shape=(2, 4), data=b"\x05" * 32)
+        for i in layers for ab in ("A", "B")
+    ])
+    r = await client.post(f"/api/v1/jobs/{job_id}/adapter",
+                          params={"node_id": node, "rank": 8, "alpha": 16, "step": 59}, content=own)
+    assert r.status_code == 200
+    orchestrator._jobs.store.put_resume(job_id, lora_shard(range(SPLIT_LAYERS)), 40, 0.0)
+
+    r = await client.get(f"/api/v1/jobs/{job_id}/resume",
+                         params={"kind": "adapter", "step": 60, "node_id": node})
+    assert r.status_code == 200, r.text
+    assert r.headers["x-dscp-step"] == "60"
+    assert b"\x05" * 32 in r.content
+
+
 async def test_the_stages_shards_become_one_downloadable_adapter(client, tmp_path):
     job_id, spans = await planned_with_store(client, tmp_path)
     for node, layers in spans.items():
