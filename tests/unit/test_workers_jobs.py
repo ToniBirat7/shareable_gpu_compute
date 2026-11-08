@@ -1250,6 +1250,28 @@ def test_a_stage_asking_again_resumes_from_its_own_group_not_the_one_ahead(tmp_p
     assert queue.resume_checkpoint(job, at_most=40)[1] == 40
 
 
+def test_a_group_admitted_at_a_boundary_the_sync_has_since_passed_resumes_from_it(tmp_path):
+    """`netns_pilot` (2026-11-08): a machine admitted at 310 stood aside and
+    asked after outer step 32 closed. `/resume?step=310` fell back to the
+    frozen point from 220, served as 310, and no moments went with it,
+    while the weights of 310 were kept beside the sync (`keep_step_weights`)."""
+    queue, job, shard = two_group_job(tmp_path)
+    job.sync_every = 10
+    for o, fill in ((31, b"a"), (32, b"b")):
+        if o == 32:
+            queue.store.keep_step_weights(job.job_id, 31)
+        queue.store.put_sync(job.job_id, outer_step=o, weights=fill * 64, momentum=b"m" * 16,
+                             drift=0.0, groups=[0, 1], at=0.0)
+    f = tmp_path / "g1s0-219.optim.safetensors"
+    f.write_bytes(shard([0, 1]))
+    queue.record_adapter(job, "g1s0", rank=8, alpha=16, targets="q", step=219,
+                         kind="optimizer", path=str(f), size=f.stat().st_size)
+    got = queue.resume_checkpoint_path(job, "adapter", 310)
+    assert got is not None and got[1] == 310 and got[0].read_bytes() == b"a" * 64
+    own = queue.own_moments_path(job, "g1s0", 310)
+    assert own is not None and own[0] == f
+
+
 def test_one_group_still_needs_every_stage(tmp_path):
     """The G=1 path is unchanged: there is no other group to fall back to."""
     from daemon.models.adapter import AdapterError

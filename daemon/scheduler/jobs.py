@@ -3712,6 +3712,16 @@ class JobQueue:
                 at = int(state["outer_step"]) * job.sync_every
                 if (frozen is None or at >= frozen[1]) and (at_most is None or at <= at_most):
                     return paths[0], at
+            # A boundary the sync has since passed, where its weights were
+            # kept: a machine admitted at 310 that asked after the next close
+            # was served the frozen point from 220 as 310 (`netns_pilot`,
+            # 2026-11-08).
+            if at_most is not None and at_most > 0 and at_most % job.sync_every == 0 and (
+                frozen is None or at_most > frozen[1]
+            ):
+                kept = self.store.step_weights(job.job_id, at_most // job.sync_every)
+                if kept is not None:
+                    return kept, at_most
         return frozen
 
     @guarded
@@ -3771,7 +3781,10 @@ class JobQueue:
             return None
         at = int(meta["outer_step"]) * job.sync_every
         if weights[1] != at:
-            return None
+            # Or the kept weights of a boundary the sync has since passed.
+            if weights[0] != self.store.step_weights(job.job_id, weights[1] // job.sync_every):
+                return None
+            at = weights[1]
         rows = self.store.adapter_history(job.job_id, "optimizer").get(node_id, [])
         kept = self.store.kept_moments(job.job_id, node_id)
         held = [r for r in [*rows, *([kept] if kept else [])]
