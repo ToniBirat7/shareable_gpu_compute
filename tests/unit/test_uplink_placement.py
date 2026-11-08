@@ -219,6 +219,28 @@ def test_a_slow_group_on_its_last_miss_is_dropped_for_its_link(tmp_path, caplog)
     assert why[0].startswith("lab1 sends the coordinator") and "MB/s" in why[0], why
 
 
+def test_a_slow_group_is_kept_when_the_only_fast_one_leaves_at_the_same_close(tmp_path):
+    """The slow-sync drop counted a group the missed-syncs drop removes in
+    the next statement as the one that remains, so a slow group that
+    arrived and a fast group at its last miss both went, and the job was
+    left with none (review of 30a8eccb, 2026-11-08)."""
+    q, job, reg = running(tmp_path)
+    timed(reg, "lab0", SLOW_MB_S)
+    gid = q.group_of(job, "lab1")
+    job.group_missed_syncs[gid] = job.max_missed_syncs - 1
+    lab0 = q.stage_held(job, "lab0")
+    accept_sync(q, job, "lab0", weights(range(lab0.layer_start, lab0.layer_end)), 0,
+                at=CLOCK + 120.0)
+    # Past the step's deadline: the close goes over whoever arrived.
+    from daemon.scheduler.jobs import close_stalled_sync
+
+    closed = close_stalled_sync(q, job, 0, at=CLOCK + 100_000.0)
+
+    assert closed["closed"] and closed["dropped_groups"] == [gid]
+    # The slow group is the job now; lab1, still here, may come back as a new one.
+    assert "lab0" in nodes(job)
+
+
 def test_groups_that_are_all_slow_keep_each_other(tmp_path):
     """Each sends over its own link at once: nobody waits on anybody."""
     q, job, reg = running(tmp_path)

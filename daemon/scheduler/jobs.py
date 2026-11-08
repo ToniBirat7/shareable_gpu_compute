@@ -3051,7 +3051,7 @@ class JobQueue:
         }
 
     @guarded
-    def _drop_slow_groups(self, job: Job) -> None:
+    def _drop_slow_groups(self, job: Job, leaving: frozenset[int] = frozenset()) -> None:
         """Drop each group holding a stage too slow to sync, while a group without one remains.
 
         At a close, where the measurement is new and a group leaves at a
@@ -3059,16 +3059,21 @@ class JobQueue:
         and `_fast_enough` keeps them out of the admission that follows. Only
         while a group with no slow stage remains: groups that are all slow
         send their shares at once, each over its own link, and hold nobody up.
+        `leaving` are dropped for their misses at this close: they do not
+        remain, so a slow group is kept if they were the only fast ones (the
+        job was left with none), and a slow one of them goes for its link.
         """
         if job.plan is None:
             return
         slow = self._too_slow_to_sync(job, job.plan)
-        by_group = self.groups(job)
-        if not slow or all(any(n in slow for n in nodes) for nodes in by_group.values()):
+        if not slow:
             return
+        by_group = self.groups(job)
+        fast_stays = any(gid not in leaving and not any(n in slow for n in nodes)
+                         for gid, nodes in by_group.items())
         for gid, nodes in by_group.items():
             held = [n for n in nodes if n in slow]
-            if not held:
+            if not held or (gid not in leaving and not fast_stays):
                 continue
             why = "; ".join(slow[n].said(n) for n in held)
             audit().warning("group dropped for a slow sync", job_id=job.job_id,
@@ -5234,11 +5239,12 @@ class JobQueue:
         # misses: a slow machine misses because it is slow, and its last miss
         # and its timing come together; dropped for the misses, the job said
         # so where it could name the link (netns_chaos 12, 2026-11-08).
-        self._drop_slow_groups(job)
+        leaving = frozenset(gid for gid in dropped
+                            if job.group_missed_syncs.get(gid, 0) >= job.max_missed_syncs)
+        self._drop_slow_groups(job, leaving)
         # Then groups that have missed N consecutive outer steps (Sprint D).
-        for gid in dropped:
-            if job.group_missed_syncs.get(gid, 0) >= job.max_missed_syncs:
-                self.drop_group(job, gid)
+        for gid in sorted(leaving):
+            self.drop_group(job, gid)
 
         # Elastic group admission at the sync boundary (D17).
         #
