@@ -1880,6 +1880,10 @@ class JobQueue:
             raise NotJobMemberError(f"{node_id} was not a member of job {job_id}")
         if job.state is not JobState.DONE:
             raise JobNotDoneError(f"job {job_id} is in state {job.state}, must be done to record eval")
+        if job.evaluator != node_id:
+            # As `report_eval_failure`: any member wrote the job's evaluation,
+            # and could again after the real one (input review, 2026-11-09).
+            raise NotJobMemberError(f"{node_id} is not the designated evaluator for job {job_id}")
 
         benchmarks = benchmarks or {}
         accuracy: float | None = None

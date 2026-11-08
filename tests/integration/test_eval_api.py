@@ -124,6 +124,7 @@ async def test_submit_and_get_job_eval(client):
 
     # 4. Member worker on DONE job succeeds with 200 OK
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
     r_post = await client.post(
         f"/api/v1/jobs/{job_id}/eval",
         json=payload,
@@ -159,6 +160,7 @@ async def test_eval_degraded_problem_code(client):
     assert job is not None
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
 
     # Accuracy 0.10 is below chance minus 2 standard errors (threshold ~= 0.163 on 100 items)
     payload = {
@@ -197,6 +199,7 @@ async def test_eval_diverged_problem_code(client):
     assert job is not None
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
 
     # Catastrophic divergence: loss > 50.0 or perplexity > 10000.0
     payload = {
@@ -228,6 +231,7 @@ async def test_eval_payload_bounds_rejected(client):
     assert job is not None
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
 
     # 1. Negative count rejected with 422
     r1 = await client.post(
@@ -287,6 +291,7 @@ async def test_eval_diverged_flag_and_large_loss(client):
     assert job is not None
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
 
     # Worker reports diverged: true with null losses
     r_div = await client.post(
@@ -334,7 +339,9 @@ async def test_eval_diverged_flag_and_large_loss(client):
     )
     assert r_inf_ppl.status_code == 422
 
-    # Worker reports large loss (e.g. 20000.0 or 1e6) without 422 validation failure
+    # Worker reports large loss (e.g. 20000.0 or 1e6) without 422 validation failure.
+    # A result clears the evaluator, so a second run is designated again.
+    job.evaluator = "node-1"
     r_large = await client.post(
         f"/api/v1/jobs/{job_id}/eval",
         json={
@@ -613,6 +620,7 @@ async def test_post_training_eval_is_unmetered(client):
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.progress.stages["node-1"].state = "done"
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
 
     # Meter before evaluation
     entries_before = meter(job, at=time.time())
@@ -655,6 +663,7 @@ async def test_an_evaluation_result_is_published(client, monkeypatch):
     assert job is not None
     job.progress.track("node-1", group_id=0, stage_index=0)
     job.state = JobState.DONE
+    job.evaluator = "node-1"  # as `_init_job_eval` designates one
     monkeypatch.setattr(orchestrator.events, "hub", lambda: Hub())
     r = await client.post(f"/api/v1/jobs/{job_id}/eval", json={
         "node_id": "node-1", "eval_loss": 2.0, "perplexity": 7.4},
@@ -778,3 +787,26 @@ async def test_evaluator_excluded_from_job_planning(client):
 
 
 
+
+
+async def test_only_the_designated_evaluator_writes_the_evaluation(client):
+    """Any member wrote a finished job's evaluation, and could again after the
+    real one; `/eval/failed` was already the evaluator's (input review,
+    2026-11-09)."""
+    from daemon.api.orchestrator import _jobs
+    from daemon.scheduler.jobs import JobState, NotJobMemberError
+
+    await register_worker(client, "node-1")
+    job_id = await submit_test_job(client)
+    job = _jobs.get(job_id)
+    job.progress.track("node-1", group_id=0, stage_index=0)
+    job.progress.track("node-2", group_id=0, stage_index=1)
+    job.state = JobState.DONE
+    job.evaluator = "node-1"
+    with pytest.raises(NotJobMemberError, match="designated evaluator"):
+        _jobs.record_eval(job_id, "node-2", eval_loss=0.01, perplexity=1.01)
+    _jobs.record_eval(job_id, "node-1", eval_loss=2.0, perplexity=7.39)
+    assert job.eval_loss == 2.0
+    with pytest.raises(NotJobMemberError):
+        _jobs.record_eval(job_id, "node-2", eval_loss=0.01, perplexity=1.01)
+    assert job.eval_loss == 2.0
