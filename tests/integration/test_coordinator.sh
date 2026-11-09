@@ -617,7 +617,10 @@ fi
 # While the coordinator is away the machine says so, in the catalogue's words
 # (`daemon/problems.json`), in its status file and under `dscp status`; when it
 # is back the sentence is gone. One heartbeat is how long that takes to notice.
-wrong() { python3 -c 'import json,sys; print(" ".join(p["code"] for p in json.load(open(sys.argv[1])).get("problems", [])))' "$WORK/home2/status.json" 2>/dev/null; }
+# `disk-low` is left out: it says how full the disk running this test is, and
+# under 5 GB free it joined every list below and failed checks that had
+# nothing to do with it (verify.sh at 3.8 GB free, 2026-11-09).
+wrong() { python3 -c 'import json,sys; print(" ".join(p["code"] for p in json.load(open(sys.argv[1])).get("problems", []) if p["code"] != "disk-low"))' "$WORK/home2/status.json" 2>/dev/null; }
 stop
 said=0
 for _ in $(seq 1 50); do [ "$(wrong)" = pool-unreachable ] && { said=1; break; }; sleep 1; done

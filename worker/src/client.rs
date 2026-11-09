@@ -254,6 +254,11 @@ pub struct Reply {
 /// it (W27). Not a state the pool has; one this client names.
 pub const NOT_A_STAGE: &str = "not-a-stage";
 
+/// The same, when the pool says this machine was placed again in the job
+/// (D102): only a coordinator holding the new plan says that, so it is not the
+/// answer of one mid-restart, and one is enough to stop the old trainer (D104).
+pub const PLACED_AGAIN: &str = "placed-again";
+
 /// "This group was not rewound." Not zero: zero is a real step, and the whole
 /// run is exactly what rewinding to it throws away.
 pub const NO_RESTART: i64 = -1;
@@ -2073,7 +2078,8 @@ impl Client {
             // An answer, not a failure: the pool went on without this stage,
             // and nothing it computes from here counts (W27).
             if status == reqwest::StatusCode::CONFLICT && said.contains("holds no stage") {
-                return Ok(Reply { state: NOT_A_STAGE.into(), restart_at: NO_RESTART, dropped: Vec::new() });
+                let state = if said.contains("placed again") { PLACED_AGAIN } else { NOT_A_STAGE };
+                return Ok(Reply { state: state.into(), restart_at: NO_RESTART, dropped: Vec::new() });
             }
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 WAKE.forgotten();
@@ -3618,6 +3624,18 @@ mod corpus_tests {
         let got = c.report_progress("j1", &[]).expect("an answer, not a failure");
         assert_eq!(got.state, NOT_A_STAGE);
         assert!(c.report_progress("j1", &[]).is_err(), "any other refusal is still one");
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_stage_placed_again_is_told_so_apart_from_one_the_pool_forgot() {
+        let (c, served) = orchestrator(vec![reply(
+            "409 Conflict",
+            "content-type: application/json\r\n",
+            br#"{"detail":"lab0 holds no stage of job j1: it was placed again; ask for the new one"}"#,
+        )]);
+        let got = c.report_progress("j1", &[]).expect("an answer, not a failure");
+        assert_eq!(got.state, PLACED_AGAIN);
         served.join().unwrap();
     }
 
