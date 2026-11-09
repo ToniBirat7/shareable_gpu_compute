@@ -1317,6 +1317,30 @@ pub fn follow(base: &str) -> bool {
     true
 }
 
+/// Where a model fetch reaches the pool's mirror, and the pool it must be (D106).
+///
+/// The fetcher is a Python process, so it is told: the address, over the cable
+/// when one joins this machine to the coordinator, as `heavy` sends a
+/// checkpoint, and the pool's id, which it checks the certificate against as
+/// `pin.rs` does. A joined machine knows its pool from its join file, never
+/// from `DSCP_ORCHESTRATOR`, and fetched every model from the Hub until this.
+pub fn mirror_root(base: &str) -> (String, String) {
+    let (moved, now) = followed();
+    let base = if moved > 0 && !now.is_empty() { now } else { base.to_string() };
+    let cable = BULK.read().ok().and_then(|b| b.as_ref().map(|(sa, _)| *sa));
+    (mirror_url(&base, cable), pinned())
+}
+
+/// The cable's address in place of the pool's when it is IPv4: a link-local
+/// IPv6 address needs a zone, which a URL cannot carry.
+fn mirror_url(base: &str, cable: Option<SocketAddr>) -> String {
+    let base = base.trim_end_matches('/');
+    match cable {
+        Some(SocketAddr::V4(v4)) => format!("{}://{v4}", base.split("://").next().unwrap_or("http")),
+        _ => base.to_string(),
+    }
+}
+
 /// A client builder for talking to the pool: pinned to it when there is a pin.
 pub(crate) fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
     let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
@@ -3973,6 +3997,17 @@ mod corpus_tests {
         let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
         assert!(err.contains("416"), "{err}");
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_model_is_fetched_over_the_cable_when_there_is_one() {
+        let v4: SocketAddr = "169.254.110.128:47616".parse().unwrap();
+        let v6: SocketAddr = "[fe80::1]:47616".parse().unwrap();
+        let base = "https://100.121.115.47:47616/";
+        assert_eq!(mirror_url(base, Some(v4)), "https://169.254.110.128:47616");
+        assert_eq!(mirror_url(base, Some(v6)), "https://100.121.115.47:47616");
+        assert_eq!(mirror_url(base, None), "https://100.121.115.47:47616");
+        assert_eq!(mirror_url("http://lab0:47615", Some(v4)), "http://169.254.110.128:47616");
     }
 
     #[test]

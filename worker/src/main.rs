@@ -969,7 +969,7 @@ fn report_guards(tier: u8) {
 /// The repository id is the model name unless `DSCP_MODEL_REPO` says otherwise.
 /// A job names `Qwen3-4B`; the Hub calls it `Qwen/Qwen3-4B`, and the mapping is
 /// a deployment's business rather than a job's.
-fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), String> {
+fn fetch_model(model_name: &str, model_dir: &std::path::Path, base: &str) -> Result<(), String> {
     let py = python_path();
     if !py.exists() {
         return Err(format!("no runtime at {}; run `dscp provision` first", py.display()));
@@ -993,12 +993,17 @@ fn fetch_model(model_name: &str, model_dir: &std::path::Path) -> Result<(), Stri
     // Hub's paths - and the token goes with it because the mirror requires an
     // enrolled worker on a pool that has a secret.
     //
-    // Derived from the orchestrator's own address rather than configured
-    // separately: a mirror that has to be pointed at by hand is one that will
-    // be pointed at by nobody, and every worker already knows this URL.
+    // Derived from the pool's own address rather than configured separately:
+    // a mirror that has to be pointed at by hand is one that will be pointed
+    // at by nobody, and every worker already knows this URL. From the address
+    // this agent found its pool at, which for a machine that joined is its
+    // join file and not `DSCP_ORCHESTRATOR` (D106), with the pool's id so the
+    // fetcher checks it is talking to that pool.
     if std::env::var("DSCP_MODEL_MIRROR").is_err() {
-        if let Ok(base) = std::env::var("DSCP_ORCHESTRATOR") {
-            cmd.env("DSCP_MODEL_MIRROR", format!("{}/mirror", base.trim_end_matches('/')));
+        let (root, pool) = client::mirror_root(base);
+        cmd.env("DSCP_MODEL_MIRROR", format!("{root}/mirror"));
+        if !pool.is_empty() {
+            cmd.env("DSCP_MIRROR_POOL", pool);
         }
     }
     let token = client::token();
@@ -3780,7 +3785,7 @@ fn launch_eval(
     let model_dir = local_model_dir(&e.model_name);
     if !model_dir.exists() {
         eprintln!("  no weights at {}; fetching", model_dir.display());
-        fetch_model(&e.model_name, &model_dir)?;
+        fetch_model(&e.model_name, &model_dir, base)?;
     }
 
     let adapters_dir = home().join("adapters");
@@ -3958,7 +3963,7 @@ fn trainer_command(
         // doing it by hand on every machine - the reason a job could be planned
         // onto a laptop that had no way to run it.
         eprintln!("  no weights at {}; fetching", model_dir.display());
-        fetch_model(&a.model_name, &model_dir)?;
+        fetch_model(&a.model_name, &model_dir, base)?;
     }
 
     let mut cmd = Command::new(&py);

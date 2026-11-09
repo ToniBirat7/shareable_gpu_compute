@@ -41,6 +41,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -166,6 +167,71 @@ def _wait_for(resp_headers: Any, default: int = MIRROR_RETRY_S) -> int:
     return max(1, min(want, MIRROR_RETRY_MAX_S))
 
 
+def _pool_of(der: bytes) -> str:
+    """The id of the pool a certificate is for: the hash of its Ed25519 key,
+    as `worker/src/pin.rs` names it. Empty for a certificate for any other
+    kind of key, which no pool has."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from daemon.models.identity import device_id
+
+    key = x509.load_der_x509_certificate(der).public_key()
+    return device_id(key.public_bytes_raw()) if isinstance(key, Ed25519PublicKey) else ""
+
+
+class _PoolHandler(urllib.request.HTTPSHandler):
+    """HTTPS to the pool's mirror checked against the pool's own key (D106).
+
+    A machine that joined holds the pool's id, not a certificate an authority
+    signed, so the mirror's certificate is checked the way the supervisor
+    checks the coordinator's (4.15): by the key it is for. After the handshake,
+    which proves the far end holds that key, and before the request, which
+    carries the pool's token. Any other host is verified as usual.
+    """
+
+    def __init__(self, netloc: str, pool_id: str) -> None:
+        import http.client
+        import ssl
+
+        trusting = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        trusting.check_hostname = False
+        trusting.verify_mode = ssl.CERT_NONE
+        super().__init__(context=trusting)
+        self.netloc = netloc
+
+        class Pinned(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                super().connect()
+                der = self.sock.getpeercert(binary_form=True)
+                if not der or _pool_of(der) != pool_id:
+                    self.sock.close()
+                    raise ssl.SSLError(
+                        f"{self.host} is a different pool from the one this machine joined")
+
+        self.pinned = Pinned
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        import http.client
+        import ssl
+
+        if req.host != self.netloc:
+            return self.do_open(http.client.HTTPSConnection, req,
+                                context=ssl.create_default_context())
+        return self.do_open(self.pinned, req, context=self._context)  # type: ignore[attr-defined]
+
+
+def _urlopen(request: urllib.request.Request, timeout: int) -> Any:
+    """`urlopen`, pinned to the pool's key for the pool's mirror when this
+    machine joined one (`DSCP_MIRROR_POOL`, set by the supervisor)."""
+    pool_id = os.environ.get("DSCP_MIRROR_POOL", "")
+    mirror = urllib.parse.urlsplit(os.environ.get("DSCP_MODEL_MIRROR", ""))
+    if not pool_id or mirror.scheme != "https":
+        return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310
+    opener = urllib.request.build_opener(_PoolHandler(mirror.netloc, pool_id))
+    return opener.open(request, timeout=timeout)
+
+
 def _open(request: urllib.request.Request, timeout: int = TIMEOUT_S) -> Any:
     """Open a request, waiting out a mirror that is still fetching the file.
 
@@ -177,7 +243,7 @@ def _open(request: urllib.request.Request, timeout: int = TIMEOUT_S) -> Any:
     deadline = time.monotonic() + MIRROR_WAIT_S
     while True:
         try:
-            return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310
+            return _urlopen(request, timeout)
         except urllib.error.HTTPError as exc:
             if exc.code != 503 or time.monotonic() >= deadline:
                 raise
