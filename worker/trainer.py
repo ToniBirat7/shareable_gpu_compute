@@ -2097,6 +2097,32 @@ def carried(up: Any, down: Any) -> dict[str, int]:
             "bytes_received": sum(c.bytes_received for c in links)}
 
 
+class PassReporter:
+    """What a generating stage calls after each pass: a `step` every
+    `GENERATE_REPORT_EVERY` passes, and after any pass that ends
+    `REPORT_AT_LEAST_S` past the last report, so a long prefill is not taken
+    for a stage that stopped. `step` counts reports, because the coordinator
+    drops one that does not advance as a resend."""
+
+    def __init__(self, args: Any, device: torch.device, up: Any, down: Any,
+                 clock: Any = time.monotonic) -> None:
+        self.args, self.device, self.up, self.down, self.clock = args, device, up, down, clock
+        self.passes = 0
+        self.reports = 0
+        self.said = clock()
+
+    def __call__(self) -> None:
+        self.passes += 1
+        now = self.clock()
+        if self.passes % GENERATE_REPORT_EVERY and now - self.said < REPORT_AT_LEAST_S:
+            return
+        self.said = now
+        emit(event="step", job_id=self.args.job_id, stage=self.args.stage_idx,
+             step=self.reports, ms=0.0, vram_mb=vram_mb(self.device),
+             **carried(self.up, self.down))
+        self.reports += 1
+
+
 def vram_mb(device: torch.device) -> float:
     return torch.cuda.max_memory_allocated() / 1e6 if device.type == "cuda" else 0.0
 
@@ -3479,6 +3505,11 @@ def train(args, device: torch.device) -> int:
 # job stalled when nothing moves for two minutes, and a long answer on a slow
 # pipeline is minutes of tokens with no training step in sight.
 GENERATE_REPORT_EVERY = 16
+# The longest a generating stage goes without a report while it computes. The
+# coordinator re-plans a job none of whose stages reported for 120 s, and a
+# 29,951-token prompt took node-b's GTX 1650 Ti over 108 s of prefill, 15 chunks
+# and no report: the answer was moved to node-a mid-way (2026-11-09).
+REPORT_AT_LEAST_S = 20.0
 # How often an idle served stage looks for the request its supervisor fetched.
 SERVE_POLL_S = 0.01
 # How long a stage waits for an adapter a request named. A whole adapter is
@@ -3969,16 +4000,8 @@ def generate(args: Any, device: torch.device) -> int:
 
     acct = time_account(device)
     t0 = time.perf_counter()
-    positions = 0
     gen = torch.Generator().manual_seed(SEED)
-
-    def report() -> None:
-        nonlocal positions
-        positions += 1
-        if positions % GENERATE_REPORT_EVERY == 0:
-            emit(event="step", job_id=args.job_id, stage=args.stage_idx,
-                 step=positions // GENERATE_REPORT_EVERY - 1, ms=0.0, vram_mb=vram_mb(device),
-                 **carried(up, down))
+    report = PassReporter(args, device, up, down)
 
     def next_token(h: Any, pos: int, cache: Any, gen: Any) -> int:
         """This stage's layers over `h`, then either the head or the rest of the pipe."""
@@ -4056,7 +4079,7 @@ def generate(args: Any, device: torch.device) -> int:
         if ch is not None:
             ch.close()
     wall = time.perf_counter() - t0
-    emit(event="done", job_id=args.job_id, stage=args.stage_idx, steps=positions,
+    emit(event="done", job_id=args.job_id, stage=args.stage_idx, steps=report.passes,
          wall_s=round(wall, 2), peak_vram_mb=vram_mb(device), account=acct.report(wall),
          bytes_sent=sum(c.bytes_sent for c in (up, down) if c is not None),
          bytes_received=sum(c.bytes_received for c in (up, down) if c is not None),

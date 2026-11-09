@@ -316,3 +316,31 @@ def test_a_prompt_longer_than_a_chunk_is_answered_as_it_is_whole(pool, monkeypat
     assert chunked["prompt_tokens"] == whole["prompt_tokens"] > 4 * 3
     assert p.said("chunked") == p.said("whole") != ""
     assert not p.errors
+
+
+def test_a_long_prefill_reports_before_the_stall_clock_runs_out(monkeypatch):
+    """A 29,951-token prompt took node-b's GTX 1650 Ti over 108 s: 15 chunks,
+    and a report only every 16 passes, so none came, and the coordinator moved
+    the job to node-a mid-answer at its 120 s stall clock (2026-11-09)."""
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(trainer, "emit", lambda **f: events.append(f))
+    now = [0.0]
+    report = trainer.PassReporter(SimpleNamespace(job_id="j", stage_idx=0), torch.device("cpu"),
+                                  None, None, clock=lambda: now[0])
+    heard = [0.0]
+    for _ in range(15):
+        now[0] += 7.2
+        report()
+        if events and events[-1]["event"] == "step" and events[-1]["step"] == len(heard) - 1:
+            heard.append(now[0])
+    steps = [e["step"] for e in events if e["event"] == "step"]
+    assert steps == list(range(len(steps))) and steps, steps
+    gaps = [b - a for a, b in zip(heard, heard[1:], strict=False)]
+    assert max(gaps) < trainer.REPORT_AT_LEAST_S + 7.2 + 1e-9, gaps
+    # A fast decode still reports every `GENERATE_REPORT_EVERY` passes, no more.
+    events.clear()
+    for _ in range(2 * trainer.GENERATE_REPORT_EVERY):
+        now[0] += 0.01
+        report()
+    assert len([e for e in events if e["event"] == "step"]) == 2
+    assert report.passes == 15 + 2 * trainer.GENERATE_REPORT_EVERY
