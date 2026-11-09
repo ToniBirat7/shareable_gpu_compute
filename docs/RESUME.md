@@ -6,6 +6,11 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~06:40: fourth merge of `claude/next`.**
+D104 bounded (`c97d7f15`): the coordinator's 409 to a machine re-placed in a job says it was placed again, which only a coordinator holding the new plan can say, so the supervisor stops the old trainer on the first answer rather than W27's second; live, a re-plan reached the machine's new stage in 35 s rather than 57. Why a trainer that printed its error lives on is still open.
+`test_coordinator.sh` leaves `disk-low` out of the problem lists it compares (`343f276b`): verify at 3.8 GB free failed four of its checks with nothing wrong in the code.
+Storage: New Volume fell to 3.8 GB during verify; the e2e pool's pre-train shards (about 1 to 2.5 GB a job) and two old harness run directories were removed, 13 GB free after. `/` is at about 3.5 GB and nothing on the allowed list frees any; the other projects' containers run there.
+
 **2026-11-09 ~05:40: third merge of `claude/next`: pre-training across the two machines, and D102.**
 SmolLM2-135M from scratch, node-b layers 0 to 24 and node-a 24 to 30 on the cable, the cable cut at step 37 after the step-20 checkpoint: the job resumed from step 20 and finished 60 steps.
 It also found D102, fixed in `54e0e957` with a red test: node-a's stage of the old launch timed out on the dead socket a minute after the re-plan, its error was read as the new launch failing, and it spent a second restart and moved the job to node-b, the slower card. A machine re-placed in a job is now answered 409 until it fetches its new stage; rerun live, the job recovered once and stayed on node-a.
