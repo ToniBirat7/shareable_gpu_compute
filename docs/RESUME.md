@@ -6,6 +6,12 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~15:40: the pool's mirror reaches joined machines (D106), and two defects on the way.** Verify green, master pushed, Windows and macOS CI dispatched.
+D106 (fixed `5760a6ab`): the supervisor gives the fetcher the pool's address, over the cable when one is up, and the pool's id; `fetch.py` checks the mirror's certificate is for the pool's key before it sends the token. Live: node-b fetched SmolLM2-360M, 726 MB, from node-a over the cable, verified, in under 30 s; from the Hub here it is 1.2 MB/s.
+D112 (fixed `3dea3160`): a mirror that cannot fetch says why (507 and `mirror-no-room` for a full coordinator disk) instead of "fetching it now" until the worker gives up.
+D113 (fixed `9383e66d`): a fetch that stopped part way left a folder that made every later job for that model fail; the weights, not the folder, now decide.
+D114 (owner): one group failing to start fails a two-group job whose other group is training.
+
 **2026-11-09 ~14:20: Yi trained and served across both, four defects from it.** Master pushed with `verify.sh --fast` green; Windows and macOS CI green on `91f6fd32` (run 42586026635).
 Yi-1.5-6B-Chat QLoRA `922ab5a59338`: 30 steps, no restart, 50.9 s a step, loss 0.254 to 0.004, micro-eval 0.56; node-b's 7 layers and head took 3.4 times node-a's 25, so node-a idled 72% (D100).
 Served with its adapter at nf4, context 8192, split 0 to 28 on node-a and 28 to 32 on node-b over the cable; the adapter answers in its training text.
