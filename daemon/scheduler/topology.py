@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from daemon.net.wire import MAX_FRAME
 from daemon.utils.plural import counted
 
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
@@ -63,6 +64,10 @@ TIER_LAPTOP = 2
 # fraction of a card; under-reserving admits a job that OOMs at step 0, after
 # every stage has spent a cold minute loading weights.
 RESERVED_VRAM_GB = 0.7
+
+# A boundary frame's safetensors header, and room to spare: what a frame
+# carries beyond its tensors' bytes.
+FRAME_HEADER_BYTES = 64 * 1024
 
 
 def _mode(recompute: bool | str) -> str:
@@ -261,6 +266,41 @@ class TopologyError(ValueError):
         super().__init__(message)
         self.code = code
         self.fields = fields
+
+
+def _boundary_dtype_bytes(model: ModelProfile) -> int:
+    """What one activation element crosses a boundary in: the compute dtype,
+    float32 for a float32 job and two bytes for every other, quantised included."""
+    return 4 if model.weight_bytes_per_param >= 4 else 2
+
+
+def _frame_too_large(model: ModelProfile, seq_len: int, batch: int) -> TopologyError | None:
+    """Why a training micro-batch cannot cross a boundary, or None.
+
+    It crosses as one frame, the hidden state with its labels (int64), and
+    `wire.MAX_FRAME` is the most a stage sends or takes in one. Past it the
+    sender's writer refuses the frame and the receiver waits in `recv` for good
+    (D80), so a pipeline at that batch is never planned. A prompt is sent in
+    chunks (I8b) and is no concern here.
+    """
+    per_row = seq_len * (model.hidden_size * _boundary_dtype_bytes(model) + 8)
+    room = MAX_FRAME - FRAME_HEADER_BYTES
+    if per_row <= 0 or max(batch, 1) * per_row <= room:
+        return None
+    fit = room // per_row
+    # One decimal: just past the bound, a whole number reads "256 MB, past 256 MB".
+    size = f"{max(batch, 1) * per_row / 2**20:.1f} MB"
+    return TopologyError(
+        f"a micro-batch of {max(batch, 1)} x {seq_len} tokens at hidden "
+        f"{model.hidden_size} is {size} across a stage boundary, past the "
+        f"{MAX_FRAME >> 20} MB one frame carries",
+        "job-frame-too-large",
+        model=model.name,
+        size=size,
+        limit=f"{MAX_FRAME >> 20} MB",
+        batch=str(fit),
+        tokens=str(room // (model.hidden_size * _boundary_dtype_bytes(model) + 8)),
+    )
 
 
 def training_bytes_per_param(
@@ -1010,7 +1050,11 @@ def solve(
     # for an even split. So the minimum is a starting point and the loop tries
     # deeper pipelines rather than giving up on the first refusal.
     last_error: TopologyError | None = None
+    too_large = None if mode == "generate" else _frame_too_large(model, seq_len, batch)
     for stages_per_group in range(p_min, len(peers) + 1):
+        if stages_per_group > 1 and too_large is not None:
+            # Deeper is the same frame: what refuses this depth refuses them all.
+            raise too_large
         try:
             groups, n_groups, group_notes, tier1_group_limit_warning = _build_groups(
                 peers, links, model, lab,
@@ -1104,8 +1148,7 @@ def solve(
         # two bytes, a float32 job's or a batch of four's boundary time was
         # shown two to four times too short (review, 2026-11-08).
         activation_bytes=model.activation_bytes(
-            seq_len, 1 if mode == "generate" else max(batch, 1),
-            4 if model.weight_bytes_per_param >= 4 else 2),
+            seq_len, 1 if mode == "generate" else max(batch, 1), _boundary_dtype_bytes(model)),
         warnings=tuple(warnings),
         tier1_group_limit_warning=tier1_group_limit_warning,
     )

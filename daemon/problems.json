@@ -165,6 +165,11 @@
     "sentence": "No Tier 1 machine is online, and every job is sized against one so that it can outlast the laptops.",
     "remedy": "Start the worker on an anchor, or make a machine an anchor on the Fleet page."
   },
+  "job-frame-too-large": {
+    "kind": "cannot-run",
+    "sentence": "One micro-batch of {model} is {size} between two machines, and one message between them carries at most {limit}.",
+    "remedy": "Submit it with batch {batch} or less and more microbatches for the same tokens a step; at batch 1, a seq_len of {tokens} or less."
+  },
   "job-too-large": {
     "kind": "cannot-run",
     "sentence": "{model} needs {need} of GPU memory, and {have} is free across the {machines} it could run on.",

@@ -783,3 +783,38 @@ def test_the_boundary_time_shown_is_for_a_micro_batch():
     one = solve(peers, fast_links(peers), m, seq_len=512, batch=1)
     four = solve(peers, fast_links(peers), m, seq_len=512, batch=4)
     assert four.activation_bytes == 4 * one.activation_bytes
+
+
+# ───────────────────────── the boundary frame ─────────────────────────
+
+
+def test_a_micro_batch_too_big_for_one_frame_is_not_split_across_machines():
+    """One micro-batch crosses a boundary as one frame, and a frame past the
+    wire's bound is refused by the sender's writer thread while the receiver
+    waits in `recv` for good (D80). 7B to 40B is hidden 4096 to 8192, so batch 4
+    at 4,096 tokens and hidden 8192 is 268 MB: D21's own jobs, planned and hung."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    peers = pool(2, vram=8.0)
+    with pytest.raises(TopologyError) as refused:
+        solve(peers, fast_links(peers), model, seq_len=4096, batch=4)
+    assert refused.value.code == "job-frame-too-large"
+    assert refused.value.fields["batch"] == "3", refused.value.fields
+    assert refused.value.fields["size"] == "256.1 MB", "just past the bound reads as at it"
+    plan = solve(peers, fast_links(peers), model, seq_len=4096, batch=3)
+    assert plan.stages_per_group == 2
+
+
+def test_a_micro_batch_on_one_machine_crosses_no_boundary():
+    """One stage sends nothing, so the frame bound is no reason to refuse it."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    plan = solve([Peer("big", TIER_LAB, 16.0, 30.0)], {}, model, seq_len=4096, batch=4)
+    assert plan.stages_per_group == 1
+
+
+def test_a_long_prompt_is_not_refused_for_the_frame():
+    """A prompt goes down the pipe in chunks of 2,048 tokens (I8b), so a long
+    context is no larger a frame than a short one."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    peers = pool(2, vram=8.0)
+    plan = solve(peers, fast_links(peers), model, seq_len=32768, batch=1, mode="generate")
+    assert plan.stages_per_group == 2

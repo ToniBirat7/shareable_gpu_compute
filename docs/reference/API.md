@@ -838,7 +838,7 @@ random` builds the architecture from `config.json` with no trained weights, whic
 a *from-scratch* run rather than continued pre-training; the two are different experiments and the
 difference is invisible from a loss curve, so it is a flag rather than an inference.
 
-Three requests are refused at submission rather than by the trainer, because the answer is the same
+Two requests are refused at submission rather than by the trainer, because the answer is the same
 and the trainer discovers it after every stage has already loaded a model:
 
 - `init: random` without `mode: pretrain`. Adapting randomly initialised weights trains an adapter
@@ -846,10 +846,11 @@ and the trainer discovers it after every stage has already loaded a model:
 - `mode: pretrain` with a quantised `dtype`. A quantised weight has no gradient to take. nf4 exists
   so a *frozen* base fits (D2); full-weight training needs bfloat16 or float32. `nf4` is the
   default dtype, so the plausible mistake is asking for pretrain and forgetting to change it.
-- A boundary frame over the wire's 256 MB: `seq_len` x rows x (hidden size x 2, or 4 at float32,
-  plus 8 for the labels), where rows is `batch` for training and 1 for `mode: generate`, whose
-  prefill is one conversation's whole prompt. Lower `seq_len` (or `batch`). Chunked prefill is
-  what would lift it for serving (I8).
+
+A training micro-batch over the wire's 256 MB is refused by the planner, as `job-frame-too-large`,
+and only when the plan splits the model: `batch` x `seq_len` x (hidden size x 2, or 4 at float32,
+plus 8 for the labels) crosses each boundary as one frame, and one machine holding the whole model
+sends none (D80). A served prompt goes in chunks of 2,048 tokens (I8b) and is never refused for it.
 
 `optimizer: adamw8bit` holds Adam's moments blockwise-quantised at 2 bytes per parameter instead of
 8. It is **refused rather than silently downgraded** when bitsandbytes is missing: a run that asked
