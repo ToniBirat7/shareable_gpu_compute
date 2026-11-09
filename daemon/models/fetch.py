@@ -442,6 +442,14 @@ def _download(url: str, target: Path, expect: int, sha256: str) -> int:
                         raise FetchError(f"{target.name}: more than the {expect} bytes expected")
                     out.write(block)
                     moved += len(block)
+    except urllib.error.HTTPError as exc:
+        # Refused, not cut: what the far end said, and its catalogue entry,
+        # as `_get` reports them (D112).
+        why, problem = _said(exc)
+        raise FetchError(
+            f"{target.name}: {url} answered {exc.code}" + (f": {why}" if why else ""),
+            exc.code, problem,
+        ) from exc
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(f"{target.name}: transfer failed after {moved} bytes: {exc}") from exc
 

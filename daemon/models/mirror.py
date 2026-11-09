@@ -62,11 +62,13 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from daemon.models.cache import CacheError
 from daemon.models.fetch import (
     HUB,
     MANIFEST,
@@ -75,6 +77,7 @@ from daemon.models.fetch import (
     fetch,
 )
 from daemon.models.fetch import listing as fetch_listing
+from daemon.problems import say
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -143,9 +146,24 @@ def _model_dir(repo: str) -> Path:
 # the exact problem this module exists to remove.
 _warming: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
+# Why the last warm of a repository failed: the message, the catalogue's
+# entry, the status to answer with, and when. Held for `FAILED_HOLD_S`, so the
+# requests that follow hear it rather than "fetching it now" until a worker
+# gives up; after that the next request tries again (D112).
+_failed: dict[str, tuple[str, dict[str, str] | None, int, float]] = {}
+FAILED_HOLD_S = 60
 # D86: models at once. Each is a whole model through the one uplink, and a
 # request past this is answered "come back" like any other cold one.
 MAX_WARMING = 2
+
+
+def failed(repo: str) -> tuple[str, dict[str, str] | None, int] | None:
+    """Why the last warm of `repo` failed, if it did in the last `FAILED_HOLD_S`."""
+    with _lock:
+        got = _failed.get(repo)
+    if got is None or time.monotonic() - got[3] > FAILED_HOLD_S:
+        return None
+    return got[0], got[1], got[2]
 
 
 def is_warming(repo: str) -> bool:
@@ -257,11 +275,22 @@ def warm_in_background(repo: str) -> bool:
                 log.info("mirror warmed a model", repo=repo, **{
                     k: v for k, v in got.items() if k in ("downloaded", "files")
                 })
+                with _lock:
+                    _failed.pop(repo, None)
+            except CacheError as exc:
+                # The coordinator's disk, which only its operator can free.
+                log.error("mirror has no room for a model", repo=repo, error=str(exc))
+                with _lock:
+                    _failed[repo] = (str(exc), say(
+                        "mirror-no-room", repo=repo, need=f"{exc.need_bytes / 1e9:.1f} GB",
+                    ), 507, time.monotonic())
             except (FetchError, MirrorError, OSError) as exc:
-                # Logged and dropped. The next request starts another attempt,
-                # and a mirror that crashed its own process over one bad
-                # repository id would take the orchestrator with it.
+                # Logged and remembered, not raised: a mirror that crashed its
+                # own process over one bad repository id would take the
+                # orchestrator with it.
                 log.error("mirror could not warm a model", repo=repo, error=str(exc))
+                with _lock:
+                    _failed[repo] = (str(exc), getattr(exc, "problem", None), 502, time.monotonic())
 
         thread = threading.Thread(target=run, name=f"warm-{repo}", daemon=True)
         _warming[repo] = thread

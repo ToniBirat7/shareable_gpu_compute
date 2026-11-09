@@ -113,6 +113,16 @@ def mirror_file(
                     f"the operator can add it with `python -m daemon.models.mirror warm {repo}`."
                 ),
             )
+        # The last attempt's failure, said as one: a 503 after it would have
+        # a worker wait out a fetch that is not running (D112).
+        failure = mirror.failed(repo)
+        if failure is not None:
+            why, problem, status = failure
+            said = f"the mirror could not fetch {repo}: {why}"
+            raise HTTPException(
+                status_code=status,
+                detail={"message": said, "problem": problem} if problem else said,
+            )
         started = mirror.warm_in_background(repo)
         raise HTTPException(
             status_code=503,
