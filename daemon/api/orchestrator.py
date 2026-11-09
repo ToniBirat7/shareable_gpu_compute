@@ -1804,15 +1804,22 @@ def report_progress(job_id: str, body: ProgressBody, request: Request) -> dict[s
     if job is None:
         raise HTTPException(status_code=404, detail=f"no job {job_id}")
     was = job.state
+    # A machine re-placed in the job and not yet handed its new stage is the
+    # old launch's trainer (D102): nothing it says is this launch's.
+    if body.node_id in job.progress.relaunched and job.state not in TERMINAL:
+        # Said apart from "holds no stage": only a coordinator that holds the
+        # new plan says it, so the supervisor stops the old trainer on the
+        # first answer rather than the second (D104).
+        raise HTTPException(status_code=409, detail=(
+            f"{body.node_id} holds no stage of job {job_id}: it was placed again; "
+            "ask for the new one"))
     # What a first stage says about a request it is answering goes to the
     # client that asked and nowhere else: it is not the job's progress, and a
     # token a second is not something to write to the audit trail.
     spoken = [e for e in body.events if e.get("event") in SERVING_EVENTS]
     dropped: list[str] = []
     if spoken:
-        # A machine re-placed in the job and not yet handed its new stage is
-        # the old launch's trainer (D102): its answer is not this launch's.
-        if body.node_id not in job.progress.stages or body.node_id in job.progress.relaunched:
+        if body.node_id not in job.progress.stages:
             raise HTTPException(
                 status_code=409, detail=f"{body.node_id} holds no stage of job {job_id}")
         body.events = [e for e in body.events if e.get("event") not in SERVING_EVENTS]

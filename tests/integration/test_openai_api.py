@@ -587,6 +587,10 @@ async def test_a_model_placed_again_ends_what_it_was_answering_and_keeps_what_wa
         stale = await c.get(f"/api/v1/jobs/{job_id}/requests",
                             params={"node_id": now_first, "wait": 0})
         assert stale.status_code == 409, stale.text
+        # And its progress is told it was placed again, which its supervisor
+        # acts on at once (D104).
+        said = await c.post(f"/api/v1/jobs/{job_id}/progress", json={"node_id": now_first, "events": []})
+        assert said.status_code == 409 and "placed again" in said.text, said.text
         # Its supervisor asks for the new stage before that stage's trainer runs.
         await c.get(f"/api/v1/workers/{now_first}/assignment")
         answer, _ = await asyncio.gather(

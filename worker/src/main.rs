@@ -5535,6 +5535,9 @@ fn put_away(state: &str) -> bool {
 }
 
 fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
+    if reply.state == client::PLACED_AGAIN {
+        return true;
+    }
     if reply.state == client::NOT_A_STAGE {
         *seen += 1;
     } else if !reply.state.is_empty() {
@@ -5965,6 +5968,10 @@ mod unfinished_tests {
         went_on_without(&said(client::NOT_A_STAGE), &mut seen);
         assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
         assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        // Placed again (D102) is said only by a coordinator that holds the new
+        // plan, never by one mid-restart: once is enough (D104).
+        let mut seen = 0;
+        assert!(went_on_without(&said(client::PLACED_AGAIN), &mut seen));
     }
 
     /// BACKLOG D28: a job put to sleep or rejected has no stage running, so a
