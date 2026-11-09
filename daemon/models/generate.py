@@ -90,6 +90,12 @@ def check_config_json(cfg: Mapping[str, Any], name: str) -> None:
     check_config(SimpleNamespace(**_text_config(dict(cfg))), name)
 
 
+# Tokens of a prompt sent down the pipe in one pass. A whole prompt in one frame
+# capped the context at what a frame holds (16,384 tokens at hidden 8192), so a
+# long one goes in chunks (I8b); 2,048 at hidden 8192 is a 32 MB frame. The
+# planner charges a served stage for one chunk's activations, not the context's.
+PREFILL_CHUNK = 2048
+
 # Bytes one attention score costs when SDPA has no fused kernel and builds the
 # whole matrix: 1288 MiB for 32 heads x 2048 x 2048 in bfloat16 on a GTX 1650
 # Ti (sm75, torch 2.13, 2026-11-09). The same call with a fused kernel (any

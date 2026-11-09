@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from daemon.models.generate import PREFILL_CHUNK
 from daemon.net.wire import MAX_FRAME
 from daemon.utils.plural import counted
 
@@ -370,7 +371,7 @@ def _min_stages(
 
 def fixed_bytes(
     model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0,
-    generate: bool = False,
+    generate: bool = False, logit_rows: int = 0,
 ) -> int:
     """What a stage owes to its *position*, before it holds a single layer.
 
@@ -380,6 +381,10 @@ def fixed_bytes(
     are `tokens x vocab` and so are the largest single tensor in the whole run:
     on Qwen3-4B they are 0.61 MB per token, against 0.16 MB per token per layer
     for everything else. None of it scales with the layer count.
+
+    `logit_rows` is how many positions a forward-only pass runs the head over,
+    where that is not every token: a served model draws from each row's last
+    position only. Zero is every token, as an evaluation's loss needs.
     """
     need = model.embedding_bytes if idx == 0 else 0
     if generate:
@@ -395,7 +400,7 @@ def fixed_bytes(
         if generate:
             need += (
                 model.logit_inference_bytes_per_token or model.logit_bytes_per_token
-            ) * tokens
+            ) * (logit_rows or tokens)
             return need
         # With a loss chunk the head runs over slices and only one slice's
         # logits are alive at a time, so the largest tensor in the run shrinks by
@@ -430,6 +435,7 @@ def _assign_layers(
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
     generate: bool = False,
+    logit_rows: int = 0,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -450,7 +456,7 @@ def _assign_layers(
     capacity = [
         max(
             p.usable_gb
-            - _fixed_bytes(model, i, last, tokens, loss_chunk, generate) / 1e9
+            - _fixed_bytes(model, i, last, tokens, loss_chunk, generate, logit_rows) / 1e9
             - (
                 model.trainable_params(
                     0, 0, embedding=(i == 0), head=(i == last)
@@ -554,7 +560,7 @@ def _assign_layers(
         # With the loss chunk: the shares were weighted with it, and checking
         # against the whole vocabulary's logits charged Qwen2.5-14B's last stage
         # for 152,064 per token it never allocates, refusing a job this pool holds.
-        need += _fixed_bytes(model, idx, last, tokens, loss_chunk, generate)
+        need += _fixed_bytes(model, idx, last, tokens, loss_chunk, generate, logit_rows)
         # 1F1B keeps several micro-batches alive at once, and stage i holds the
         # most it will ever hold at the start: P - i of them. The activations of
         # each are what the backward pass reads, so they cannot be freed until
@@ -799,6 +805,7 @@ def _build_groups(
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
     generate: bool = False,
+    logit_rows: int = 0,
 ) -> tuple[list[Group], int, list[str], str | None]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -851,7 +858,7 @@ def _build_groups(
             # the submitter, in group 1, held none pinned (review, 2026-11-08).
             stages = _assign_layers(
                 model, ordered, pinned_first_k if sub is not None else 0, tokens, microbatches,
-                recompute, loss_chunk, train_per_param, generate,
+                recompute, loss_chunk, train_per_param, generate, logit_rows,
             )
             hops = [
                 links.get((a.node_id, b.node_id), 0.0)
@@ -980,11 +987,16 @@ def solve(
     # at once, and `batch` is how many that is (Q3); the profile's figure is one
     # conversation's. The activations and the logits are another matter: a pass
     # is one conversation's prompt or one token for each, never `batch` whole
-    # sequences, so those are charged for one sequence. Charged for `batch` of
-    # them, eight conversations at 7B asked 30 GB of a stage that uses five.
+    # sequences. Charged for `batch` of them, eight conversations at 7B asked
+    # 30 GB of a stage that uses five. Nor one whole sequence: a prompt goes in
+    # chunks of `PREFILL_CHUNK` (I8b), and the head runs over each row's last
+    # position only, so the logits are `batch` rows. Charged for the context,
+    # Qwen2.5-0.5B serving 16,384 tokens asked 6.29 GB of a stage (2026-11-09).
     tokens = batch * seq_len
+    logit_rows = 0
     if mode == "generate":
-        tokens = seq_len + max(batch, 1)
+        tokens = max(min(seq_len, PREFILL_CHUNK), batch, 1)
+        logit_rows = max(batch, 1)
         if batch > 1:
             model = replace(
                 model, per_layer_kv_bytes=tuple(k * batch for k in model.per_layer_kv_bytes))
@@ -1067,6 +1079,7 @@ def solve(
                 loss_chunk=loss_chunk,
                 train_per_param=train_per_param,
                 generate=mode == "generate",
+                logit_rows=logit_rows,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )

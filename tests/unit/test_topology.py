@@ -818,3 +818,34 @@ def test_a_long_prompt_is_not_refused_for_the_frame():
     peers = pool(2, vram=8.0)
     plan = solve(peers, fast_links(peers), model, seq_len=32768, batch=1, mode="generate")
     assert plan.stages_per_group == 2
+
+
+def test_a_served_context_is_charged_for_the_chunk_and_the_row_it_computes():
+    """A prompt goes down the pipe 2,048 tokens at a time (I8b) and the head runs
+    over each row's last position only, so neither the activations nor the
+    logits grow with the context. Charged for all of it, Qwen2.5-0.5B serving
+    16,384 tokens asked 6.29 GB of a stage and was refused on a pool that holds
+    it (live, 2026-11-09): 151,936 logits a token for 16,386 tokens."""
+    import json
+    from pathlib import Path
+
+    from daemon.models.profiler import profile_config
+
+    cfg = json.loads((Path(__file__).parents[1] / "fixtures/configs/qwen2.5-7b.json").read_text())
+
+    def served(seq_len: int, batch: int = 1) -> tuple[int, ModelProfile]:
+        model = profile_config(cfg, name="Qwen2.5-7B", dtype="nf4", seq_len=seq_len)
+        plan = solve([Peer("big", TIER_LAB, 40.0, 30.0)], {}, model, seq_len=seq_len,
+                     batch=batch, mode="generate")
+        (stage,) = plan.groups[0].stages
+        return stage.bytes_required, model
+
+    need, model = served(32_768)
+    caches = sum(model.per_layer_kv_bytes)
+    beyond = need - (model.total_bytes() - caches) - caches
+    logit = model.logit_inference_bytes_per_token or model.logit_bytes_per_token
+    assert beyond == model.activation_bytes_per_token * 2048 + logit, (beyond, logit)
+    # Eight conversations decode a token each: eight rows of logits.
+    need8, model8 = served(32_768, batch=8)
+    beyond8 = need8 - model8.total_bytes() - 7 * sum(model8.per_layer_kv_bytes)
+    assert beyond8 == model8.activation_bytes_per_token * 2048 + 8 * logit, beyond8

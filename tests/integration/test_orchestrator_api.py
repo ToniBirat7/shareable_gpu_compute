@@ -459,7 +459,7 @@ async def test_a_long_prompt_is_not_refused_for_the_frame(client):
     32,768 at hidden 4096, 268 MB whole, was refused for a frame it never sends."""
     ids = [f"lab{i}" for i in range(4)]
     for n in ids:
-        await enrol(client, n, 1, vram=24.0)
+        await enrol(client, n, 1)
     await mesh(client, ids)
     r = await client.post("/api/v1/jobs", json={
         "model_name": "qwen3-8b", "config": config("qwen3-8b"), "dtype": "nf4",
