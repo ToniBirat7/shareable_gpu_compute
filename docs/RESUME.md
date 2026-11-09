@@ -6,6 +6,10 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~13:00: bigger models, in production's terms.** Yi-1.5-6B-Chat QLoRA (nf4, seq 1024, recompute block) is the biggest that trains across the two cards: 6.55 GB on one stage does not fit node-a's 5.39, so it splits node-a layers 0 to 25, node-b 25 to 32 and the head, activations on the cable, about 50 s a step.
+Two production defects found on the way, on `claude/next`: D105 (fixed `b3d35208`): node-b's first fetch of the 12 GB stalled once at 3.7 GB and the job failed with the resume point on disk; a stalled file now resumes within the fetch. D106 (open, traced): a machine that joined by invitation never uses the pool's model mirror, so every laptop pulls each model from the Hub over the uplink; the fix touches the supervisor's fetch and the pool's TLS.
+The run that trains now had its weights copied to node-b over the cable by hand (Antigravity), which is not how a pool gets them: the fetch path is covered by D105's tests and waits on D106 for the cable.
+
 **For the owner, 2026-11-09 morning.** The night's work is on master (pushed, CI green on Windows and macOS); what only you can decide:
 1. D100: split a pipeline, and size data-parallel groups' work, by measured speed as well as memory. The measurement exists (`account.compute_s`, `sync.rates`); node-a sat idle 98% of one float16 run and waited 34 to 38 s of every DiLoCo run.
 2. D101 and D103, one question about D28's order: a tunnel host, or a path measured while the cable was down, is dialled before the cable or a direct Wi-Fi address. Seen three times tonight; the cost is 47 against 915 Mbps.
