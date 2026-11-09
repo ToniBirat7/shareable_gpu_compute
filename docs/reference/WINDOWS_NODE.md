@@ -87,3 +87,13 @@ Wi-Fi stays closed unless opened the same way for DSCP's ports only: `sudo ufw a
 node-a's cable address comes from a NetworkManager profile, `dscp-cable` (`ipv4.method link-local`), with `autoconnect` off.
 When the cable drops, even for a second (the other end's adapter disabled, a plug pulled), NetworkManager takes the profile down and does not bring it back, so `enp3s0` stays up with no address until `nmcli connection up dscp-cable`.
 Turning `autoconnect` on would fix that, and it would also bring the profile up at boot, which is the owner's call on node-a.
+
+## Cutting the cable under a run
+
+node-b's adapter is cut and restored over the tailnet: `Disable-NetAdapter -Name Ethernet -Confirm:$false`, then `Enable-NetAdapter`.
+Four things decide whether such a test shows anything (2026-11-09):
+
+- Check the run is on the cable first: each stage's `links` in `GET /jobs/{id}` says `via wired`. A run on the tunnel is untouched by the cut and proves nothing; one such run was first read as a re-dial.
+- Restore node-a's address after every cut (`nmcli connection up dscp-cable`, above), or the next run plans over the tunnel.
+- A probe made while the cable was down measured the tunnel, and that path is dialled first until a probe re-measures the pair, ten idle minutes later (BACKLOG D103). `GET /workers/links` shows what each pair was last measured over.
+- A stage has no in-run re-dial: the cut fails it, and the job resumes from its last checkpoint (D97). A cut before the first one, at step 20 by default, fails the job.
