@@ -49,6 +49,10 @@ USED_MARKER = ".dscp-used"
 class CacheError(RuntimeError):
     """The cache cannot make room for what was asked of it."""
 
+    def __init__(self, message: str, need_bytes: int = 0) -> None:
+        super().__init__(message)
+        self.need_bytes = need_bytes
+
 
 @dataclass(frozen=True)
 class Entry:
@@ -178,7 +182,8 @@ def make_room(
         raise CacheError(
             f"need {want / 1e9:.1f} GB more for {keep or 'this model'} and only "
             f"{reclaimable / 1e9:.1f} GB is evictable. Raise DSCP_MAX_CACHE_GB, "
-            f"free disk, or fetch a smaller model - nothing has been deleted."
+            f"free disk, or fetch a smaller model - nothing has been deleted.",
+            need_bytes=want,
         )
 
     evicted: list[str] = []

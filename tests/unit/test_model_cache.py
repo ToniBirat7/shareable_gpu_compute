@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -160,12 +161,15 @@ def test_a_corrupt_index_is_refused_rather_than_ignored(tmp_path):
 class Hub:
     """A stand-in for huggingface.co that can drop a connection mid-file."""
 
-    def __init__(self, tmp_path: Path, blobs: dict[str, bytes], cut_after: int = 0, cuts: int = 1):
+    def __init__(self, tmp_path: Path, blobs: dict[str, bytes], cut_after: int = 0, cuts: int = 1,
+                 pool: Any = None):
         self.blobs = blobs
         self.cut_after = cut_after
         self.cuts = cuts
         self.served = 0
+        self.asked = 0
         self.ranges: list[str] = []
+        self.pool = pool
         hub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -173,6 +177,7 @@ class Hub:
                 pass
 
             def do_GET(self):     # noqa: N802
+                hub.asked += 1
                 if self.path.startswith("/api/models/"):
                     body = json.dumps({"siblings": [
                         {"rfilename": n, "size": len(b),
@@ -212,12 +217,23 @@ class Hub:
                 hub.served += 1
 
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        if pool is not None:
+            # A coordinator's sealed port: TLS on the pool's own key (4.15).
+            import ssl
+
+            cert, key = pool.certificate()
+            (tmp_path / "pool-cert.pem").write_bytes(cert)
+            (tmp_path / "pool-key.pem").write_bytes(key)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(tmp_path / "pool-cert.pem", tmp_path / "pool-key.pem")
+            self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.server.server_port}"
+        scheme = "https" if self.pool is not None else "http"
+        return f"{scheme}://127.0.0.1:{self.server.server_port}"
 
     def close(self):
         self.server.shutdown()
@@ -240,8 +256,8 @@ def hub(tmp_path, monkeypatch):
     made = {}
     monkeypatch.setattr("daemon.models.cache.DISK_FLOOR", 0.0)
 
-    def build(blobs, cut_after=0, cuts=1):
-        h = Hub(tmp_path, blobs, cut_after, cuts)
+    def build(blobs, cut_after=0, cuts=1, pool=None):
+        h = Hub(tmp_path, blobs, cut_after, cuts, pool)
         made["h"] = h
         monkeypatch.setenv("DSCP_MODEL_MIRROR", h.url)
         return h
@@ -253,6 +269,36 @@ def hub(tmp_path, monkeypatch):
 
 WEIGHTS = b"\x11" * 4096
 FILES = {"model.safetensors": WEIGHTS, "config.json": b'{"model_type": "llama"}'}
+
+
+def test_a_pools_mirror_is_fetched_from_over_the_pools_own_key(hub, tmp_path, monkeypatch):
+    """D106. A machine that joined by invitation holds the pool's id, not a
+    certificate an authority signed, and fetched every model from the Hub over
+    the uplink because the fetcher could not check the pool's: node-b pulled
+    Yi-1.5-6B-Chat's 12 GB from huggingface.co beside the coordinator on a cable."""
+    from daemon.models.pool import Pool
+
+    pool = Pool(bytes(range(32)), name="lab", port=47615)
+    hub(FILES, pool=pool)
+    monkeypatch.setenv("DSCP_MIRROR_POOL", pool.pool_id)
+    got = fetch.fetch("org/tiny", tmp_path / "cache")
+    assert got["verified"] is True
+    assert (tmp_path / "cache" / "tiny" / "model.safetensors").read_bytes() == WEIGHTS
+
+
+def test_a_mirror_on_another_key_is_refused_before_anything_is_sent(hub, tmp_path, monkeypatch):
+    """Checked after the handshake and before the request, which carries the
+    pool's token: a machine on the cable that answers on the pool's address
+    gets no token and serves no weights."""
+    from daemon.models.pool import Pool
+
+    impostor = Pool(bytes(range(1, 33)), name="lab", port=47615)
+    h = hub(FILES, pool=impostor)
+    monkeypatch.setenv("DSCP_MIRROR_POOL", Pool(bytes(range(32)), name="lab", port=47615).pool_id)
+    monkeypatch.setenv("DSCP_MIRROR_TOKEN", "the-pools-token")
+    with pytest.raises(fetch.FetchError, match="different pool"):
+        fetch.fetch("org/tiny", tmp_path / "cache")
+    assert h.asked == 0
 
 
 def test_a_model_is_fetched_and_verified(hub, tmp_path):

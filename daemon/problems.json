@@ -239,5 +239,10 @@
     "kind": "one-action",
     "sentence": "The coordinator's database at {path} is damaged ({error}), and it cannot start on it.",
     "remedy": "Move {path} and the files beside it named -wal and -shm aside, put the newest good copy in its place ({copy}), and start the coordinator again."
+  },
+  "mirror-no-room": {
+    "kind": "one-action",
+    "sentence": "The coordinator has no room to fetch {repo} for the pool's mirror: it needs {need} more.",
+    "remedy": "Free space on the coordinator's disk; the next job that needs {repo} fetches it again."
   }
 }

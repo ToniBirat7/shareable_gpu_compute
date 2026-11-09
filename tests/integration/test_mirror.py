@@ -78,9 +78,12 @@ def served(mirror_dir, monkeypatch):
     from daemon.api.orchestrator import reset_state
     from daemon.config import get_settings
     from daemon.coordinator import create_app
+    from daemon.models import mirror
 
     get_settings.cache_clear()
     reset_state()
+    # A warm that failed in one test is not that of the next (D112).
+    monkeypatch.setattr(mirror, "_failed", {})
     app = create_app(db_path=None)
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off")
     server = uvicorn.Server(config)
@@ -418,3 +421,31 @@ def test_a_worker_behind_the_mirror_hears_why_the_hub_refused(served, tmp_path, 
     assert "502" in said and "HF_TOKEN" in said, said
     # And the entry, so the agent behind it raises `model-gated` (T13b).
     assert caught.value.problem is not None and caught.value.problem["code"] == "model-gated"
+
+
+def test_a_mirror_with_no_room_says_so_rather_than_fetching_it_forever(served, tmp_path, monkeypatch):
+    """D112. The coordinator's disk was under the cache's floor, every warm
+    raised `CacheError`, which the warm thread did not catch, and the mirror
+    answered each request "fetching it now" until node-b's job failed with
+    "fetching failed" and no reason (2026-11-09)."""
+    from daemon.models import mirror
+    from daemon.models.cache import CacheError
+
+    base, root = served
+    a_job_on(base, "org/full")
+
+    def full(repo, **_):
+        raise CacheError("need 2.8 GB more for full and only 0.0 GB is evictable.", need_bytes=2_800_000_000)
+
+    monkeypatch.setattr(mirror, "warm", full)
+    url = f"{base}/org/full/resolve/main/model.safetensors"
+    assert httpx.get(url).status_code == 503
+    mirror._warming["org/full"].join(5)
+    r = httpx.get(url)
+    assert r.status_code == 507, r.text
+    assert not mirror.is_warming("org/full")
+    # And a worker hears why, with the entry its owner's status shows.
+    with pytest.raises(fetch.FetchError) as caught:
+        fetch._download(url, tmp_path / "model.safetensors", len(WEIGHTS), "")
+    assert "2.8 GB" in str(caught.value), caught.value
+    assert caught.value.problem is not None and caught.value.problem["code"] == "mirror-no-room"
