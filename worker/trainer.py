@@ -3548,9 +3548,20 @@ def serve(
     """
     from daemon.models.attach import Attached, AttachError
     from daemon.models.boundary import embed, run_epilogue
-    from daemon.models.generate import SlotCache, TextStream, chat_prompt, sample, slots_forward
+    from daemon.models.generate import (
+        SlotCache,
+        TextStream,
+        bound_attention,
+        chat_prompt,
+        needs_bounded_attention,
+        sample,
+        slots_forward,
+    )
     from daemon.net.wire import KIND_JSON
 
+    if needs_bounded_attention(device, model.dtype):
+        bound_attention()
+        note("this card has no fused bfloat16 attention: attending in blocks of query rows")
     first, last = args.stage_idx == 0, last_stage(args)
     slots = max(1, int(spec.get("slots") or args.batch))
     context = int(spec.get("context") or 0) or int(
