@@ -475,6 +475,11 @@ class JobProgress:
                 sp.step_ms.append((step, sp.ms, updates))
                 del sp.step_ms[:-THROUGHPUT_STEPS_KEPT]
             sp.vram_mb = float(event.get("vram_mb", 0.0))
+            # Running totals of the stage's links, so the traffic a run moves is
+            # seen while it moves; `done` carries the final figure.
+            if "bytes_sent" in event:
+                sp.bytes_sent = int(event["bytes_sent"])
+                sp.bytes_received = int(event.get("bytes_received", 0))
             if event.get("loss") is not None and self._computes_loss(sp):
                 series = self.losses.setdefault(sp.group_id, LossSeries())
                 series.add(step, float(event["loss"]))

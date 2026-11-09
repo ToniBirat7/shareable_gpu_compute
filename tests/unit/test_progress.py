@@ -198,6 +198,18 @@ def test_an_unknown_event_kind_is_ignored_rather_than_refused():
     assert p.stages["lab0"].state == "assigned"
 
 
+def test_a_running_stage_reports_what_its_links_have_carried():
+    """The traffic column said "-" for a whole run and filled in only at
+    `done`: 50 minutes of Yi-1.5-6B-Chat moved 1 GB each way over the cable
+    and the dashboard showed nothing moving (2026-11-09)."""
+    p = two_stages()
+    p.accept("lab1", {"event": "step", "step": 0, "ms": 10.0, "bytes_sent": 300, "bytes_received": 400})
+    s = p.stages["lab1"]
+    assert (s.bytes_sent, s.bytes_received) == (300, 400)
+    p.accept("lab1", {"event": "step", "step": 1, "ms": 10.0})
+    assert (s.bytes_sent, s.bytes_received) == (300, 400)
+
+
 def test_a_completed_run_reports_its_totals():
     p = two_stages()
     p.accept("lab1", {

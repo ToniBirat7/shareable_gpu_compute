@@ -2089,6 +2089,13 @@ def chunked_loss(
     return total / scored
 
 
+def carried(up: Any, down: Any) -> dict[str, int]:
+    """What this stage's links have moved so far, both ways."""
+    links = [c for c in (up, down) if c is not None]
+    return {"bytes_sent": sum(c.bytes_sent for c in links),
+            "bytes_received": sum(c.bytes_received for c in links)}
+
+
 def vram_mb(device: torch.device) -> float:
     return torch.cuda.max_memory_allocated() / 1e6 if device.type == "cuda" else 0.0
 
@@ -3367,6 +3374,7 @@ def train(args, device: torch.device) -> int:
             "vram_mb": round(vram_mb(device), 1),
             "lr": round(lr, 8),
             "grad_norm": round(grad_norm, 4),
+            **carried(up, down),
         }
         if updates > 1:
             # D35. Credit pays per update, and the rate is set from per-update time.
@@ -3972,7 +3980,8 @@ def generate(args: Any, device: torch.device) -> int:
         positions += 1
         if positions % GENERATE_REPORT_EVERY == 0:
             emit(event="step", job_id=args.job_id, stage=args.stage_idx,
-                 step=positions // GENERATE_REPORT_EVERY - 1, ms=0.0, vram_mb=vram_mb(device))
+                 step=positions // GENERATE_REPORT_EVERY - 1, ms=0.0, vram_mb=vram_mb(device),
+                 **carried(up, down))
 
     def next_token(h: Any, pos: int, cache: Any, gen: Any) -> int:
         """This stage's layers over `h`, then either the head or the rest of the pipe."""
