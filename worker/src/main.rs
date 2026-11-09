@@ -1082,6 +1082,30 @@ fn models_dir() -> PathBuf {
 
 /// Where a job's model is on this machine, and so where it is fetched to.
 ///
+/// Whether `dir` lacks weights a job can load, so the fetcher must run.
+///
+/// The folder existing was the test, and a fetch that stopped part way (its
+/// job ended, the cable went) leaves one: the small files first, then the
+/// weights. The next job found it, skipped the fetch, and failed (D113). A
+/// `.part` is a download under way; otherwise the weights the index names, or
+/// any weights where there is no index, which is how a model placed by hand is
+/// kept. The fetcher verifies what is there, so running it costs little.
+fn needs_fetch(dir: &std::path::Path) -> bool {
+    let Ok(read) = std::fs::read_dir(dir) else { return true };
+    let names: Vec<String> = read.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    if names.iter().any(|n| n.ends_with(".part")) {
+        return true;
+    }
+    for index in ["model.safetensors.index.json", "pytorch_model.bin.index.json"] {
+        if let Ok(text) = std::fs::read_to_string(dir.join(index)) {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return true };
+            let Some(map) = v.get("weight_map").and_then(|m| m.as_object()) else { return true };
+            return map.values().filter_map(|f| f.as_str()).any(|f| !dir.join(f).is_file());
+        }
+    }
+    !names.iter().any(|n| n.ends_with(".safetensors") || n.ends_with(".bin"))
+}
+
 /// `models/<name>`, or for a Hub id (`org/name`) a copy already at
 /// `models/<name>` without the organisation, which is how a model placed by
 /// hand or submitted by basename is kept (U19). Without the second, a machine
@@ -3783,7 +3807,7 @@ fn launch_eval(
         ));
     }
     let model_dir = local_model_dir(&e.model_name);
-    if !model_dir.exists() {
+    if needs_fetch(&model_dir) {
         eprintln!("  no weights at {}; fetching", model_dir.display());
         fetch_model(&e.model_name, &model_dir, base)?;
     }
@@ -3957,7 +3981,7 @@ fn trainer_command(
         ));
     }
     let model_dir = local_model_dir(&a.model_name);
-    if !model_dir.exists() {
+    if needs_fetch(&model_dir) {
         // Fetch rather than refuse. D17 admits a new group by transferring the
         // whole model to each of its nodes, and until now that was a person
         // doing it by hand on every machine - the reason a job could be planned
@@ -6079,6 +6103,41 @@ mod tests {
         assert!(runtime_room(Some(40.0)).is_none());
         // A disk this program cannot measure is not called full.
         assert!(runtime_room(None).is_none());
+    }
+
+    #[test]
+    fn a_fetch_that_stopped_part_way_is_fetched_again() {
+        // D113. node-b's fetch of SmolLM2-360M stopped when its job ended,
+        // leaving the config and tokenizer files and no weights; the next job
+        // found the folder, skipped the fetch, and failed with "no file named
+        // model.safetensors" (2026-11-09).
+        let root = std::env::temp_dir().join(format!("dscp-needs-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("m");
+        assert!(needs_fetch(&dir), "no folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        std::fs::write(dir.join("merges.txt"), "").unwrap();
+        assert!(needs_fetch(&dir), "the small files and no weights");
+        std::fs::write(dir.join("model.safetensors.part"), "x").unwrap();
+        assert!(needs_fetch(&dir), "a download under way");
+        std::fs::remove_file(dir.join("model.safetensors.part")).unwrap();
+        std::fs::write(dir.join("model.safetensors"), "x").unwrap();
+        assert!(!needs_fetch(&dir), "weights placed by hand, with no manifest");
+        // Sharded: every shard the index names, or it is not all here.
+        std::fs::remove_file(dir.join("model.safetensors")).unwrap();
+        let index =
+            r#"{"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}"#;
+        std::fs::write(dir.join("model.safetensors.index.json"), index).unwrap();
+        std::fs::write(dir.join("model-00001-of-00002.safetensors"), "x").unwrap();
+        assert!(needs_fetch(&dir), "one shard of two");
+        std::fs::write(dir.join("model-00002-of-00002.safetensors"), "x").unwrap();
+        assert!(!needs_fetch(&dir), "both shards");
+        // A shard gone from a finished fetch is fetched again too.
+        std::fs::remove_file(dir.join("model-00002-of-00002.safetensors")).unwrap();
+        std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+        assert!(needs_fetch(&dir), "a finished fetch missing a shard");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
