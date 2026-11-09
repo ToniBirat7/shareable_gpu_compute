@@ -6,12 +6,13 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
-**2026-11-09 ~14:20: Yi trained and served across both, four defects from it.** Master `91f6fd32` pushed, `verify.sh --fast` green, Windows and macOS CI dispatched (run 42586026635).
+**2026-11-09 ~14:20: Yi trained and served across both, four defects from it.** Master pushed with `verify.sh --fast` green; Windows and macOS CI green on `91f6fd32` (run 42586026635).
 Yi-1.5-6B-Chat QLoRA `922ab5a59338`: 30 steps, no restart, 50.9 s a step, loss 0.254 to 0.004, micro-eval 0.56; node-b's 7 layers and head took 3.4 times node-a's 25, so node-a idled 72% (D100).
 Served with its adapter at nf4, context 8192, split 0 to 28 on node-a and 28 to 32 on node-b over the cable; the adapter answers in its training text.
 A needle test misses from 4,092 tokens on, and a single-GPU reference gives the same tokens, so that is the model, not the pipeline.
 D107 (fixed `0e94cee4`): node-b's Turing card has no fused bfloat16 attention, a 5,367-token prefill peaked at 5.1 GB on a 4 GB card and Windows paged it; attention in blocks of rows, exact, peak 1.6 GB, first token twice as fast.
-D108 (open): a Windows process may use about 80% of its card before WDDM pages it (3292 of 4095 MiB), and the worker offers NVML's 3935.
+D108 (measured, not a defect): node-b pages between 3.5 and 3.75 GiB of working set and the planner counts it as 3.43 GB usable; CUDA's `mem_get_info` on Windows is a per-process figure, not free memory.
+Step events now carry their links' byte totals (`f2bddd2d`), so the dashboard's traffic column moves during a run; verified on Yi, 34 MB a step each way.
 D109 (fixed `11b1aba9`): a context past the trained positions is warned of. D110 (owner): on Windows, fail as Linux does or keep running slowly when a stage outgrows its card.
 D111 (owner, with D100): SmolLM2-1.7B LoRA was split across both at 20.6 s a step when node-a alone holds it; a cable cut replanned it onto node-a, which finished from the step-20 checkpoint at 6.3 s a step.
 SmolLM2-1.7B pre-training is refused: 13.8 GB against the pair's 8.82.
