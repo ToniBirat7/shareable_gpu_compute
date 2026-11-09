@@ -6339,7 +6339,16 @@ mod tests {
         assert!(answers(&format!("http://127.0.0.1:{port}")));
         assert!(answers(&format!("http://localhost:{port}")));
         drop(open);
-        assert!(!answers(&format!("http://127.0.0.1:{port}")));
+        // A port let go of can be taken at once by another test, or by a pool
+        // running on this machine, and then it answers: verify failed so on
+        // 2026-11-09. One of a few fresh ports nobody holds is enough.
+        let closed = (0..5).any(|_| {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            drop(held);
+            !answers(&format!("http://127.0.0.1:{port}"))
+        });
+        assert!(closed, "every port let go of was answered");
     }
 
     #[test]
