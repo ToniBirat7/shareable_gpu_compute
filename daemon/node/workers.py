@@ -227,6 +227,10 @@ class WorkerRegistry:
         self._asked: dict[str, float] = {}
         # node_id -> why it is held out of every plan, until it asks again.
         self._held_out: dict[str, str] = {}
+        # node_id -> when it last registered, by the wall clock. An agent
+        # registers again once a job's trainer has gone, with its card's memory
+        # measured then, which a heartbeat does not promise (D115).
+        self._registered_at: dict[str, float] = {}
         # The one lock for this orchestrator's mutable state. `JobQueue` and
         # `Dispatcher` take it from here rather than making their own, so a
         # decision that spans all three is atomic. See `daemon/utils/locking.py`.
@@ -239,6 +243,7 @@ class WorkerRegistry:
         """Add or replace a worker. Registration counts as a heartbeat."""
         again = report.node_id in self._workers
         self._workers[report.node_id] = report
+        self._registered_at[report.node_id] = time.time()
         self._left.discard(report.node_id)
         for key in [k for k in self._refused if k[0] == report.node_id]:
             del self._refused[key]
@@ -249,6 +254,11 @@ class WorkerRegistry:
             vram_free_gb=report.vram_free_gb, tflops=report.tflops,
             gpu=report.gpu_name, pool=len(self._workers),
         )
+
+    @guarded
+    def registered_at(self, node_id: str) -> float:
+        """When `node_id` last registered, by the wall clock; 0 if never."""
+        return self._registered_at.get(node_id, 0.0)
 
     @guarded
     def heartbeat(

@@ -505,6 +505,34 @@ def test_a_context_past_the_models_trained_positions_is_warned_of(config, seq_le
         assert "8192" in said[0] and "4096" in said[0], said
 
 
+def test_a_job_submitted_as_another_is_cancelled_waits_for_its_machines():
+    """D115. Yi-1.5-6B-Chat serving was cancelled and submitted again ten
+    seconds later; the cancelled trainers still held the cards, and the new
+    job was refused as too large for the pool rather than left to wait."""
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg)
+    first = q.plan(q.submit("m", model()), now=t)
+    assert first.state is JobState.PLANNED, first.reason
+    for group in first.plan.groups:
+        for stage in group.stages:
+            q.record_progress(first, stage.node_id, [{"event": "ready", "tokens_per_step": 512},
+                                                     {"event": "step", "step": 1, "loss": 1.0}])
+    q.cancel(first, "the operator stopped it")
+    # The cancelled trainers have not let go yet: the cards still read busy.
+    for i in range(4):
+        reg.heartbeat(f"lab{i}", vram_free_gb=1.0, at=t)
+    second = q.plan(q.submit("m", model()), now=t)
+    assert second.state is JobState.ADMITTED, second.reason
+    assert first.job_id in second.reason, second.reason
+    # Each machine registers again once its trainer has gone, its card free.
+    for i in range(4):
+        reg.register(lab(i), at=t)
+    second = q.plan(second, now=t)
+    assert second.state is JobState.PLANNED, second.reason
+
+
 def test_submitting_does_not_plan_anything_on_its_own():
     reg = WorkerRegistry()
     q = JobQueue(reg)

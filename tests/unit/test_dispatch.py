@@ -1780,7 +1780,10 @@ def test_a_recovery_that_needs_another_job_s_machine_sleeps_until_it_is_free():
     assert [j for j, _ in report.hibernated] == [job.job_id]
 
     q.cancel(other, why="done with it")
-    # The sleeping job's trainers stopped, and the other's machine is free.
+    # The sleeping job's trainers stopped, and the other's machine is free: its
+    # agent registers again once the trainer has gone, as every agent does after
+    # a job, which is what says its card is back (D115).
+    reg.register(reg.report(spare), at=900.0)
     beat(reg, [n for n in ids if n != nodes[0]], upto=960.0, start=900.0, vram_free_gb=8.0)
     d.tick(now=960.0)
     assert job.state is JobState.PLANNED, job.reason

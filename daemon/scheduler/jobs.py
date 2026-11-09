@@ -667,6 +667,12 @@ def _unpinned_hub_dataset(job: Job) -> str:
     return source if source.startswith("hf:") and not spec.get("revision") else ""
 
 
+# How long a machine of an ended job counts as still holding its card when it
+# has not registered again: a supervisor stops a trainer within 75 s (30 to
+# ask, 15 for SIGTERM, 30 to kill), and one that never comes back is not
+# waited for past this.
+LEAVING_S = 120.0
+
 def _past_trained_positions(job: Job) -> str:
     """A line when `seq_len` runs past the positions the model was trained on.
 
@@ -1155,11 +1161,35 @@ class JobQueue:
             if other.plan is None or other.state not in (
                 JobState.PLANNED, JobState.RUNNING, JobState.DRAINING,
             ):
+                for node in self._still_leaving(other):
+                    out.setdefault(node, other.job_id)
                 continue
             for group in other.plan.groups:
                 for stage in group.stages:
                     out.setdefault(stage.node_id, other.job_id)
         return out
+
+    @guarded
+    def _still_leaving(self, job: Job) -> list[str]:
+        """The machines of an ended `job` whose trainers may still hold their
+        cards: those whose stage had loaded and that have not registered since
+        it ended, for at most
+        `LEAVING_S`. An agent registers again once its trainer has gone, so
+        until then the free memory it last reported is the trainer's leftover.
+        Without this, a job submitted ten seconds after another was cancelled
+        was refused as too large for the pool (D115, 2026-11-09).
+        """
+        if job.plan is None or job.state not in TERMINAL or not job.reason_at:
+            return []
+        if time.time() - job.reason_at > LEAVING_S:
+            return []
+        held = {
+            node for node, sp in job.progress.stages.items() if sp.state in HOLDING_STATES
+        }
+        return [
+            node for node in dict.fromkeys(_plan_nodes(job.plan))
+            if node in held and self.registry.registered_at(node) < job.reason_at
+        ]
 
     @guarded
     def _as_if_free(self, job: Job, peers: list[Peer]) -> list[Peer]:
@@ -1183,6 +1213,9 @@ class JobQueue:
                 # reports what they left free: uncredited, a job waiting for
                 # that machine was refused on the next tick (2026-11-09).
                 peers = self._credit_evaluation(other, peers)
+            elif other.job_id != job.job_id and self._still_leaving(other):
+                # Trainers still leaving an ended job hold what they held (D115).
+                peers = credit_own_footprint(other, peers)
         return credit_own_footprint(job, peers)
 
     @guarded
