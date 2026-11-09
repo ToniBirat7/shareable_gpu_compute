@@ -6,6 +6,8 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~07:10: DiLoCo across the two machines.** A two-group LoRA (one machine a group, `sync_every` 20) ran 60 steps with two outer syncs and a drift of 0.004, and again with node-b's cable cut for 60 s between syncs: done, no restart, no missed sync, node-b's heavy transfers falling back to the tunnel and returning to the cable. Its cost is D100's: node-a's group, measured 4.55 times faster, waited 34 to 38 s of each run at the barriers. `reference/WINDOWS_NODE.md` now says how to cut the cable under a run so that it shows something.
+
 **2026-11-09 ~06:40: fourth merge of `claude/next`.**
 D104 bounded (`c97d7f15`): the coordinator's 409 to a machine re-placed in a job says it was placed again, which only a coordinator holding the new plan can say, so the supervisor stops the old trainer on the first answer rather than W27's second; live, a re-plan reached the machine's new stage in 35 s rather than 57. Why a trainer that printed its error lives on is still open.
 `test_coordinator.sh` leaves `disk-low` out of the problem lists it compares (`343f276b`): verify at 3.8 GB free failed four of its checks with nothing wrong in the code.
