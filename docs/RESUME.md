@@ -6,6 +6,10 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**2026-11-09 ~16:15: many users at once, and resubmitting.** Yi-1.5-6B-Chat served across both with four conversation slots answered four users at once with the same text each gets alone, up to near-tie rewordings late in a reply that batched nf4 kernels round differently; no reply took words from another's prompt.
+Throughput was 11.5 tokens/s for one user and 15.6 in total for four, 1.35 times: likely bitsandbytes' fast 4-bit kernel, which is for one token at a time (not measured).
+D115 (fixed `aa2f39ff`): a job submitted just after another was cancelled was refused as too large; it now waits for the machines until their agents register again, and served 57 s after the cancel.
+
 **2026-11-09 ~15:40: the pool's mirror reaches joined machines (D106), and two defects on the way.** Verify green, master pushed, Windows and macOS CI dispatched.
 D106 (fixed `5760a6ab`): the supervisor gives the fetcher the pool's address, over the cable when one is up, and the pool's id; `fetch.py` checks the mirror's certificate is for the pool's key before it sends the token. Live: node-b fetched SmolLM2-360M, 726 MB, from node-a over the cable, verified, in under 30 s; from the Hub here it is 1.2 MB/s.
 D112 (fixed `3dea3160`): a mirror that cannot fetch says why (507 and `mirror-no-room` for a full coordinator disk) instead of "fetching it now" until the worker gives up.
