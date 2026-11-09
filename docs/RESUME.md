@@ -6,6 +6,14 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
 
+**For the owner, 2026-11-09 morning.** The night's work is on master (pushed, CI green on Windows and macOS); what only you can decide:
+1. D100: split a pipeline, and size data-parallel groups' work, by measured speed as well as memory. The measurement exists (`account.compute_s`, `sync.rates`); node-a sat idle 98% of one float16 run and waited 34 to 38 s of every DiLoCo run.
+2. D101 and D103, one question about D28's order: a tunnel host, or a path measured while the cable was down, is dialled before the cable or a direct Wi-Fi address. Seen three times tonight; the cost is 47 against 915 Mbps.
+3. A link lost before a job's first checkpoint (step 20) still fails the job (*Decisions worth revisiting*).
+4. node-a: `dscp-cable` has `autoconnect` off, so every cable blip leaves `enp3s0` without an address (turning it on also brings it up at boot); Wi-Fi inbound stays closed in ufw.
+5. `/` is at 3.8 GB free: the other projects' containers live there, and nothing on the allowed list frees any.
+6. The two-machine test pool is still up and idle (coordinator and node-a agent from `dscp/tmp/e2e`, node-b's agent from `D:\Shareable-GPU`); stopping it and removing `dscp/tmp/e2e` frees about 5 GB.
+
 **2026-11-09 ~07:10: DiLoCo across the two machines.** A two-group LoRA (one machine a group, `sync_every` 20) ran 60 steps with two outer syncs and a drift of 0.004, and again with node-b's cable cut for 60 s between syncs: done, no restart, no missed sync, node-b's heavy transfers falling back to the tunnel and returning to the cable. Its cost is D100's: node-a's group, measured 4.55 times faster, waited 34 to 38 s of each run at the barriers. `reference/WINDOWS_NODE.md` now says how to cut the cable under a run so that it shows something.
 
 **2026-11-09 ~06:40: fourth merge of `claude/next`.**
