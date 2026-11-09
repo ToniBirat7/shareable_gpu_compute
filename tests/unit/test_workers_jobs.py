@@ -478,6 +478,33 @@ def test_float16_on_a_card_with_no_tensor_cores_is_warned_of(gpu, dtype, warned)
         assert gpu in said[0] and "bfloat16" in said[0], said
 
 
+@pytest.mark.parametrize(("config", "seq_len", "warned"), [
+    ({"max_position_embeddings": 4096}, 8192, True),
+    ({"max_position_embeddings": 4096}, 4096, False),
+    ({"max_position_embeddings": 4096, "rope_scaling": {"rope_type": "yarn", "factor": 4.0}}, 8192, False),
+    ({"max_position_embeddings": 4096, "rope_scaling": {"rope_type": "default"}}, 8192, True),
+    ({"text_config": {"max_position_embeddings": 4096}}, 8192, True),
+    ({}, 8192, False),
+])
+def test_a_context_past_the_models_trained_positions_is_warned_of(config, seq_len, warned):
+    """Yi-1.5-6B-Chat was trained on 4,096 positions and served at 8,192
+    without a word (2026-11-09); transformers itself warns about it."""
+    import json
+
+    reg = WorkerRegistry()
+    t = populate(reg, [lab(i) for i in range(4)])
+    all_links(reg)
+    q = JobQueue(reg)
+    job = q.submit("m", model(), seq_len=seq_len, model_config=json.dumps(config))
+    told = [w for w in q.preview(job, now=t)["warnings"] if "positions" in w]
+    assert bool(told) is warned, told
+    job = q.plan(job, now=t)
+    said = [w for w in job.warnings if "positions" in w]
+    assert bool(said) is warned, job.warnings
+    if warned:
+        assert "8192" in said[0] and "4096" in said[0], said
+
+
 def test_submitting_does_not_plan_anything_on_its_own():
     reg = WorkerRegistry()
     q = JobQueue(reg)
