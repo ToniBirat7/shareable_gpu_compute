@@ -628,6 +628,21 @@ def _assign_layers(
             # had 10.9 GB in all when it had 16.
             need_s, have_s = _gb_strings(
                 sum(needs(shares)) / 1e9, sum(p.usable_gb for p in members))
+            most = max(p.usable_gb for p in members)
+            if sum(needs(shares)) / 1e9 <= sum(p.usable_gb for p in members) and need / 1e9 > most:
+                # The pool holds it in all, and this stage on no machine: said as
+                # the pool's total, it read "needs 8.4 GB, and 8.8 GB is free"
+                # beside its own refusal (2026-11-09).
+                need_s, have_s = _gb_strings(need / 1e9, most)
+                raise TopologyError(
+                    f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
+                    f"but only {peer.usable_gb:.2f} GB is usable",
+                    "job-stage-too-large",
+                    model=model.name,
+                    need=need_s,
+                    have=have_s,
+                    machines="1 machine" if len(members) == 1 else f"{len(members)} machines",
+                )
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
                 f"but only {peer.usable_gb:.2f} GB is usable",

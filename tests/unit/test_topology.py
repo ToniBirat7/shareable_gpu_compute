@@ -849,3 +849,22 @@ def test_a_served_context_is_charged_for_the_chunk_and_the_row_it_computes():
     need8, model8 = served(32_768, batch=8)
     beyond8 = need8 - model8.total_bytes() - 7 * sum(model8.per_layer_kv_bytes)
     assert beyond8 == model8.activation_bytes_per_token * 2048 + 8 * logit, beyond8
+
+
+def test_a_stage_no_machine_can_hold_is_not_said_as_a_pool_too_small():
+    """The pool held more than the model in all, and the last stage alone, with
+    its logits, was larger than any machine: refused as "needs 8.4 GB of GPU
+    memory, and 8.8 GB is free across the 2 machines" (live, 2026-11-09), a
+    sentence that contradicts its own refusal."""
+    import daemon.problems as problems
+
+    model = uniform_model(24, 0.1, logit_bytes_per_token=4_000_000)
+    peers = pool(2, vram=4.2)
+    with pytest.raises(TopologyError) as refused:
+        solve(peers, fast_links(peers), model, seq_len=1000, batch=1)
+    exc = refused.value
+    assert exc.code == "job-stage-too-large", (exc.code, str(exc))
+    said = problems.say(exc.code, **exc.fields)
+    need = float(exc.fields["need"].split()[0])
+    have = float(exc.fields["have"].split()[0])
+    assert need > have, said["sentence"]
