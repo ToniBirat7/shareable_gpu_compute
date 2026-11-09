@@ -9,7 +9,7 @@ Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 **2026-11-09 ~05:40: third merge of `claude/next`: pre-training across the two machines, and D102.**
 SmolLM2-135M from scratch, node-b layers 0 to 24 and node-a 24 to 30 on the cable, the cable cut at step 37 after the step-20 checkpoint: the job resumed from step 20 and finished 60 steps.
 It also found D102, fixed in `54e0e957` with a red test: node-a's stage of the old launch timed out on the dead socket a minute after the re-plan, its error was read as the new launch failing, and it spent a second restart and moved the job to node-b, the slower card. A machine re-placed in a job is now answered 409 until it fetches its new stage; rerun live, the job recovered once and stayed on node-a.
-Open from the same runs: D103 (owner's call on D28's order: a path a probe measured while the cable was down is dialled before the cable once it is back, until a re-probe ten idle minutes later) and D104 (a stage outlives its own error by up to a minute, now bounded by D102's 409 to about 30 s; not yet traced).
+Open from the same runs: D103 (owner's call on D28's order: a path a probe measured while the cable was down is dialled before the cable once it is back, until a re-probe ten idle minutes later) and D104 (the trainer process outlives its own error by up to a minute; D102's 409s now stop it at the second keepalive, about 60 s; next step a `py-spy dump`).
 Before cutting a cable in a test, check that the run is on it: node-a's `dscp-cable` profile drops its address on every cut, and a run on the tunnel proves nothing about the cable.
 
 **2026-11-09 ~05:00: second merge of `claude/next`**, after a review of its two fixes.
