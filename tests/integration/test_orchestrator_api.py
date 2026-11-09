@@ -435,24 +435,37 @@ async def test_a_quantised_base_is_refused_for_pretraining_at_submission(client)
     assert "no gradient to take" in r.json()["detail"]
 
 
-@pytest.mark.parametrize("over", [
-    # A served model's prefill is one conversation's whole prompt in one frame:
-    # 30,000 tokens at hidden 5120 is 307 MB.
-    {"model": "qwen2.5-14b", "mode": "generate", "serve": True, "seq_len": 30_000},
-    # A training micro-batch is `batch` windows, raw when the int8 codec meets
-    # a value it cannot scale: 2 x 16,384 at hidden 4096 is 269 MB.
-    {"model": "qwen3-8b", "mode": "lora", "batch": 2, "seq_len": 16_384},
-])
-async def test_a_frame_the_wire_cannot_carry_is_refused_at_submission(client, over):
-    """Above the wire's 256 MB a stage raised `FrameTooLarge` on its first long
-    prompt or first step, nothing caught it, and the job failed after every
-    stage had loaded a model (I8)."""
-    over = dict(over)
-    slug = over.pop("model")
+async def test_a_micro_batch_the_wire_cannot_carry_is_refused_where_it_is_planned(client):
+    """Above the wire's 256 MB a stage raised `FrameTooLarge` on its first step
+    (I8). It is the planner's answer, because only a plan knows whether a
+    boundary exists (D80): 2 x 16,384 at hidden 4096 is 269 MB, and Qwen3-8B
+    at bfloat16 needs more than one of these cards."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
     r = await client.post("/api/v1/jobs", json={
-        "model_name": slug, "config": config(slug), "dtype": "bfloat16", **over})
-    assert r.status_code == 422, r.text
-    assert "256 MB" in r.json()["detail"]
+        "model_name": "qwen3-8b", "config": config("qwen3-8b"), "dtype": "bfloat16",
+        "mode": "lora", "batch": 2, "seq_len": 16_384, "recompute": "block",
+        "loss_chunk": 512})
+    assert r.status_code == 409, r.text
+    job = r.json()["detail"]["job"]
+    assert job["problem"]["code"] == "job-frame-too-large", job["problem"]
+    assert "batch 1 or less" in job["problem"]["remedy"], job["problem"]
+
+
+async def test_a_long_prompt_is_not_refused_for_the_frame(client):
+    """A prompt goes down the pipe 2,048 tokens at a time (I8b), so a context of
+    32,768 at hidden 4096, 268 MB whole, was refused for a frame it never sends."""
+    ids = [f"lab{i}" for i in range(4)]
+    for n in ids:
+        await enrol(client, n, 1)
+    await mesh(client, ids)
+    r = await client.post("/api/v1/jobs", json={
+        "model_name": "qwen3-8b", "config": config("qwen3-8b"), "dtype": "nf4",
+        "mode": "generate", "serve": True, "seq_len": 32_768})
+    assert r.status_code == 200, r.text
+    assert r.json()["plan"]["stages_per_group"] > 1, r.json()["plan"]
 
 
 async def test_the_workload_reaches_the_worker_that_has_to_run_it(client):

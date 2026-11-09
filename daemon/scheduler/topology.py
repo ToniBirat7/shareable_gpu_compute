@@ -28,6 +28,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from daemon.models.generate import PREFILL_CHUNK
+from daemon.net.wire import MAX_FRAME
 from daemon.utils.plural import counted
 
 # D6, revised after Spike 1. Deeper pipelines add hops that no longer hide
@@ -63,6 +65,10 @@ TIER_LAPTOP = 2
 # fraction of a card; under-reserving admits a job that OOMs at step 0, after
 # every stage has spent a cold minute loading weights.
 RESERVED_VRAM_GB = 0.7
+
+# A boundary frame's safetensors header, and room to spare: what a frame
+# carries beyond its tensors' bytes.
+FRAME_HEADER_BYTES = 64 * 1024
 
 
 def _mode(recompute: bool | str) -> str:
@@ -263,6 +269,41 @@ class TopologyError(ValueError):
         self.fields = fields
 
 
+def _boundary_dtype_bytes(model: ModelProfile) -> int:
+    """What one activation element crosses a boundary in: the compute dtype,
+    float32 for a float32 job and two bytes for every other, quantised included."""
+    return 4 if model.weight_bytes_per_param >= 4 else 2
+
+
+def _frame_too_large(model: ModelProfile, seq_len: int, batch: int) -> TopologyError | None:
+    """Why a training micro-batch cannot cross a boundary, or None.
+
+    It crosses as one frame, the hidden state with its labels (int64), and
+    `wire.MAX_FRAME` is the most a stage sends or takes in one. Past it the
+    sender's writer refuses the frame and the receiver waits in `recv` for good
+    (D80), so a pipeline at that batch is never planned. A prompt is sent in
+    chunks (I8b) and is no concern here.
+    """
+    per_row = seq_len * (model.hidden_size * _boundary_dtype_bytes(model) + 8)
+    room = MAX_FRAME - FRAME_HEADER_BYTES
+    if per_row <= 0 or max(batch, 1) * per_row <= room:
+        return None
+    fit = room // per_row
+    # One decimal: just past the bound, a whole number reads "256 MB, past 256 MB".
+    size = f"{max(batch, 1) * per_row / 2**20:.1f} MB"
+    return TopologyError(
+        f"a micro-batch of {max(batch, 1)} x {seq_len} tokens at hidden "
+        f"{model.hidden_size} is {size} across a stage boundary, past the "
+        f"{MAX_FRAME >> 20} MB one frame carries",
+        "job-frame-too-large",
+        model=model.name,
+        size=size,
+        limit=f"{MAX_FRAME >> 20} MB",
+        batch=str(fit),
+        tokens=str(room // (model.hidden_size * _boundary_dtype_bytes(model) + 8)),
+    )
+
+
 def training_bytes_per_param(
     mode: str, optimizer: str, weight_bytes: float
 ) -> float:
@@ -330,7 +371,7 @@ def _min_stages(
 
 def fixed_bytes(
     model: ModelProfile, idx: int, last: int, tokens: int = 0, loss_chunk: int = 0,
-    generate: bool = False,
+    generate: bool = False, logit_rows: int = 0,
 ) -> int:
     """What a stage owes to its *position*, before it holds a single layer.
 
@@ -340,6 +381,10 @@ def fixed_bytes(
     are `tokens x vocab` and so are the largest single tensor in the whole run:
     on Qwen3-4B they are 0.61 MB per token, against 0.16 MB per token per layer
     for everything else. None of it scales with the layer count.
+
+    `logit_rows` is how many positions a forward-only pass runs the head over,
+    where that is not every token: a served model draws from each row's last
+    position only. Zero is every token, as an evaluation's loss needs.
     """
     need = model.embedding_bytes if idx == 0 else 0
     if generate:
@@ -355,7 +400,7 @@ def fixed_bytes(
         if generate:
             need += (
                 model.logit_inference_bytes_per_token or model.logit_bytes_per_token
-            ) * tokens
+            ) * (logit_rows or tokens)
             return need
         # With a loss chunk the head runs over slices and only one slice's
         # logits are alive at a time, so the largest tensor in the run shrinks by
@@ -390,6 +435,7 @@ def _assign_layers(
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
     generate: bool = False,
+    logit_rows: int = 0,
 ) -> tuple[Stage, ...]:
     """Memory-weighted layer assignment across one group's stages.
 
@@ -410,7 +456,7 @@ def _assign_layers(
     capacity = [
         max(
             p.usable_gb
-            - _fixed_bytes(model, i, last, tokens, loss_chunk, generate) / 1e9
+            - _fixed_bytes(model, i, last, tokens, loss_chunk, generate, logit_rows) / 1e9
             - (
                 model.trainable_params(
                     0, 0, embedding=(i == 0), head=(i == last)
@@ -514,7 +560,7 @@ def _assign_layers(
         # With the loss chunk: the shares were weighted with it, and checking
         # against the whole vocabulary's logits charged Qwen2.5-14B's last stage
         # for 152,064 per token it never allocates, refusing a job this pool holds.
-        need += _fixed_bytes(model, idx, last, tokens, loss_chunk, generate)
+        need += _fixed_bytes(model, idx, last, tokens, loss_chunk, generate, logit_rows)
         # 1F1B keeps several micro-batches alive at once, and stage i holds the
         # most it will ever hold at the start: P - i of them. The activations of
         # each are what the backward pass reads, so they cannot be freed until
@@ -582,6 +628,21 @@ def _assign_layers(
             # had 10.9 GB in all when it had 16.
             need_s, have_s = _gb_strings(
                 sum(needs(shares)) / 1e9, sum(p.usable_gb for p in members))
+            most = max(p.usable_gb for p in members)
+            if sum(needs(shares)) / 1e9 <= sum(p.usable_gb for p in members) and need / 1e9 > most:
+                # The pool holds it in all, and this stage on no machine: said as
+                # the pool's total, it read "needs 8.4 GB, and 8.8 GB is free"
+                # beside its own refusal (2026-11-09).
+                need_s, have_s = _gb_strings(need / 1e9, most)
+                raise TopologyError(
+                    f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
+                    f"but only {peer.usable_gb:.2f} GB is usable",
+                    "job-stage-too-large",
+                    model=model.name,
+                    need=need_s,
+                    have=have_s,
+                    machines="1 machine" if len(members) == 1 else f"{len(members)} machines",
+                )
             raise TopologyError(
                 f"stage {idx} on {peer.node_id} needs {need/1e9:.2f} GB "
                 f"but only {peer.usable_gb:.2f} GB is usable",
@@ -759,6 +820,7 @@ def _build_groups(
     loss_chunk: int = 0,
     train_per_param: float = 0.0,
     generate: bool = False,
+    logit_rows: int = 0,
 ) -> tuple[list[Group], int, list[str], str | None]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -811,7 +873,7 @@ def _build_groups(
             # the submitter, in group 1, held none pinned (review, 2026-11-08).
             stages = _assign_layers(
                 model, ordered, pinned_first_k if sub is not None else 0, tokens, microbatches,
-                recompute, loss_chunk, train_per_param, generate,
+                recompute, loss_chunk, train_per_param, generate, logit_rows,
             )
             hops = [
                 links.get((a.node_id, b.node_id), 0.0)
@@ -940,11 +1002,16 @@ def solve(
     # at once, and `batch` is how many that is (Q3); the profile's figure is one
     # conversation's. The activations and the logits are another matter: a pass
     # is one conversation's prompt or one token for each, never `batch` whole
-    # sequences, so those are charged for one sequence. Charged for `batch` of
-    # them, eight conversations at 7B asked 30 GB of a stage that uses five.
+    # sequences. Charged for `batch` of them, eight conversations at 7B asked
+    # 30 GB of a stage that uses five. Nor one whole sequence: a prompt goes in
+    # chunks of `PREFILL_CHUNK` (I8b), and the head runs over each row's last
+    # position only, so the logits are `batch` rows. Charged for the context,
+    # Qwen2.5-0.5B serving 16,384 tokens asked 6.29 GB of a stage (2026-11-09).
     tokens = batch * seq_len
+    logit_rows = 0
     if mode == "generate":
-        tokens = seq_len + max(batch, 1)
+        tokens = max(min(seq_len, PREFILL_CHUNK), batch, 1)
+        logit_rows = max(batch, 1)
         if batch > 1:
             model = replace(
                 model, per_layer_kv_bytes=tuple(k * batch for k in model.per_layer_kv_bytes))
@@ -1010,7 +1077,11 @@ def solve(
     # for an even split. So the minimum is a starting point and the loop tries
     # deeper pipelines rather than giving up on the first refusal.
     last_error: TopologyError | None = None
+    too_large = None if mode == "generate" else _frame_too_large(model, seq_len, batch)
     for stages_per_group in range(p_min, len(peers) + 1):
+        if stages_per_group > 1 and too_large is not None:
+            # Deeper is the same frame: what refuses this depth refuses them all.
+            raise too_large
         try:
             groups, n_groups, group_notes, tier1_group_limit_warning = _build_groups(
                 peers, links, model, lab,
@@ -1023,6 +1094,7 @@ def solve(
                 loss_chunk=loss_chunk,
                 train_per_param=train_per_param,
                 generate=mode == "generate",
+                logit_rows=logit_rows,
                 submitter_id=submitter_id,
                 pinned_first_k=pinned_first_k,
             )
@@ -1104,8 +1176,7 @@ def solve(
         # two bytes, a float32 job's or a batch of four's boundary time was
         # shown two to four times too short (review, 2026-11-08).
         activation_bytes=model.activation_bytes(
-            seq_len, 1 if mode == "generate" else max(batch, 1),
-            4 if model.weight_bytes_per_param >= 4 else 2),
+            seq_len, 1 if mode == "generate" else max(batch, 1), _boundary_dtype_bytes(model)),
         warnings=tuple(warnings),
         tier1_group_limit_warning=tier1_group_limit_warning,
     )

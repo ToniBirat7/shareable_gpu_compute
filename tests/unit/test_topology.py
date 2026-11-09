@@ -783,3 +783,88 @@ def test_the_boundary_time_shown_is_for_a_micro_batch():
     one = solve(peers, fast_links(peers), m, seq_len=512, batch=1)
     four = solve(peers, fast_links(peers), m, seq_len=512, batch=4)
     assert four.activation_bytes == 4 * one.activation_bytes
+
+
+# ───────────────────────── the boundary frame ─────────────────────────
+
+
+def test_a_micro_batch_too_big_for_one_frame_is_not_split_across_machines():
+    """One micro-batch crosses a boundary as one frame, and a frame past the
+    wire's bound is refused by the sender's writer thread while the receiver
+    waits in `recv` for good (D80). 7B to 40B is hidden 4096 to 8192, so batch 4
+    at 4,096 tokens and hidden 8192 is 268 MB: D21's own jobs, planned and hung."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    peers = pool(2, vram=8.0)
+    with pytest.raises(TopologyError) as refused:
+        solve(peers, fast_links(peers), model, seq_len=4096, batch=4)
+    assert refused.value.code == "job-frame-too-large"
+    assert refused.value.fields["batch"] == "3", refused.value.fields
+    assert refused.value.fields["size"] == "256.1 MB", "just past the bound reads as at it"
+    plan = solve(peers, fast_links(peers), model, seq_len=4096, batch=3)
+    assert plan.stages_per_group == 2
+
+
+def test_a_micro_batch_on_one_machine_crosses_no_boundary():
+    """One stage sends nothing, so the frame bound is no reason to refuse it."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    plan = solve([Peer("big", TIER_LAB, 16.0, 30.0)], {}, model, seq_len=4096, batch=4)
+    assert plan.stages_per_group == 1
+
+
+def test_a_long_prompt_is_not_refused_for_the_frame():
+    """A prompt goes down the pipe in chunks of 2,048 tokens (I8b), so a long
+    context is no larger a frame than a short one."""
+    model = uniform_model(24, 0.5, hidden=8192)
+    peers = pool(2, vram=8.0)
+    plan = solve(peers, fast_links(peers), model, seq_len=32768, batch=1, mode="generate")
+    assert plan.stages_per_group == 2
+
+
+def test_a_served_context_is_charged_for_the_chunk_and_the_row_it_computes():
+    """A prompt goes down the pipe 2,048 tokens at a time (I8b) and the head runs
+    over each row's last position only, so neither the activations nor the
+    logits grow with the context. Charged for all of it, Qwen2.5-0.5B serving
+    16,384 tokens asked 6.29 GB of a stage and was refused on a pool that holds
+    it (live, 2026-11-09): 151,936 logits a token for 16,386 tokens."""
+    import json
+    from pathlib import Path
+
+    from daemon.models.profiler import profile_config
+
+    cfg = json.loads((Path(__file__).parents[1] / "fixtures/configs/qwen2.5-7b.json").read_text())
+
+    def served(seq_len: int, batch: int = 1) -> tuple[int, ModelProfile]:
+        model = profile_config(cfg, name="Qwen2.5-7B", dtype="nf4", seq_len=seq_len)
+        plan = solve([Peer("big", TIER_LAB, 40.0, 30.0)], {}, model, seq_len=seq_len,
+                     batch=batch, mode="generate")
+        (stage,) = plan.groups[0].stages
+        return stage.bytes_required, model
+
+    need, model = served(32_768)
+    caches = sum(model.per_layer_kv_bytes)
+    beyond = need - (model.total_bytes() - caches) - caches
+    logit = model.logit_inference_bytes_per_token or model.logit_bytes_per_token
+    assert beyond == model.activation_bytes_per_token * 2048 + logit, (beyond, logit)
+    # Eight conversations decode a token each: eight rows of logits.
+    need8, model8 = served(32_768, batch=8)
+    beyond8 = need8 - model8.total_bytes() - 7 * sum(model8.per_layer_kv_bytes)
+    assert beyond8 == model8.activation_bytes_per_token * 2048 + 8 * logit, beyond8
+
+
+def test_a_stage_no_machine_can_hold_is_not_said_as_a_pool_too_small():
+    """The pool held more than the model in all, and the last stage alone, with
+    its logits, was larger than any machine: refused as "needs 8.4 GB of GPU
+    memory, and 8.8 GB is free across the 2 machines" (live, 2026-11-09), a
+    sentence that contradicts its own refusal."""
+    import daemon.problems as problems
+
+    model = uniform_model(24, 0.1, logit_bytes_per_token=4_000_000)
+    peers = pool(2, vram=4.2)
+    with pytest.raises(TopologyError) as refused:
+        solve(peers, fast_links(peers), model, seq_len=1000, batch=1)
+    exc = refused.value
+    assert exc.code == "job-stage-too-large", (exc.code, str(exc))
+    said = problems.say(exc.code, **exc.fields)
+    need = float(exc.fields["need"].split()[0])
+    have = float(exc.fields["have"].split()[0])
+    assert need > have, said["sentence"]

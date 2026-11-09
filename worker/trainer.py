@@ -61,6 +61,7 @@ from daemon.models.boundary import (  # noqa: E402
     run_epilogue,
     run_layers,
 )
+from daemon.models.generate import PREFILL_CHUNK  # noqa: E402
 from daemon.models.manifest import positional  # noqa: E402
 from daemon.net import codec, paths  # noqa: E402
 from daemon.net.channel import Channel, ChannelClosed  # noqa: E402
@@ -3480,10 +3481,6 @@ def train(args, device: torch.device) -> int:
 GENERATE_REPORT_EVERY = 16
 # How often an idle served stage looks for the request its supervisor fetched.
 SERVE_POLL_S = 0.01
-# Tokens of a prompt sent down the pipe in one pass. A whole prompt in one frame
-# capped the context at what a frame holds (16,384 tokens at hidden 8192), so a
-# long one goes in chunks (I8b); 2,048 at hidden 8192 is a 32 MB frame.
-PREFILL_CHUNK = 2048
 # How long a stage waits for an adapter a request named. A whole adapter is
 # megabytes; past this the link or the coordinator is the problem.
 ADAPTER_WAIT_S = 120.0
