@@ -2570,11 +2570,7 @@ impl Client {
 
     /// Fetch the assembled adapter for post-training evaluation.
     pub fn fetch_eval_adapter(&self, job_id: &str, into: &std::path::Path) -> Result<u64, String> {
-        let ask = Ask {
-            what: "eval_adapter",
-            route: &format!("/jobs/{job_id}/eval/adapter"),
-            query: &[("node_id", self.node_id.clone())],
-        };
+        let ask = Ask { what: "eval_adapter", route: &format!("/jobs/{job_id}/eval/adapter"), query: &[] };
         match self.fetch_resumed(&ask, into, &|_| {})? {
             Fetched::Whole(n) => Ok(n),
             Fetched::Told(v) => Err(format!("eval adapter fetch answered {v} where the file was expected")),
@@ -3977,6 +3973,17 @@ mod corpus_tests {
         let err = c.fetch_served_adapter("j", "a1", &into).unwrap_err();
         assert!(err.contains("416"), "{err}");
         assert_eq!(served.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_eval_adapter_is_asked_for_with_one_node_id() {
+        // `fetch_once` names the node on every download; the evaluation's own
+        // query named it again, and the coordinator logged `node_id=a&node_id=a`.
+        let (c, served) = orchestrator(vec![reply("416 Range Not Satisfiable", "", b"")]);
+        let (_scratch, into) = scratch("eval-adapter");
+        let _ = c.fetch_eval_adapter("j", &into).unwrap_err();
+        let seen = served.join().unwrap();
+        assert_eq!(seen[0].0, "GET /api/v1/jobs/j/eval/adapter?node_id=lab0 HTTP/1.1");
     }
 
     #[test]
