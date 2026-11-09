@@ -667,6 +667,32 @@ def _unpinned_hub_dataset(job: Job) -> str:
     return source if source.startswith("hf:") and not spec.get("revision") else ""
 
 
+def _past_trained_positions(job: Job) -> str:
+    """A line when `seq_len` runs past the positions the model was trained on.
+
+    Yi-1.5-6B-Chat names 4,096 and was served at 8,192 without a word
+    (2026-11-09); transformers itself warns at generation time. A config that
+    scales its rotary positions (YaRN, linear, dynamic) was made for more, so
+    it is taken at its word.
+    """
+    from daemon.models.profiler import _text_config
+
+    try:
+        raw = json.loads(job.model_config) if job.model_config else {}
+    except ValueError:
+        return ""
+    cfg = _text_config(raw) if isinstance(raw, dict) else {}
+    trained = cfg.get("max_position_embeddings")
+    scaling = cfg.get("rope_scaling") or cfg.get("rope_parameters") or {}
+    kind = (scaling.get("rope_type") or scaling.get("type")) if isinstance(scaling, dict) else None
+    if not isinstance(trained, int) or job.seq_len <= trained or kind not in (None, "default"):
+        return ""
+    return (
+        f"seq_len {job.seq_len} is past the {trained} positions {job.model_name} was trained on, "
+        f"and its config scales no rotary positions: what it reads past position {trained} "
+        f"is outside anything it learned"
+    )
+
 class JobQueue:
     """Submit, admit, plan. Deliberately small and synchronous.
 
@@ -1160,6 +1186,13 @@ class JobQueue:
         return credit_own_footprint(job, peers)
 
     @guarded
+    def _advice(self, job: Job, plan: Plan) -> list[str]:
+        """What a submission should be told that does not stop it from running."""
+        said = self._slow_half_precision(job, plan)
+        past = _past_trained_positions(job)
+        return [*said, past] if past else said
+
+    @guarded
     def _slow_half_precision(self, job: Job, plan: Plan) -> list[str]:
         """For a float16 job, one line per card in `plan` with no tensor cores,
         whose float16 matmuls ran at a quarter of bfloat16's speed on node-b
@@ -1425,7 +1458,7 @@ class JobQueue:
         ]
         try:
             plan = self._solve(job, peers)
-            warnings = [*plan.warnings, *self._slow_half_precision(job, plan)]
+            warnings = [*plan.warnings, *self._advice(job, plan)]
         except TopologyError as exc:
             try:
                 plan = self._solve(job, [
@@ -1438,11 +1471,11 @@ class JobQueue:
                     reason, said, later = waits
                     return {"fits": True, "waits": True, "reason": reason, "problem": said,
                             "plan": later, "credits": owed,
-                            "warnings": [*later.warnings, *self._slow_half_precision(job, later)]}
+                            "warnings": [*later.warnings, *self._advice(job, later)]}
                 return no(f"nothing left that can hold this job: {anchor_exc}",
                           _said(anchor_exc), owed)
             warnings = [*plan.warnings, f"planned on Tier 1 alone: {exc}",
-                        *self._slow_half_precision(job, plan)]
+                        *self._advice(job, plan)]
         else:
             short, said = self._disk_shortfall(job, plan)
             if short:
@@ -1668,7 +1701,7 @@ class JobQueue:
                 f"{unpinned} names no revision, so machines that build it on different "
                 f"days may train on different data; name a revision to pin it"
             )
-        warnings.extend(self._slow_half_precision(job, plan))
+        warnings.extend(self._advice(job, plan))
         job.warnings = tuple(warnings)
         self._no_longer_waiting(job)
         self._register_stages(job)

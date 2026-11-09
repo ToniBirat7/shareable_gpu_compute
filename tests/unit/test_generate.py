@@ -282,8 +282,11 @@ def test_a_prompt_prefilled_in_chunks_decodes_what_the_whole_model_does(chunks):
     frame can carry (16,384 tokens at hidden 8192). In chunks, each continuing
     its row where the last left off, the answer is the same."""
     model = _model()
+    assert _chunked_greedy(model, PROMPTS[2], chunks) == _whole_greedy(model, PROMPTS[2], 8)
+
+
+def _chunked_greedy(model, prompt, chunks):
     _, layers = find_decoder_layers(model)
-    prompt = PROMPTS[2]
     assert sum(chunks) == len(prompt)
     stages = [(0, 2, SlotCache(2, 64)), (2, len(layers), SlotCache(2, 64))]
     out = list(prompt)
@@ -303,7 +306,7 @@ def test_a_prompt_prefilled_in_chunks_decodes_what_the_whole_model_does(chunks):
                 hidden = slots_forward(model, layers, start, end, hidden, cache, at=where)
             feed = sample(run_epilogue(model, hidden[1:2, -1:]), 0.0)
             out.append(feed)
-    assert out == _whole_greedy(model, prompt, 8)
+    return out
 
 
 def test_a_config_file_is_checked_as_the_built_config_would_be():
@@ -317,3 +320,28 @@ def test_a_config_file_is_checked_as_the_built_config_would_be():
         {"model_type": "qwen2", "sliding_window": 131072, "use_sliding_window": False}, "qwen2"
     )
     check_config_json({"model_type": "qwen3", "sliding_window": None}, "qwen3")
+
+
+def test_attention_in_query_blocks_decodes_what_the_whole_model_does(monkeypatch):
+    """A card with no fused bfloat16 attention (Turing) holds every score of a
+    prefill chunk at once: 3.7 GB for one layer of a 2048-token chunk against
+    6144 keys on a GTX 1650 Ti, which Windows spilled into system memory. In
+    blocks of rows the answer is the same and no call sees more than a block."""
+    from transformers import AttentionInterface
+    from transformers.integrations import sdpa_attention
+
+    from daemon.models.generate import bound_attention
+
+    assert _model().config._attn_implementation == "sdpa"
+    monkeypatch.setitem(AttentionInterface._global_mapping, "sdpa", sdpa_attention.sdpa_attention_forward)
+    rows: list[int] = []
+    real = sdpa_attention.sdpa_attention_forward
+    monkeypatch.setattr(sdpa_attention, "sdpa_attention_forward",
+                        lambda m, q, *a, **k: (rows.append(q.shape[2]), real(m, q, *a, **k))[1])
+    model = _model()
+    want = _whole_greedy(model, PROMPTS[2], 8)
+    bound_attention(budget=1)
+    for chunks in ([3, 3, 1], [7]):
+        assert _chunked_greedy(model, PROMPTS[2], chunks) == want
+    assert _whole_greedy(model, PROMPTS[2], 8) == want
+    assert rows and max(rows) == 1

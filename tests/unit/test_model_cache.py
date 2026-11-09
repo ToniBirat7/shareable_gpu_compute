@@ -160,9 +160,10 @@ def test_a_corrupt_index_is_refused_rather_than_ignored(tmp_path):
 class Hub:
     """A stand-in for huggingface.co that can drop a connection mid-file."""
 
-    def __init__(self, tmp_path: Path, blobs: dict[str, bytes], cut_after: int = 0):
+    def __init__(self, tmp_path: Path, blobs: dict[str, bytes], cut_after: int = 0, cuts: int = 1):
         self.blobs = blobs
         self.cut_after = cut_after
+        self.cuts = cuts
         self.served = 0
         self.ranges: list[str] = []
         hub = self
@@ -200,11 +201,11 @@ class Hub:
                 else:
                     self.send_response(200)
                 body = blob[start:]
-                if hub.cut_after and len(body) > hub.cut_after:
+                if hub.cut_after and hub.cuts and len(body) > hub.cut_after:
                     # Announce the full length and send less: exactly what a
                     # stalled uplink looks like from the client's side.
                     body = body[: hub.cut_after]
-                    hub.cut_after = 0
+                    hub.cuts -= 1
                 self.send_header("content-length", str(len(blob) - start))
                 self.end_headers()
                 self.wfile.write(body)
@@ -239,8 +240,8 @@ def hub(tmp_path, monkeypatch):
     made = {}
     monkeypatch.setattr("daemon.models.cache.DISK_FLOOR", 0.0)
 
-    def build(blobs, cut_after=0):
-        h = Hub(tmp_path, blobs, cut_after)
+    def build(blobs, cut_after=0, cuts=1):
+        h = Hub(tmp_path, blobs, cut_after, cuts)
         made["h"] = h
         monkeypatch.setenv("DSCP_MODEL_MIRROR", h.url)
         return h
@@ -297,23 +298,33 @@ def test_fetching_twice_downloads_nothing(hub, tmp_path):
     assert server.served == before, "a verified model was downloaded again"
 
 
-def test_a_stalled_download_resumes_rather_than_starting_again(hub, tmp_path):
+def test_a_stalled_download_resumes_rather_than_starting_again(hub, tmp_path, monkeypatch):
     """The failure this exists for: node-b stopped at 6.3 GB of 8.06 and had no
-    way to continue."""
+    way to continue. And within the same fetch: a stall at 3.7 GB of a 12 GB
+    model ended the job whose stage was fetching it (D105, 2026-11-09)."""
+    monkeypatch.setattr(fetch, "RETRY_PAUSE_S", 0.0)
     server = hub(FILES, cut_after=1000)
+    root = tmp_path / "cache"
+
+    got = fetch.fetch("org/tiny", root)
+    assert got["verified"] is True
+    assert any(r.startswith("bytes=1000-") for r in server.ranges), server.ranges
+    assert got["downloaded"] == len(WEIGHTS) + 23, "counted once, across the resume"
+    assert (root / "tiny" / "model.safetensors").read_bytes() == WEIGHTS
+
+
+def test_a_download_that_keeps_stalling_fails_and_keeps_its_resume_point(hub, tmp_path, monkeypatch):
+    """A few resumes, not forever: an uplink that is down stays down, and the
+    stage's machine is needed elsewhere. What came is kept for the next try."""
+    monkeypatch.setattr(fetch, "RETRY_PAUSE_S", 0.0)
+    server = hub(FILES, cut_after=100, cuts=1000)
     root = tmp_path / "cache"
 
     with pytest.raises(fetch.FetchError, match="expected"):
         fetch.fetch("org/tiny", root)
     part = root / "tiny" / "model.safetensors.part"
-    assert part.exists() and part.stat().st_size == 1000
-
-    got = fetch.fetch("org/tiny", root)
-    assert got["verified"] is True
-    assert any(r.startswith("bytes=1000-") for r in server.ranges), server.ranges
-    # Only the remainder crossed the wire the second time.
-    assert got["downloaded"] < len(WEIGHTS)
-    assert (root / "tiny" / "model.safetensors").read_bytes() == WEIGHTS
+    assert part.exists() and part.stat().st_size == 100 * (fetch.STALL_RETRIES + 1)
+    assert len(server.ranges) == fetch.STALL_RETRIES
 
 
 def test_wrong_bytes_are_refused_and_the_partial_removed(hub, tmp_path):

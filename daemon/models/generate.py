@@ -90,6 +90,68 @@ def check_config_json(cfg: Mapping[str, Any], name: str) -> None:
     check_config(SimpleNamespace(**_text_config(dict(cfg))), name)
 
 
+# Bytes one attention score costs when SDPA has no fused kernel and builds the
+# whole matrix: 1288 MiB for 32 heads x 2048 x 2048 in bfloat16 on a GTX 1650
+# Ti (sm75, torch 2.13, 2026-11-09). The same call with a fused kernel (any
+# dtype on an RTX 3060, float16 on the 1650 Ti) held 16 MiB.
+SCORE_BYTES = 10
+ATTENTION_BUDGET = 256 * 2**20
+
+
+def needs_bounded_attention(device: Any, dtype: Any) -> bool:
+    """Whether this card builds every score of a bfloat16 attention call.
+
+    PyTorch's fused SDPA kernels take bfloat16 only from Ampere (sm80) on, so
+    a Turing or older card falls back to the math kernel, whose memory grows
+    with queries x keys. A served prefill chunk is 2048 queries against every
+    key before it: at 5,367 tokens a GTX 1650 Ti stage peaked at 5.1 GB on a
+    4 GB card, and Windows paged it into system memory rather than failing.
+    """
+    import torch
+
+    return bool(device.type == "cuda" and dtype == torch.bfloat16
+                and torch.cuda.get_device_capability(device) < (8, 0))
+
+
+def bound_attention(budget: int = ATTENTION_BUDGET) -> None:
+    """Make transformers' `sdpa` attend in blocks of query rows within `budget`.
+
+    Exact: each query row's softmax reads only its own scores, so a block of
+    rows with its rows of the mask is the same arithmetic. A causal call with
+    no mask gets the rows of the causal mask explicitly, aligned to the last
+    key, which is where a prefill chunk's queries sit. Calls that fit run whole.
+    The mapping is global to the process, so only a serving stage calls this.
+    """
+    import torch
+    from transformers import AttentionInterface
+    from transformers.integrations import sdpa_attention
+
+    whole = sdpa_attention.sdpa_attention_forward
+
+    def blocked(module: Any, query: Any, key: Any, value: Any, attention_mask: Any,
+                *args: Any, is_causal: bool | None = None, **kwargs: Any) -> Any:
+        heads, q, k = query.shape[1], query.shape[2], key.shape[2]
+        rows = max(1, budget // (heads * k * SCORE_BYTES))
+        if q <= rows:
+            return whole(module, query, key, value, attention_mask, *args, is_causal=is_causal, **kwargs)
+        causal = attention_mask is None and (
+            is_causal if is_causal is not None else getattr(module, "is_causal", True))
+        outs = []
+        for lo in range(0, q, rows):
+            hi = min(lo + rows, q)
+            mask = attention_mask
+            if mask is not None and mask.shape[2] != 1:
+                mask = mask[:, :, lo:hi]
+            elif causal:
+                seen = torch.arange(k - q + lo, k - q + hi, device=query.device)
+                mask = (torch.arange(k, device=query.device)[None, :] <= seen[:, None])[None, None]
+            out, _ = whole(module, query[:, :, lo:hi], key, value, mask, *args, is_causal=False, **kwargs)
+            outs.append(out)
+        return torch.cat(outs, dim=1), None
+
+    AttentionInterface.register("sdpa", blocked)
+
+
 def new_cache(model: Any) -> Any:
     """An empty KV cache sized for the whole model, filled only for our layers.
 

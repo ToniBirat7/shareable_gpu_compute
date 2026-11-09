@@ -71,6 +71,11 @@ SKIP_PREFIXES = ("onnx/", "openvino/", "coreml/", ".git")
 
 CHUNK = 1 << 20
 TIMEOUT_S = 60
+# How many times one file is resumed from its `.part` within a fetch, and the
+# first pause between (doubled each time). A 12 GB model over Wi-Fi stalled
+# once at 3.7 GB and the stage's job ended with the resume point on disk (D105).
+STALL_RETRIES = 4
+RETRY_PAUSE_S = 2.0
 
 
 class FetchError(RuntimeError):
@@ -306,6 +311,30 @@ def verify(model_dir: Path, files: list[File]) -> list[str]:
     return problems
 
 
+def _download_resuming(url: str, target: Path, expect: int, sha256: str) -> int:
+    """`_download`, resumed from its `.part` up to `STALL_RETRIES` times.
+
+    Only a transfer that stopped is tried again: one whose bytes were wrong or
+    too many has had its `.part` removed, and repeating it fetches the same
+    wrong bytes. Returns what crossed the wire over every attempt.
+    """
+    part = target.with_suffix(target.suffix + ".part")
+    had = part.stat().st_size if part.exists() else 0
+    for attempt in range(STALL_RETRIES + 1):
+        try:
+            _download(url, target, expect, sha256)
+            return expect - had if expect else target.stat().st_size - had
+        except FetchError as exc:
+            if attempt == STALL_RETRIES or not part.exists():
+                raise
+            pause = RETRY_PAUSE_S * 2 ** attempt
+            log.warning("a download stopped; resuming it", file=target.name,
+                        have_bytes=part.stat().st_size, attempt=attempt + 1,
+                        pause_s=pause, error=str(exc))
+            time.sleep(pause)
+    raise AssertionError("unreachable")
+
+
 def _download(url: str, target: Path, expect: int, sha256: str) -> int:
     """One file, resuming a `.part` if there is one. Returns bytes transferred.
 
@@ -411,7 +440,7 @@ def fetch(
         if right_size and (not f.verifiable or _digest(target) == f.sha256):
             continue
         url = f"{base or base_url()}/{repo}/resolve/{revision or 'main'}/{f.name}"
-        moved += _download(url, target, f.size, f.sha256)
+        moved += _download_resuming(url, target, f.size, f.sha256)
 
     (model_dir / MANIFEST).write_text(
         json.dumps({"repo": repo, "revision": revision, "files": [f.__dict__ for f in files]}, indent=2),
