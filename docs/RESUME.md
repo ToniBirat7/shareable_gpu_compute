@@ -1,8 +1,36 @@
-# Where we stopped: 2026-11-09 night
+# Where we stopped: 2026-11-18, after a pause
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
+
+## Hardware now (2026-11-18)
+
+Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are not touched).
+Not available until further notice: node-b (the Windows laptop, GTX 1650 Ti) and the owner's Mac.
+GitHub's Windows and macOS CI runners are not those machines and stay in use.
+
+## Parked until node-b or the Mac is back
+
+Each item says what is done, what is left, and how to pick it up.
+
+- **D118, live check (node-b).** Fixed and unit-tested (`debfa99d`): a generating stage reports at least every 20 s, so a long prefill is not taken for a dead stage. Left: the live repeat. Serve Qwen2.5-0.5B-Instruct at `seq_len` 32768 with a replica on node-b and send a ~30,000-token prompt (a needle prompt of 2,000 "Locker i holds the token x" lines); before the fix node-b's prefill took 108 s with no report and the 120 s stall clock moved the job mid-answer. Success: the answer comes from node-b, no "moved to other machines". The test drivers lived in a scratchpad lost on 2026-11-17's reboot; write the driver into `scripts/ops/` this time.
+- **D110 (node-b, owner's call first).** Windows pages a stage that outgrows its card into system memory instead of failing; decide "fail as Linux does" or "run slowly and raise a problem code", then test on node-b.
+- **S9 (any Windows machine with WSL 2).** `wsl-nat` and the WSL battery guard are tested on the kernel string only; run the worker inside WSL once.
+- **D108 follow-up (node-b).** Its usable 3.43 GB was measured with driver 555.97; re-measure after any driver update before trusting plans that put a long context there.
+- **Mixed Linux and Windows pool regression (node-b).** Last passed 2026-11-09: cable cut and recovery (1.7B), D106 mirror over the cable, Yi-1.5-6B QLoRA split and served. Re-run on the next release candidate. node-b's `D:\Shareable-GPU` holds the `debfa99d` build (`6297e50c`), Qwen2.5-0.5B-Instruct and Yi-1.5-6B-Chat. Copy files over the cable: `scp -o HostName=169.254.237.120 ... win:D:/...` takes under a second for the 9 MB binary, the default `win` route is ~0.6 MB/s.
+- **Windows installer (O13).** No NSIS bundle is built (no `makensis` on node-a); install and firewall rule need a real Windows run.
+- **The Mac (D40: coordinates, never trains).** Exercised on 0.12.10. Re-check `install.sh` with `DSCP_BIN`/`DSCP_HOME` on `/Volumes/Mac` and the three LaunchAgents on the next release; the macOS desktop bundle needs Apple's SDK, so only CI's macOS runner builds it.
+
+## What runs on node-a and node-c, in order
+
+1. Merge `claude/next` (D118) after `verify.sh --fast`, push, dispatch Windows and macOS CI. CI's last run (`42671638968`, 2026-11-09) started no job at all, which points at the Actions account, not the code.
+2. T27's remaining half: a supervisor that finds a cached corpus asks the coordinator for its digest instead of trusting the cache.
+3. D104: why a trainer that printed its error lives on; hunt it with `scripts/ops/netns_pair.py`, a link cut in namespaces, no second laptop.
+4. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net.
+5. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
+
+Waiting on the owner, unchanged: D20 (and D81, D82 behind it: a bfloat16 claim judged at bfloat16's bound reverses D14's sentence), D100, D101, D103, D111, D114, U20, U27, U28, U35, I11, D62, S20, U52, the pre-checkpoint link loss, `dscp-cable` autoconnect, publishing v0.12.11.
 
 ## Next session, in this order (2026-11-07)
 
