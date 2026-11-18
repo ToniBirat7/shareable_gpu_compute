@@ -2270,6 +2270,7 @@ async def test_the_rest_of_a_corpus_can_be_asked_for_by_range(client, tmp_path):
 async def test_a_builder_that_went_away_is_replaced(client, tmp_path, monkeypatch):
     """The claim is all that says somebody is building. Held for ever, a
     builder whose trainer died would leave every other machine waiting."""
+    import daemon.api.corpus as corpus
     import daemon.api.orchestrator as orch
 
     orch.reset_state(str(tmp_path / "orchestrator.db"))
@@ -2277,7 +2278,7 @@ async def test_a_builder_that_went_away_is_replaced(client, tmp_path, monkeypatc
     assert (await client.get(url, params={"node_id": "lab0"})).json()["state"] == "build"
     assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "wait"
 
-    monkeypatch.setattr(orch, "CORPUS_CLAIM_S", -1.0)
+    monkeypatch.setattr(corpus, "CORPUS_CLAIM_S", -1.0)
     taken = (await client.get(url, params={"node_id": "laptop1"})).json()
     assert taken == {"state": "build", "builder": "laptop1"}
 

@@ -219,6 +219,7 @@ async def test_a_corpus_a_running_job_reads_is_not_trimmed_for_another(client, m
     """`trim` kept only the corpus it had just been handed: with the cache over
     its cap, a second job's corpus arriving deleted the first's while the first
     was still reading spans from it (data review, 2026-11-08)."""
+    from daemon.api import corpus
     from daemon.api import orchestrator as orch
 
     monkeypatch.setenv("DSCP_MAX_DATASETS_GB", "0.0000008")   # 800 bytes
@@ -229,8 +230,8 @@ async def test_a_corpus_a_running_job_reads_is_not_trimmed_for_another(client, m
                              content=b"\0" * 600, headers=bearer(lab_token))
         assert r.status_code == 200, r.text
     assert orch._jobs.get(first).corpus_name == CORPUS
-    assert orch._corpus_path(CORPUS).exists(), "the first job's corpus went"
-    assert orch._corpus_path(OTHER).exists()
+    assert corpus._corpus_path(CORPUS).exists(), "the first job's corpus went"
+    assert corpus._corpus_path(OTHER).exists()
 
 
 async def test_what_a_laptop_says_about_itself_is_bounded_and_printable(client):

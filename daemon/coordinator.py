@@ -51,6 +51,7 @@ from fastapi.staticfiles import StaticFiles
 import daemon.api.orchestrator as orch
 from daemon import first_contact
 from daemon.api import auth
+from daemon.api.corpus import router as corpus_router
 from daemon.api.orchestrator import router
 from daemon.config import get_settings
 from daemon.models import election
@@ -482,6 +483,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
 
     app = FastAPI(title="DSCP Orchestrator", version="0.1.0", lifespan=lifespan)
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
+    app.include_router(corpus_router, prefix="/api/v1", tags=["corpus"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
     from daemon.api.openai import unreadable
