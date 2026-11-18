@@ -285,6 +285,16 @@ class DemoPool:
         assert r.status_code == 200, r.text
         return node
 
+    def ended(self, job: dict[str, Any]) -> None:
+        """What a real agent does once its job has ended: registers again, which
+        is how the pool knows the machine is free (BACKLOG D115)."""
+        nodes = {s["node_id"] for g in job["plan"]["assignments"] for s in g["stages"]}
+        for node, tier, vram, gpu, tflops, host in MACHINES:
+            if node in nodes:
+                self.post("/workers/register", {
+                    "node_id": node, "tier": tier, "vram_free_gb": vram, "vram_total_gb": vram,
+                    "tflops": tflops, "gpu_name": gpu, "host": host, "version": VERSION})
+
     def progress(self, job: dict[str, Any], node: str, events: list[dict[str, Any]]) -> None:
         self.post(f"/jobs/{job['job_id']}/progress", {"node_id": node, "events": events})
 
@@ -829,6 +839,7 @@ def test_a_served_model_says_how_full_it_is(tmp_path: Path) -> None:
         # It waits for the lab machines the run holds (BACKLOG D25): the run
         # ends, and the dispatcher's next tick places it.
         assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        p.ended(p.jobs["train"])
         deadline = time.monotonic() + 60
         while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
             assert time.monotonic() < deadline, job
@@ -882,6 +893,7 @@ def test_a_model_that_cannot_answer_yet_says_so_where_it_is_chosen(tmp_path: Pat
         options = "[...document.querySelectorAll('select option')].map((o) => o.textContent)"
         assert f"{served} (waiting for machines)" in p.measure("/chat/", options, "Ask it something")
         assert p.api.delete(f"/jobs/{p.jobs['train']['job_id']}").status_code == 200
+        p.ended(p.jobs["train"])
         deadline = time.monotonic() + 60
         while "plan" not in (job := p.api.get(f"/jobs/{p.jobs['served']['job_id']}").json()):
             assert time.monotonic() < deadline, job
