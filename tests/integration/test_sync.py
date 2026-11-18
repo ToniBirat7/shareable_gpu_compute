@@ -1319,7 +1319,7 @@ async def test_the_event_loop_answers_while_the_outer_step_is_averaging(client, 
     import asyncio
     import time
 
-    from daemon.api import orchestrator as api
+    from daemon.api import sync as api
 
     job = await planned_job(client, tmp_path)
     groups = stages_by_group(job)
@@ -1796,7 +1796,9 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     node, _ = by_group[sorted(by_group)[0]][0]
 
     second_wrote, first_ended = threading.Event(), threading.Event()
-    real = api.sync_fetch_to
+    from daemon.api import sync as sync_api
+
+    real = sync_api.sync_fetch_to
     calls: list[Path] = []
 
     def fetch(*args, **kwargs):
@@ -1807,7 +1809,7 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
             first_ended.wait(10)
         return out
 
-    monkeypatch.setattr(api, "sync_fetch_to", fetch)
+    monkeypatch.setattr(sync_api, "sync_fetch_to", fetch)
     app = create_app()
     path = f"/api/v1/jobs/{job['job_id']}/sync/0"
     scope = {

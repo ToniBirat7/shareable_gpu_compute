@@ -271,6 +271,7 @@ def create_app() -> FastAPI:
     from daemon.api.handover import router as handover_router
     from daemon.api.orchestrator import router as orchestrator_router
     from daemon.api.replica import router as replica_router
+    from daemon.api.sync import router as sync_router
 
     # Versioned prefix: this surface is new, nothing depends on it yet, and it
     # is the one external programs (the Rust worker, a CLI) will build against.
@@ -279,6 +280,7 @@ def create_app() -> FastAPI:
     app.include_router(replica_router, prefix="/api/v1", tags=["replica"])
     app.include_router(handover_router, prefix="/api/v1", tags=["handover"])
     app.include_router(devices_router, prefix="/api/v1", tags=["devices"])
+    app.include_router(sync_router, prefix="/api/v1", tags=["sync"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
 
