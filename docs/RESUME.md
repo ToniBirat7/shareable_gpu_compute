@@ -17,6 +17,7 @@ Each item says what is done, what is left, and how to pick it up.
 - **D118, live check (node-b).** Fixed and unit-tested (`debfa99d`): a generating stage reports at least every 20 s, so a long prefill is not taken for a dead stage. Left: the live repeat. Serve Qwen2.5-0.5B-Instruct at `seq_len` 32768 with a replica on node-b and send a ~30,000-token prompt (a needle prompt of 2,000 "Locker i holds the token x" lines); before the fix node-b's prefill took 108 s with no report and the 120 s stall clock moved the job mid-answer. Success: the answer comes from node-b, no "moved to other machines". The test drivers lived in a scratchpad lost on 2026-11-17's reboot; write the driver into `scripts/ops/` this time.
 - **D110 (node-b, owner's call first).** Windows pages a stage that outgrows its card into system memory instead of failing; decide "fail as Linux does" or "run slowly and raise a problem code", then test on node-b.
 - **S9 (any Windows machine with WSL 2).** `wsl-nat` and the WSL battery guard are tested on the kernel string only; run the worker inside WSL once.
+- **D104, the two-laptop repeat (node-b).** Not reproduced in 11 namespace cuts (2026-11-18). On node-a and node-b over the cable, with `PYTHONFAULTHANDLER=1` in node-a's agent: pull the cable mid-step four times and SIGABRT any trainer alive 8 s after its error.
 - **D108 follow-up (node-b).** Its usable 3.43 GB was measured with driver 555.97; re-measure after any driver update before trusting plans that put a long context there.
 - **Mixed Linux and Windows pool regression (node-b).** Last passed 2026-11-09: cable cut and recovery (1.7B), D106 mirror over the cable, Yi-1.5-6B QLoRA split and served. Re-run on the next release candidate. node-b's `D:\Shareable-GPU` holds the `debfa99d` build (`6297e50c`), Qwen2.5-0.5B-Instruct and Yi-1.5-6B-Chat. Copy files over the cable: `scp -o HostName=169.254.237.120 ... win:D:/...` takes under a second for the 9 MB binary, the default `win` route is ~0.6 MB/s.
 - **Windows installer (O13).** No NSIS bundle is built (no `makensis` on node-a); install and firewall rule need a real Windows run.
@@ -28,11 +29,13 @@ Done 2026-11-18, on master `7f6b7e65`, `verify.sh --fast` green, page tests gree
 D118 merged; T27 fixed (`223b4b65`: a stage pins an unpinned Hub dataset to the Hub's commit, the coordinator pins the job to the first one reported); `cargo audit` had gone red during the pause on hickory-proto 0.25 (one reachable: memory amplification from a DNS response), so every HTTP client now resolves through hickory 0.26 via `dns::http()` and a test refuses a client built any other way (`f652b232`); Next 16.4.6 for two advisories; the end-to-end join test and two page tests had gone stale against U48 and D115.
 CI's run of 2026-11-09 started no job at all; the run of 2026-11-18 (`44353584919`) started all eight, so that was GitHub's side.
 
-1. D104: `uv run scripts/ops/netns_pair.py --scenario linger --reps 4` cuts one end of a two-stage pre-train's cable in namespaces and SIGABRTs any trainer still running 8 s after it reported its error, so its threads land in the worker's log.
-2. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net.
-3. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
+D104's hunt ran 11 cuts in namespaces (`netns_pair.py --scenario linger`): every trainer exited within 2.5 s of its error, so it is not reproduced on current code; the original was across two laptops, so it joins the parked two-machine run.
+The hunt found D119: an ended job's files are never removed, and seven cancelled 135M runs filled the coordinator's disk (owner's decision: a retention rule).
 
-Waiting on the owner, unchanged: D20 (and D81, D82 behind it: a bfloat16 claim judged at bfloat16's bound reverses D14's sentence), D100, D101, D103, D111, D114, U20, U27, U28, U35, I11, D62, S20, U52, the pre-checkpoint link loss, `dscp-cable` autoconnect, publishing v0.12.11.
+1. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net. Branch `claude/split`; first slice: the corpus routes are `daemon/api/corpus.py`.
+2. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
+
+Waiting on the owner: D119 (new), D20 (and D81, D82 behind it: a bfloat16 claim judged at bfloat16's bound reverses D14's sentence), D100, D101, D103, D111, D114, U20, U27, U28, U35, I11, D62, S20, U52, the pre-checkpoint link loss, `dscp-cable` autoconnect, publishing v0.12.11.
 
 ## Next session, in this order (2026-11-07)
 
