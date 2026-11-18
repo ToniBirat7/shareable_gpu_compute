@@ -24,11 +24,13 @@ Each item says what is done, what is left, and how to pick it up.
 
 ## What runs on node-a and node-c, in order
 
-1. Merge `claude/next` (D118) after `verify.sh --fast`, push, dispatch Windows and macOS CI. CI's last run (`42671638968`, 2026-11-09) started no job at all, which points at the Actions account, not the code.
-2. T27's remaining half: a supervisor that finds a cached corpus asks the coordinator for its digest instead of trusting the cache.
-3. D104: why a trainer that printed its error lives on; hunt it with `scripts/ops/netns_pair.py`, a link cut in namespaces, no second laptop.
-4. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net.
-5. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
+Done 2026-11-18, on master `7f6b7e65`, `verify.sh --fast` green, page tests green:
+D118 merged; T27 fixed (`223b4b65`: a stage pins an unpinned Hub dataset to the Hub's commit, the coordinator pins the job to the first one reported); `cargo audit` had gone red during the pause on hickory-proto 0.25 (one reachable: memory amplification from a DNS response), so every HTTP client now resolves through hickory 0.26 via `dns::http()` and a test refuses a client built any other way (`f652b232`); Next 16.4.6 for two advisories; the end-to-end join test and two page tests had gone stale against U48 and D115.
+CI's run of 2026-11-09 started no job at all; the run of 2026-11-18 (`44353584919`) started all eight, so that was GitHub's side.
+
+1. D104: `uv run scripts/ops/netns_pair.py --scenario linger --reps 4` cuts one end of a two-stage pre-train's cable in namespaces and SIGABRTs any trainer still running 8 s after it reported its error, so its threads land in the worker's log.
+2. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net.
+3. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
 
 Waiting on the owner, unchanged: D20 (and D81, D82 behind it: a bfloat16 claim judged at bfloat16's bound reverses D14's sentence), D100, D101, D103, D111, D114, U20, U27, U28, U35, I11, D62, S20, U52, the pre-checkpoint link loss, `dscp-cable` autoconnect, publishing v0.12.11.
 

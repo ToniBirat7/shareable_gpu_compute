@@ -43,6 +43,11 @@ checks its verdict (every job over the cable, then every job off it, the same
 answers both times). `--scenario pipeline` also checks that the orchestrator's
 record of each job's path (`progress.boundaries`) agrees with the trainers' logs.
 
+`--scenario linger` (BACKLOG D104): a two-stage pre-train, B's end of the cable
+pulled while both stages step, `--reps` times. A trainer that has reported its
+error and is still running 8 s later is sent SIGABRT, so its threads are in its
+worker's log (`PYTHONFAULTHANDLER=1`).
+
 `--scenario reach` (Sprint O's reachability self-test, with a real firewall):
 
 9. both machines ask to be dialled back and are; a two-stage job shows which
@@ -87,6 +92,8 @@ LAN = "10.77.0"
 ORCH = f"http://{LAN}.1:8000"  # rebound when the orchestrator runs on A
 NODES = {"A": ("wire-a", DATA / "o1-a", f"{LAN}.2"), "B": ("wire-b", DATA / "o1-b", f"{LAN}.3")}
 HANDOVER_S = 360  # longer than any evaluation deadline the eval scenario can get
+LINGER_S = 8.0  # how long a trainer may outlive its reported error (D104)
+LINGER_WATCH_S = 150.0  # how long after a cut the trainers are watched
 DATASET = {
     "source": "hf:HuggingFaceFW/fineweb-edu",
     "config": "sample-10BT",
@@ -299,6 +306,9 @@ def inside(args: argparse.Namespace) -> int:
     host = "A" if args.scenario in ("sync", "eval") else None
     procs: list[subprocess.Popen] = []
     summary: dict = {"run_dir": str(run_dir), "scenario": args.scenario, "checks": {}}
+    if args.scenario == "linger":
+        # Inherited by the agents and their trainers: SIGABRT then dumps threads.
+        os.environ["PYTHONFAULTHANDLER"] = "1"
     try:
         start(procs, pids, run_dir, Path(args.worker), host)
         ws = wait("both workers", lambda: (w := api("/workers"))["count"] == 2 and w, 90)
@@ -326,6 +336,8 @@ def inside(args: argparse.Namespace) -> int:
             compare_over_cable(run_dir, args, summary, pids)
         elif args.scenario == "eval":
             eval_scenarios(run_dir, args, summary, pids, procs)
+        elif args.scenario == "linger":
+            linger(run_dir, args, summary, pids)
         else:
             pipeline_jobs(run_dir, args, summary, pids)
     finally:
@@ -334,6 +346,94 @@ def inside(args: argparse.Namespace) -> int:
             os.kill(pid, signal.SIGTERM)
         report(run_dir, summary)
     return 0 if all(summary["checks"].values()) else 1
+
+
+def trainers_of(home: Path) -> list[int]:
+    """The trainer processes a worker home's agent runs, by their environment."""
+    found = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            cmd = (proc / "cmdline").read_bytes()
+            if b"trainer.py" not in cmd:
+                continue
+            env = (proc / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if f"DSCP_HOME={home}".encode() in env:
+            found.append(int(proc.name))
+    return found
+
+
+def errors_in(log: Path, job_id: str) -> int:
+    return sum(1 for line in log.read_text(errors="replace").splitlines()
+               if '"event": "error"' in line and job_id in line)
+
+
+def linger(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -> None:
+    """D104: a stage whose link is cut reports its error; does its trainer then exit?
+
+    A two-stage pre-train over the cable, B's end of the cable pulled once both
+    stages are stepping. Every trainer is watched from the cut: one that has
+    reported an error and still runs `LINGER_S` later is sent SIGABRT, and with
+    `PYTHONFAULTHANDLER=1` its threads are in the worker's log. Repeated, since
+    on two laptops only one cut in four reproduced it.
+    """
+    body = {"model_name": "SmolLM2-135M", "dtype": "bfloat16", "microbatches": 2,
+            "steps": 2000, "seq_len": 256, "batch": 2, "mode": "pretrain", "init": "random",
+            "optimizer": "adamw", "boundary_codec": "none",
+            "config": json.loads((DATA / "dscp/models/SmolLM2-135M/config.json").read_text())}
+    rounds = []
+    for n in range(args.reps):
+        job = api("/jobs", body)
+        job_id = job["job_id"]
+        print(f"  round {n + 1}: job {job_id} {job['state']}", flush=True)
+
+        def stepping(job_id: str = job_id) -> bool:
+            st = (api(f"/jobs/{job_id}").get("progress") or {}).get("stages") or []
+            return len(st) == 2 and all(s["step"] >= 5 for s in st)
+
+        wait("both stages stepping", stepping, 600, 3)
+        before = {name: errors_in(run_dir / f"worker-{name}.log", job_id) for name in NODES}
+        ns(pids["B"], "ip", "link", "set", "wire0", "down")
+        cut = time.monotonic()
+        print("    cable pulled on B", flush=True)
+        seen: dict[str, float] = {}
+        exited: dict[str, float] = {}
+        aborted: list[str] = []
+        live = {name: trainers_of(NODES[name][1]) for name in NODES}
+        while time.monotonic() - cut < LINGER_WATCH_S and len(exited) < len(NODES):
+            now = time.monotonic() - cut
+            for name in NODES:
+                if name in exited:
+                    continue
+                if name not in seen and errors_in(run_dir / f"worker-{name}.log", job_id) > before[name]:
+                    seen[name] = now
+                alive = [p for p in live[name] if Path(f"/proc/{p}").exists()]
+                if not alive:
+                    exited[name] = now
+                elif name in seen and now - seen[name] > LINGER_S and name not in aborted:
+                    for p in alive:
+                        os.kill(p, signal.SIGABRT)
+                    aborted.append(name)
+                    print(f"    {name}: alive {now - seen[name]:.0f} s after its error; SIGABRT",
+                          flush=True)
+            time.sleep(0.5)
+        result = {"job_id": job_id, "error_at": seen, "exited_at": exited, "aborted": aborted}
+        print(f"    errors at {seen}, trainers gone at {exited}", flush=True)
+        rounds.append(result)
+        with contextlib.suppress(Exception):
+            api(f"/jobs/{job_id}", method="DELETE")
+        ns(pids["B"], "ip", "link", "set", "wire0", "up")
+        wait("both trainers gone", lambda: not any(trainers_of(NODES[x][1]) for x in NODES), 180, 2)
+        wait("B's cable back", lambda: any(
+            e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-b"
+            for e in w["endpoints"]), 120, 5)
+    summary["linger"] = rounds
+    summary["checks"]["a trainer that reported its error was gone within the linger window"] = all(
+        not r["aborted"] for r in rounds
+    )
 
 
 def firewall(pid: int, closed: bool) -> None:
@@ -871,7 +971,8 @@ def with_signal(pid: int, sig: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--steps", type=int, default=12)
-    ap.add_argument("--scenario", choices=("pipeline", "sync", "compare", "reach", "eval"), default="pipeline")
+    ap.add_argument("--reps", type=int, default=4, help="cuts, for --scenario linger")
+    ap.add_argument("--scenario", choices=("pipeline", "sync", "compare", "reach", "eval", "linger"), default="pipeline")
     ap.add_argument("--worker", default=str(DATA / "dscp/target/debug/dscp-worker"))
     ap.add_argument("--run-dir", default=str(DATA / "dscp/tmp" / f"netns-{int(time.time())}"))
     args = ap.parse_args()
@@ -880,7 +981,7 @@ def main() -> int:
     os.environ["DSCP_NETNS_INSIDE"] = "1"
     cmd = ["unshare", "--user", "--map-root-user", "--net", sys.executable, __file__,
            "--steps", str(args.steps), "--worker", args.worker, "--run-dir", args.run_dir,
-           "--scenario", args.scenario]
+           "--scenario", args.scenario, "--reps", str(args.reps)]
     return subprocess.call(cmd)
 
 
