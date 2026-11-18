@@ -348,7 +348,9 @@ fi
 # Opened in a browser, on a machine that may have nothing installed yet.
 if ! grep -q "web page : not in this build" "$WORK/log" && [ -n "$BROWSER" ]; then
   dom=$(shot "$jlink" "You have been invited")
-  if printf '%s' "$dom" | grep -q "dscp join http://127.0.0.1:$PORT/join" \
+  # The command is built from the invitation's fields and quoted, never the
+  # page's own URL, whose fragment could carry `;` or `$` into a shell (U48).
+  if printf '%s' "$dom" | grep -q "dscp join 'dscp1,p=[0-9a-f]*,o=$PORT,a=127.0.0.1,t=" \
      && printf '%s' "$dom" | grep -q "You have been invited"; then
     ok "opened in a browser, the link is a page that says how to join with it"
   else
