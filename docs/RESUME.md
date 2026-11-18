@@ -1,10 +1,21 @@
-# Where we stopped: 2026-11-09 afternoon
+# Where we stopped: 2026-11-09 night
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`ROADMAP.md`](ROADMAP.md) for what is left.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 
 ## Next session, in this order (2026-11-07)
+
+**2026-11-09 ~23:45: the planner's sizes for long contexts and big micro-batches (on `claude/next`, not merged yet).**
+D80 (fixed `f786460d`): the 256 MB frame check moved from submission to the planner, which knows whether a plan splits the model. It refused a served 32,768-token context whose prompt goes in 2,048-token chunks, and one-machine jobs that send no frame; a split at a too-big batch is now `job-frame-too-large`, naming the largest batch that fits (live: Yi at 8 x 4,096, batch 7). Past the bound a stage hung, not failed: the sender's writer refuses the frame and the receiver waits in `recv`.
+D116 (fixed `87033b12`): a served model was charged logits and activations for its whole context; Qwen2.5-0.5B at 32,768 asked 12.28 GB a stage and now 1.52. Live on node-a: a 29,951-token prompt peaked at 2,200 MB for the trainer (plan plus reserve 2,220), and four answers matched a single-GPU reference token for token (the model misses the needle; the reference misses it the same way).
+D117 (fixed `bd31b709`): a refusal said "needs 8.4 GB, and 8.8 GB is free" when one stage was larger than any machine; now `job-stage-too-large`.
+D104's hunt does not reproduce on SmolLM2-135M: it plans 2 x 1, no boundary to cut. It needs a model that splits.
+Not yet seen: node-b serving a long context (its replica could not fetch: the coordinator's disk is under the mirror's 12.8 GB floor; the model is being copied to its D: by hand).
+
+**2026-11-09 ~16:15: many users at once, and resubmitting.** Yi-1.5-6B-Chat served across both with four conversation slots answered four users at once with the same text each gets alone, up to near-tie rewordings late in a reply that batched nf4 kernels round differently; no reply took words from another's prompt.
+Throughput was 11.5 tokens/s for one user and 15.6 in total for four, 1.35 times: likely bitsandbytes' fast 4-bit kernel, which is for one token at a time (not measured).
+D115 (fixed `aa2f39ff`): a job submitted just after another was cancelled was refused as too large; it now waits for the machines until their agents register again, and served 57 s after the cancel.
 
 **2026-11-09 ~15:40: the pool's mirror reaches joined machines (D106), and two defects on the way.** Verify green, master pushed, Windows and macOS CI dispatched.
 D106 (fixed `5760a6ab`): the supervisor gives the fetcher the pool's address, over the cable when one is up, and the pool's id; `fetch.py` checks the mirror's certificate is for the pool's key before it sends the token. Live: node-b fetched SmolLM2-360M, 726 MB, from node-a over the cable, verified, in under 30 s; from the Hub here it is 1.2 MB/s.
