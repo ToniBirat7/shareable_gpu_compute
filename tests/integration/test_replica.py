@@ -271,7 +271,7 @@ async def test_a_file_the_pool_replaces_while_it_is_listed_is_left_out_not_an_er
 def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, monkeypatch):
     """The same rotation under `_hand_files`: one vanished file stopped the
     whole handover."""
-    from daemon.api import orchestrator
+    from daemon.api import handover, orchestrator
 
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
     store = orchestrator._store
@@ -287,7 +287,7 @@ def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, m
         return found
 
     monkeypatch.setattr(orchestrator, "_job_files", rotating)
-    running, files = orchestrator._hand_files(store, tmp_path / "handover")
+    running, files = handover._hand_files(store, tmp_path / "handover")
     assert running == ["j1"]
     assert sorted(n for _, n in files) == ["optimizer-a-219.safetensors"]
 
@@ -552,7 +552,7 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     from types import SimpleNamespace
 
     from daemon import coordinator
-    from daemon.api import orchestrator
+    from daemon.api import handover, orchestrator
     from daemon.models import election
     from daemon.models.pool import PoolError
     from daemon.scheduler.jobs import JobState
@@ -615,10 +615,10 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     # The token alone travels in the clear, so it does not stop the stand-in:
     # anybody on the path could have, before the maker had its files.
     assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 403
-    assert orchestrator.handed_back["done"] is False
+    assert handover.handed_back["done"] is False
     proof = {**said, "x-dscp-done": election.done_proof(key, listed["token"])}
     assert (await client.post("/api/v1/pool/handover/done", headers=proof)).status_code == 200
-    assert orchestrator.handed_back["done"] is True
+    assert handover.handed_back["done"] is True
 
     coordinator.put_files(listed, staged, maker)
     assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 9, at the stand-in" * 999
@@ -635,18 +635,18 @@ async def test_a_stand_in_whose_maker_never_said_done_coordinates_again(tmp_path
     import asyncio
 
     from daemon import coordinator
-    from daemon.api import orchestrator
+    from daemon.api import handover
 
     stopped: list[bool] = []
     monkeypatch.setattr(coordinator, "_stop_serving", lambda: stopped.append(True))
-    monkeypatch.setattr(orchestrator, "HANDOVER_WAIT_S", 0.0)
+    monkeypatch.setattr("daemon.api.handover.HANDOVER_WAIT_S", 0.0)
     (tmp_path / "handover" / "j1").mkdir(parents=True)
-    orchestrator.handed_back.update(at=time.time(), done=False, folder=tmp_path / "handover")
+    handover.handed_back.update(at=time.time(), done=False, folder=tmp_path / "handover")
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(coordinator._handed(), timeout=2.0)
-    assert orchestrator.handed_back == {} and not (tmp_path / "handover").exists() and not stopped
+    assert handover.handed_back == {} and not (tmp_path / "handover").exists() and not stopped
     # And one that did say so stops it.
-    orchestrator.handed_back.update(at=time.time(), done=True)
+    handover.handed_back.update(at=time.time(), done=True)
     await asyncio.wait_for(coordinator._handed(), timeout=5.0)
     assert stopped == [True]
 

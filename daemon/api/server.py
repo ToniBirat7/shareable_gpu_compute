@@ -267,6 +267,7 @@ def create_app() -> FastAPI:
     # Orchestrator surface (worker registration, heartbeats, job queue) lives in
     # its own module. This file is already 3200 lines of the inference-era API.
     from daemon.api.corpus import router as corpus_router
+    from daemon.api.handover import router as handover_router
     from daemon.api.orchestrator import router as orchestrator_router
     from daemon.api.replica import router as replica_router
 
@@ -275,6 +276,7 @@ def create_app() -> FastAPI:
     app.include_router(orchestrator_router, prefix="/api/v1", tags=["orchestrator"])
     app.include_router(corpus_router, prefix="/api/v1", tags=["corpus"])
     app.include_router(replica_router, prefix="/api/v1", tags=["replica"])
+    app.include_router(handover_router, prefix="/api/v1", tags=["handover"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
 

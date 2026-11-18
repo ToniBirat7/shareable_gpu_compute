@@ -50,8 +50,9 @@ from fastapi.staticfiles import StaticFiles
 
 import daemon.api.orchestrator as orch
 from daemon import first_contact
-from daemon.api import auth
+from daemon.api import auth, handover
 from daemon.api.corpus import router as corpus_router
+from daemon.api.handover import router as handover_router
 from daemon.api.orchestrator import router
 from daemon.api.replica import router as replica_router
 from daemon.config import get_settings
@@ -363,15 +364,15 @@ async def _handed() -> None:
 
     while True:
         await asyncio.sleep(0.5)
-        held = orch.handed_back
+        held = handover.handed_back
         if held.get("done"):
             await asyncio.sleep(1.0)
             _stop_serving()
             return
-        if held and time.time() - held["at"] > orch.HANDOVER_WAIT_S:
+        if held and time.time() - held["at"] > handover.HANDOVER_WAIT_S:
             shutil.rmtree(held.get("folder") or "", ignore_errors=True)
             held.clear()
-            audit().info("pool not taken back", waited_s=orch.HANDOVER_WAIT_S)
+            audit().info("pool not taken back", waited_s=handover.HANDOVER_WAIT_S)
             print("  the machine that made the pool asked for it back and did not take it; "
                   "this machine coordinates it still", flush=True)
 
@@ -486,6 +487,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     app.include_router(router, prefix="/api/v1", tags=["orchestrator"])
     app.include_router(corpus_router, prefix="/api/v1", tags=["corpus"])
     app.include_router(replica_router, prefix="/api/v1", tags=["replica"])
+    app.include_router(handover_router, prefix="/api/v1", tags=["handover"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
     from daemon.api.openai import unreadable
@@ -550,7 +552,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
         """Once the pool is being handed back, what this machine took in would
         be lost: it is refused. Heartbeats are answered, or the pool's
         machines would count the handover as silence and choose another."""
-        if orch.handed_back and not request.url.path.startswith(HANDING_ANSWERS):
+        if handover.handed_back and not request.url.path.startswith(HANDING_ANSWERS):
             return JSONResponse(status_code=503, content={
                 "detail": "this machine is handing the pool back to the machine that made it"})
         return await call_next(request)
@@ -816,9 +818,9 @@ def main() -> int:
     first = uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_keep_alive=KEEPALIVE_S))
     discovery = first_contact.open_sockets(first_contact.DISCOVERY_PORT)
     asyncio.run(_serve(first, sock, others, discovery, args.port))
-    if orch.handed_back.get("done"):
+    if handover.handed_back.get("done"):
         hand_back_done(args.db, args.successor)
-        print(f"  handed the pool back to the machine that made it, at term {orch.handed_back['term']}",
+        print(f"  handed the pool back to the machine that made it, at term {handover.handed_back['term']}",
               flush=True)
         return MOVED_ON
     if _moved:
