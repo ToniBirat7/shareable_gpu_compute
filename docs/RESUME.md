@@ -32,7 +32,11 @@ CI's run of 2026-11-09 started no job at all; the run of 2026-11-18 (`4435358491
 D104's hunt ran 11 cuts in namespaces (`netns_pair.py --scenario linger`): every trainer exited within 2.5 s of its error, so it is not reproduced on current code; the original was across two laptops, so it joins the parked two-machine run.
 The hunt found D119: an ended job's files are never removed, and seven cancelled 135M runs filled the coordinator's disk (owner's decision: a retention rule).
 
-1. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net. Branch `claude/split`; first slice: the corpus routes are `daemon/api/corpus.py`.
+1. W25, D23, M7: split the 3,000 to 5,000-line modules by service, with the suites as the safety net.
+   Branch `claude/split` (pushed, not merged): `daemon/api/orchestrator.py` went from 5,492 to about 3,500 lines in five slices, `corpus.py`, `replica.py`, `handover.py`, `devices.py`, `sync.py`, the full suite green after each (2568 passed).
+   Pattern: a module with its own `router`, included beside the orchestrator's in `daemon/coordinator.py` and `daemon/api/server.py` and walked in `tests/integration/test_route_owners.py`; it imports `orchestrator as orch` and reads the coordinator's state as `orch.<name>` at call time (`reset_state` rebinds it); its own state is forgotten by a `reset()` that `reset_state` calls; a test that patches a moved name or an import the moved code uses is repointed to the new module.
+   Left in orchestrator.py: the artefact, the spot-checks (#33), datasets, workers, jobs, live state, health. Then `daemon/scheduler/jobs.py`, `worker/src/main.rs`, `worker/src/client.rs`, and `daemon/api/server.py` (3,272 lines).
+   Before merging: `verify.sh --fast` and the page tests on the branch.
 2. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
 
 Waiting on the owner: D119 (new), D20 (and D81, D82 behind it: a bfloat16 claim judged at bfloat16's bound reverses D14's sentence), D100, D101, D103, D111, D114, U20, U27, U28, U35, I11, D62, S20, U52, the pre-checkpoint link loss, `dscp-cable` autoconnect, publishing v0.12.11.
