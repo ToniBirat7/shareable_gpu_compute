@@ -2884,6 +2884,27 @@ class JobQueue:
             job.corpus_name = name
             self._persist(job)
 
+    def _pin_dataset(self, job: Job, revision: str) -> None:
+        """Pin a Hub dataset that names no commit to the first one a stage built
+        from, so a group that builds later builds the same windows (T27). A
+        submitter's own revision is never rewritten, and a second commit, from a
+        build that raced the first, does not move the pin."""
+        if not revision or not job.dataset:
+            return
+        spec = json.loads(job.dataset)
+        if not str(spec.get("source", "")).startswith("hf:"):
+            return
+        if spec.get("revision"):
+            if spec["revision"] != revision:
+                log.error("a stage built the corpus from another commit",
+                          job_id=job.job_id, pinned=spec["revision"], got=revision)
+            return
+        spec["revision"] = revision
+        job.dataset = json.dumps(spec)
+        log.info("dataset pinned to the commit its corpus was built from",
+                 job_id=job.job_id, source=spec["source"], revision=revision)
+        self._persist(job)
+
     @guarded
     def note_corpus(self, job: Job, event: dict[str, Any]) -> None:
         """Record what a stage-0 worker said the corpus is.
@@ -2893,6 +2914,7 @@ class JobQueue:
         same shape as taking free VRAM from a heartbeat.
         """
         self._name_corpus(job, str(event.get("corpus") or ""))
+        self._pin_dataset(job, str(event.get("revision") or ""))
         windows = int(event.get("windows", 0) or 0)
         if windows <= 0:
             return

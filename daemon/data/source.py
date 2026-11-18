@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +160,39 @@ class DatasetSpec:
             seed=int(raw.get("seed", 1234)),
             max_documents=int(raw.get("max_documents", 200_000)),
         )
+
+
+# How long a worker waits for the Hub to name a dataset's commit before it
+# builds or reads its corpus as it would have unpinned.
+HUB_HEAD_TIMEOUT_S = 20.0
+
+
+def hub_head(name: str) -> str:
+    """The commit the Hub serves for dataset `name` now."""
+    from huggingface_hub import HfApi
+
+    return str(HfApi().dataset_info(name, timeout=HUB_HEAD_TIMEOUT_S).sha or "")
+
+
+def pin_revision(spec: DatasetSpec, head: Any = hub_head) -> DatasetSpec:
+    """`spec`, with the Hub's current commit when it names none (T27).
+
+    Unpinned, a corpus is keyed as "whatever the Hub serves", so a month-old
+    cached build and a fresh one share a name and give the same positions
+    different windows. Pinned before the cache is looked up, the old build is a
+    miss and the commit can be reported, so the coordinator pins the job to it.
+    Offline the spec comes back as it was: a cached corpus is better than none,
+    and the Hub was needed to build one anyway.
+    """
+    if spec.kind != "hf" or spec.revision:
+        return spec
+    try:
+        sha = head(spec.name)
+    except Exception as exc:  # noqa: BLE001 - any failure to ask is "not now"
+        log.warning("could not ask the Hub for a dataset's commit",
+                    name=spec.name, why=str(exc)[:200])
+        return spec
+    return replace(spec, revision=sha) if sha else spec
 
 
 def records(lines: Iterable[str]) -> Iterator[dict[str, Any]]:

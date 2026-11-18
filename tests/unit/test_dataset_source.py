@@ -202,3 +202,33 @@ def test_a_hub_name_that_is_also_a_local_folder_is_not_read(tmp_path, monkeypatc
 def test_the_names_jobs_use_are_hub_ids():
     for name in ("HuggingFaceFW/fineweb-edu", "tatsu-lab/alpaca", "allenai/c4", "a.b/c_d-e.1"):
         assert DatasetSpec(source=f"hf:{name}").name == name
+
+
+def test_an_unpinned_hub_dataset_is_pinned_to_the_commit_the_hub_serves_now():
+    """A Hub dataset with no revision was keyed as "whatever the Hub serves", so a
+    machine's month-old cached corpus and another's fresh build had one name and
+    trained the same positions on different windows (T27). Pinned to the Hub's
+    commit before anything is built or looked up, the old corpus is a miss."""
+    from daemon.data.source import DatasetSpec, pin_revision
+
+    spec = DatasetSpec(source="hf:org/corpus")
+    asked: list[str] = []
+
+    def head(name: str) -> str:
+        asked.append(name)
+        return "a1b2c3"
+
+    pinned = pin_revision(spec, head)
+    assert pinned.revision == "a1b2c3" and asked == ["org/corpus"]
+    # A revision the submitter named is theirs: nothing is asked.
+    named = DatasetSpec(source="hf:org/corpus", revision="v1")
+    assert pin_revision(named, head) is named and asked == ["org/corpus"]
+    # An upload has no commit.
+    upload = DatasetSpec(source="file:abc")
+    assert pin_revision(upload, head) is upload
+
+    # Offline: the spec as it was, so a cached corpus is still found.
+    def offline(name: str) -> str:
+        raise OSError("no route to the Hub")
+
+    assert pin_revision(spec, offline) is spec

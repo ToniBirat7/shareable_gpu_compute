@@ -1420,11 +1420,13 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
 
     from daemon.data.corpus import IGNORE_INDEX, Window
     from daemon.data.prepare import cache_key, held_out, prepare
-    from daemon.data.source import DatasetSpec
+    from daemon.data.source import DatasetSpec, pin_revision
     from daemon.data.store import Corpus
 
     width = seq + 1
-    spec = DatasetSpec.from_json(json.loads(args.dataset))
+    # Pinned before the cache is keyed, so a corpus built from another commit is
+    # not taken for this one, and the commit is reported (T27).
+    spec = pin_revision(DatasetSpec.from_json(json.loads(args.dataset)))
     tok = AutoTokenizer.from_pretrained(model_dir)
     cache = Path(getattr(args, "corpus_dir", "") or Path(args.dataset_dir) / "corpora")
     guard = scan_guard(batch, spec.holdout)
@@ -1551,7 +1553,7 @@ def training_batches(args: Any, model_dir: Path, count: int, batch: int, seq: in
          windows=stats["windows"], tokens=stats["tokens"],
          train_windows=width_of_span, holdout_windows=len(held),
          span=[lo, hi], span_epoch=base_epoch, leased=leased,
-         seed=spec.seed, resume_offset=offset, corpus=path.name,
+         seed=spec.seed, resume_offset=offset, corpus=path.name, revision=spec.revision,
          # Where it is, so the supervisor can share it with a pool that has none.
          # Nowhere, when this stage holds only the windows it was leased.
          path=str(path) if corpus is not None else None,

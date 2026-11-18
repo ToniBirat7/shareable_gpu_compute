@@ -789,3 +789,25 @@ def test_an_unpinned_hub_dataset_spread_over_groups_is_warned_of():
                      now=300.0)
         assert job.plan is not None and job.plan.num_groups > 1, (job.state, job.reason)
         assert any("names no revision" in w for w in job.warnings) is warned, job.warnings
+
+
+def test_the_first_commit_a_worker_built_from_pins_the_job():
+    """A group that joins hours later, or restarts after the Hub moved, built
+    from the newer commit and trained the same positions on other windows (T27).
+    The first stage to report a commit pins the job, and every later assignment
+    carries it; a second commit does not move the pin."""
+    import json
+
+    from daemon.scheduler.jobs import JobQueue
+
+    q = JobQueue(pool(4)[0])
+    job = q.submit("m", model(layers=8, layer_gb=0.4), dataset=json.dumps({"source": "hf:org/corpus"}))
+    q.note_corpus(job, {"windows": 120, "revision": "a1b2c3", "corpus": "k.bin"})
+    assert json.loads(job.dataset)["revision"] == "a1b2c3"
+    q.note_corpus(job, {"windows": 120, "revision": "ffff00", "corpus": "k.bin"})
+    assert json.loads(job.dataset)["revision"] == "a1b2c3"
+    # A submitter's own revision is never rewritten.
+    named = q.submit("m", model(layers=8, layer_gb=0.4),
+                     dataset=json.dumps({"source": "hf:org/corpus", "revision": "v1"}))
+    q.note_corpus(named, {"windows": 120, "revision": "a1b2c3", "corpus": "k.bin"})
+    assert json.loads(named.dataset)["revision"] == "v1"
