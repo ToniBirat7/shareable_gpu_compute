@@ -25,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from daemon.api import devices
 from daemon.api import orchestrator as orch
 from daemon.models import election
 from daemon.models import pool as pools
@@ -109,7 +110,7 @@ def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
     Asked again, it hands over again, with a new token: the first maker's
     fetch may have failed half way.
     """
-    if not orch._prove_limit.allow(orch._caller(request)):
+    if not devices._prove_limit.allow(orch._caller(request)):
         raise HTTPException(status_code=429, detail="too many requests; slow down")
     pool = orch.get_pool()
     if not isinstance(pool, election.Regent) or orch._store is None or orch._store.path == ":memory:":
@@ -198,7 +199,6 @@ def pool_handover_done(request: Request) -> dict[str, Any]:
 
 
 def reset() -> None:
-    """Forget a handover: it was of the pool being replaced."""
-    handed_back.clear()
+    """Forget the requests already answered: they were of the pool being replaced."""
     with _handover_asked_lock:
         _handover_asked.clear()
