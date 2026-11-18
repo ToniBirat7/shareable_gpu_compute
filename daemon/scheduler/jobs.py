@@ -2884,6 +2884,7 @@ class JobQueue:
             job.corpus_name = name
             self._persist(job)
 
+    @guarded
     def _pin_dataset(self, job: Job, revision: str) -> None:
         """Pin a Hub dataset that names no commit to the first one a stage built
         from, so a group that builds later builds the same windows (T27). A
