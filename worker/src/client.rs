@@ -1024,16 +1024,7 @@ pub fn resolve_all(host: &str) -> Vec<IpAddr> {
     if let Some(at) = crate::discovery::scoped(host, 0) {
         return vec![at.ip()];
     }
-    // hickory is async and this supervisor is not, so the runtime exists for
-    // the length of one lookup. Built inside it, because the resolver registers
-    // with the reactor it is created under.
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return Vec::new();
-    };
-    rt.block_on(async {
-        let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return Vec::new() };
-        builder.build().lookup_ip(host).await.map(|got| got.iter().collect()).unwrap_or_default()
-    })
+    crate::dns::lookup(host)
 }
 
 /// The address a peer on the same network would have to dial to reach us.
@@ -1345,7 +1336,7 @@ fn mirror_url(base: &str, cable: Option<SocketAddr>) -> String {
 pub(crate) fn to_pool() -> Result<reqwest::blocking::ClientBuilder, String> {
     let pool_id = PINNED.read().map(|p| p.clone()).unwrap_or_default();
     // A pool reached over a bare cable is known by a name only this resolves (S3).
-    let b = crate::discovery::resolving(reqwest::blocking::Client::builder());
+    let b = crate::discovery::resolving(crate::dns::http());
     if pool_id.is_empty() {
         return Ok(b);
     }

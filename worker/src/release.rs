@@ -319,7 +319,7 @@ pub(crate) fn alive(_pid: u32) -> bool {
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
-    for_downloads(reqwest::blocking::Client::builder())
+    for_downloads(crate::dns::http())
 }
 
 /// `b`, made for a download: the timeout and the name `upgrade` uses.
@@ -735,7 +735,7 @@ pub fn mirror(home: &Path) -> Option<PathBuf> {
             return None;
         }
         let base = format!("https://github.com/{REPO}/releases/download/v{}", env!("CARGO_PKG_VERSION"));
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::dns::http()
             .timeout(std::time::Duration::from_secs(15))
             .user_agent(concat!("dscp-worker/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -913,7 +913,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dscp-local-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("asset"), b"bytes").unwrap();
-        let client = reqwest::blocking::Client::new();
+        let client = crate::dns::http().build().expect("an HTTP client");
         let url = format!("file://{}/asset", dir.display());
         assert_eq!(get_bytes(&client, &url).unwrap(), b"bytes");
         let copy = dir.join("copy");

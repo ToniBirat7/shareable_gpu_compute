@@ -250,14 +250,14 @@ pub fn verify_statement(pool_id: &str, s: &Statement, now: u64) -> Result<(), St
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
-    crate::discovery::resolving(reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT))
+    crate::discovery::resolving(crate::dns::http().timeout(DIAL_TIMEOUT))
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
 
 /// A client whose TLS accepts pool `pool_id`'s key and no other.
 fn pinned(pool_id: &str) -> Result<reqwest::blocking::Client, String> {
-    crate::discovery::resolving(reqwest::blocking::Client::builder().timeout(DIAL_TIMEOUT))
+    crate::discovery::resolving(crate::dns::http().timeout(DIAL_TIMEOUT))
         .use_preconfigured_tls(crate::pin::config(pool_id)?)
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
@@ -686,24 +686,31 @@ fn from_dns() -> Option<String> {
     // hickory is async and this supervisor is not (as `client::pool_ip`).
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     rt.block_on(async {
-        let mut options = hickory_resolver::config::ResolverOpts::default();
-        options.timeout = Duration::from_millis(300);
-        options.attempts = 1;
-        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.with_options(options).build();
-        srv(&resolver, SRV_NAME).await
+        let mut builder = hickory_resolver::TokioResolver::builder_tokio().ok()?;
+        builder.options_mut().timeout = Duration::from_millis(300);
+        builder.options_mut().attempts = 1;
+        srv(&builder.build().ok()?, SRV_NAME).await
     })
 }
 
 /// The best target of an SRV lookup: lowest priority, then highest weight.
-async fn srv<P: hickory_resolver::name_server::ConnectionProvider>(
+async fn srv<P: hickory_resolver::ConnectionProvider>(
     resolver: &hickory_resolver::Resolver<P>,
     name: &str,
 ) -> Option<String> {
+    use hickory_resolver::proto::rr::RData;
     let found = resolver.srv_lookup(name).await.ok()?;
-    let best = found.iter().min_by_key(|r| (r.priority(), std::cmp::Reverse(r.weight())))?;
-    let host = best.target().to_utf8();
+    let best = found
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data {
+            RData::SRV(srv) => Some(srv),
+            _ => None,
+        })
+        .min_by_key(|r| (r.priority, std::cmp::Reverse(r.weight)))?;
+    let host = best.target.to_utf8();
     let host = host.trim_end_matches('.');
-    (!host.is_empty() && best.port() > 0).then(|| format!("{}:{}", bracketed_host(host), best.port()))
+    (!host.is_empty() && best.port > 0).then(|| format!("{}:{}", bracketed_host(host), best.port))
 }
 
 fn bracketed_host(host: &str) -> String {
@@ -1181,19 +1188,25 @@ mod tests {
 
     #[test]
     fn the_record_with_the_lowest_priority_and_then_the_most_weight_is_the_coordinator() {
-        use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig};
-        use hickory_resolver::name_server::TokioConnectionProvider;
+        use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+        use hickory_resolver::net::runtime::TokioRuntimeProvider;
         let at = fake_dns(&[
             (10, 50, 47615, "backup.lab.example"),
             (1, 1, 47615, "slow.lab.example"),
             (1, 9, 47620, "coord.lab.example"),
         ]);
-        let group = NameServerConfigGroup::from_ips_clear(&[at.ip()], at.port(), true);
-        let config = ResolverConfig::from_parts(None, vec![], group);
+        let mut udp = ConnectionConfig::udp();
+        udp.port = at.port();
+        let mut tcp = ConnectionConfig::tcp();
+        tcp.port = at.port();
+        let mut server = NameServerConfig::udp_and_tcp(at.ip());
+        server.connections = vec![udp, tcp];
+        let config = ResolverConfig::from_name_servers(vec![server]);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let found = rt.block_on(async {
-            let resolver =
-                hickory_resolver::Resolver::builder_with_config(config, TokioConnectionProvider::default()).build();
+            let resolver = hickory_resolver::Resolver::builder_with_config(config, TokioRuntimeProvider::default())
+                .build()
+                .unwrap();
             srv(&resolver, "_dscp._tcp.lab.example.").await
         });
         assert_eq!(found.as_deref(), Some("coord.lab.example:47620"));

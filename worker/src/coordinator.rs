@@ -247,7 +247,7 @@ fn upgrade(home: &Path, version: Option<&str>) -> Result<(), String> {
 /// How many jobs the coordinator on this machine says are running, or None
 /// when none answers.
 fn running_jobs(base: &str) -> Option<u64> {
-    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?;
+    let client = crate::dns::http().timeout(std::time::Duration::from_secs(3)).build().ok()?;
     let v: serde_json::Value = client.get(format!("{base}/health")).send().ok()?.capped_json().ok()?;
     v["jobs"]["running"].as_u64()
 }
@@ -282,7 +282,9 @@ fn invite(home: &Path, args: &[String]) -> Result<(), String> {
     }
     let s = secrets(home)?;
     let base = local_base(home);
-    let resp = reqwest::blocking::Client::new()
+    let resp = crate::dns::http()
+        .build()
+        .expect("an HTTP client")
         .post(format!("{base}/api/v1/invites"))
         .bearer_auth(&s.operator)
         .json(&serde_json::json!({ "tier": tier, "ttl_s": hours * 3600.0 }))
@@ -368,7 +370,7 @@ fn down(base: &str) -> String {
 /// `service install --coordinator` waits for, so the command it prints next
 /// finds one. The port is read again each time: a first start records it.
 pub(crate) fn answers_within(home: &Path, limit: std::time::Duration) -> bool {
-    let Ok(client) = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(3)).build() else {
+    let Ok(client) = crate::dns::http().timeout(std::time::Duration::from_secs(3)).build() else {
         return false;
     };
     let until = std::time::Instant::now() + limit;
@@ -561,7 +563,7 @@ fn key(home: &Path, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: coordinator key add <name> [--daily-tokens N] | key list | key revoke <id>";
     let s = secrets(home)?;
     let base = local_base(home);
-    let http = reqwest::blocking::Client::new();
+    let http = crate::dns::http().build().expect("an HTTP client");
     let url = format!("{base}/api/v1/keys");
     let req = match args.first().map(String::as_str) {
         Some("add") => {
@@ -628,7 +630,7 @@ fn refuse(home: &Path, what: &str, args: &[String]) -> Result<(), String> {
     let named = args.first().ok_or_else(usage)?;
     let s = secrets(home)?;
     let base = format!("{}/api/v1/devices", local_base(home));
-    let http = reqwest::blocking::Client::new();
+    let http = crate::dns::http().build().expect("an HTTP client");
     let down = |_| down(&base);
     let listed: serde_json::Value =
         http.get(&base).send().map_err(down)?.capped_json().map_err(|e| format!("bad answer: {e}"))?;

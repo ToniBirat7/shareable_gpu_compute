@@ -38,6 +38,7 @@ mod probe;
 mod client;
 mod coordinator;
 mod discovery;
+mod dns;
 mod election;
 mod embedded;
 mod guard;
