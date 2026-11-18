@@ -104,7 +104,7 @@ async def test_a_machine_is_given_the_copy_and_told_when_it_holds_the_latest(cli
     a_device(orchestrator._store, "laptop")
     soon = await client.get("/api/v1/replica", params={"node_id": "lab-pc", "have": have})
     assert soon.status_code == 202
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     later = await client.get("/api/v1/replica", params={"node_id": "lab-pc", "have": have})
     assert (later.status_code, later.headers["x-dscp-seq"]) == (200, "2")
     (tmp_path / "newer.db").write_bytes(later.content)
@@ -222,10 +222,10 @@ async def test_a_job_that_is_over_and_a_job_too_large_to_hold_are_not_sent(clien
     job = a_job(monkeypatch)
     store.scratch("j1", "resume.safetensors").write_bytes(b"x" * 5000)
     ask = {"node_id": "lab-pc"}
-    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 4999)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_JOB_MAX_BYTES", 4999)
     listed = (await client.get("/api/v1/replica/files", params=ask)).json()
     assert listed == {"files": [], "left_out": [{"job_id": "j1", "bytes": 5000}]}
-    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 5000)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_JOB_MAX_BYTES", 5000)
     assert len((await client.get("/api/v1/replica/files", params=ask)).json()["files"]) == 1
 
     job.state = JobState.DONE
@@ -413,7 +413,7 @@ async def test_a_copy_carries_the_roster_it_was_made_with(client, tmp_path, monk
     from daemon.api import orchestrator
 
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     await a_machine(client, orchestrator._store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
     got = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
     (tmp_path / "held.db").write_bytes(got.content)
@@ -466,7 +466,7 @@ async def a_stand_in(client, tmp_path, monkeypatch):
     from daemon.api import auth
 
     auth.configure("", "the-owner")
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     pool = Pool(bytes(range(32)), name="physics lab")
     orchestrator.configure_pool(pool)
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
