@@ -35,6 +35,12 @@ log = get_logger(__name__)
 router = APIRouter()
 
 
+def _cancelled(job: Job) -> bool:
+    """Asked before an upload's body and again after: a call, so the second is
+    a fresh look at a state the cancel route may have changed meanwhile."""
+    return job.state is JobState.CANCELLED
+
+
 @router.post("/jobs/{job_id}/adapter")
 async def upload_adapter(
     job_id: str,
@@ -66,7 +72,7 @@ async def upload_adapter(
         raise HTTPException(status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
     # A cancelled job keeps nothing (D119): a checkpoint its stage sends on the
     # way out was hundreds of megabytes over the link, kept for the sweep.
-    if job.state is JobState.CANCELLED:
+    if _cancelled(job):
         raise HTTPException(status_code=409, detail=f"job {job_id} was cancelled")
     # Streamed straight to disk. A full-weight shard is hundreds of megabytes and
     # three groups upload at once, so buffering it here was the orchestrator's
@@ -96,7 +102,7 @@ async def upload_adapter(
     await run_in_threadpool(
         orch._registry.record_upload, node_id, size - transfer._resumed_from(request), time.monotonic() - began,
     )
-    if job.state is JobState.CANCELLED:
+    if _cancelled(job):
         # Cancelled while it streamed.
         with contextlib.suppress(OSError):
             dest.unlink()
