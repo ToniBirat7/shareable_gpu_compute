@@ -14,9 +14,10 @@ Simulates real-world failure scenarios without root privileges:
 10. A card CUDA cannot use: the machine steps aside and the job waits (2026-11-05).
 11. A trainer that hangs mid-run and says nothing: its machine is held out (D27, D28).
 12. A machine behind a relay in pre-training: its group is dropped and it says why.
+13. A group whose weights will not load: dropped before its first step, and the job goes on (D114).
 
 Usage:
-    uv run scripts/ops/netns_chaos.py [--scenario 1..8|10|11|12|all]
+    uv run scripts/ops/netns_chaos.py [--scenario 1..8|10..13|all]
 """
 
 from __future__ import annotations
@@ -1433,9 +1434,72 @@ def run_scenario_12_relayed_machine(run_dir: Path) -> dict[str, bool]:
     return results
 
 
+def run_scenario_13_unstarted_group(run_dir: Path) -> dict[str, bool]:
+    """Two groups; one machine's copy of the weights is not a model (D114, D43).
+
+    On two laptops (D113) node-b's group failed to load its weights while
+    node-a's had trained 7 steps, and with no checkpoint yet the whole job
+    failed. The group that never stepped is dropped instead, the way an outer
+    close drops a group that does not arrive, and the job goes on.
+    """
+    print("\n=== Scenario 13: A Group That Never Starts (D114) ===", flush=True)
+    results: dict[str, bool] = {}
+    model = "SmolLM2-135M"
+    # node-a's models: every file of the real one but its weights, which are bytes.
+    withheld = run_dir / "models-a" / model
+    withheld.mkdir(parents=True, exist_ok=True)
+    for f in (DATA / "dscp/models" / model).iterdir():
+        if f.suffix == ".safetensors":
+            (withheld / f.name).write_bytes(b"\x00" * 4096)
+        else:
+            (withheld / f.name).symlink_to(f)
+    cluster = ChaosCluster(run_dir, ["c", "a"])
+    try:
+        cluster.setup_network()
+        cluster.start_orchestrator()
+        cluster.start_worker("c", tier=1)
+        cluster.start_worker("a", tier=1, extra_env={"DSCP_MODEL_DIR": str(run_dir / "models-a")})
+        deadline = time.monotonic() + 60
+        while {w["node_id"] for w in cluster.api("/workers").get("workers", [])} != {"node-c", "node-a"}:
+            if time.monotonic() > deadline:
+                raise SystemExit("scenario 13: both workers did not register")
+            time.sleep(1)
+        job = cluster.api("/jobs", {
+            "model_name": model, "mode": "lora", "dtype": "bfloat16", "seq_len": 1024,
+            "recompute": "block", "loss_chunk": 128, "steps": 60, "sync_every": 10,
+            "eval_every": 10_000, "eval_batches": 1, "dataset": DATASET,
+            "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
+        })
+        jid = job["job_id"]
+        groups = len(job.get("plan", {}).get("groups", []))
+        cluster.log(f"job {jid}: {groups} groups, node-a's weights withheld")
+
+        failed_unstarted = False
+        deadline = time.monotonic() + 1800
+        while (j := cluster.api(f"/jobs/{jid}"))["state"] not in ("done", "failed", "rejected", "cancelled"):
+            if time.monotonic() > deadline:
+                break
+            a = next((s for s in j["progress"]["stages"] if s["node_id"] == "node-a"), None)
+            if a is not None and a.get("state") == "error" and int(a.get("step") or -1) < 0:
+                failed_unstarted = True
+            time.sleep(2)
+        log = (run_dir / "orchestrator.log").read_text(errors="replace")
+        dropped = "dropped group from job" in log and "failed before its first step" in log
+        left = {s["node_id"] for s in j["progress"]["stages"]}
+        cluster.log(f"job {j['state']}: {j.get('reason')}; stages left {sorted(left)}")
+
+        results["two_groups_planned"] = groups == 2
+        results["node_a_failed_before_its_first_step"] = failed_unstarted or dropped
+        results["its_group_was_dropped_and_said_why"] = dropped and "node-a" not in left
+        results["job_finished_on_the_other_group"] = j["state"] == "done"
+    finally:
+        cluster.teardown()
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "12", "all"), default="all")
+    parser.add_argument("--scenario", choices=("1", "2", "3", "4", "5", "6", "7", "8", "10", "11", "12", "13", "all"), default="all")
     parser.add_argument("--run-dir", default=str(DATA / "dscp" / "tmp" / f"chaos-{int(time.time())}"))
     args = parser.parse_args()
 
@@ -1464,6 +1528,7 @@ def main() -> int:
         "10": ("Scenario 10 (A Card That Cannot Run CUDA)", run_scenario_10_gpu_fault),
         "11": ("Scenario 11 (A Trainer That Hangs)", run_scenario_11_hung_trainer),
         "12": ("Scenario 12 (A Machine Behind a Relay in Pre-Training)", run_scenario_12_relayed_machine),
+        "13": ("Scenario 13 (A Group That Never Starts D114)", run_scenario_13_unstarted_group),
     }
 
     to_run = scenarios.keys() if args.scenario == "all" else [args.scenario]
