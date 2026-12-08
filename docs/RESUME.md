@@ -19,7 +19,8 @@ Claude's last session was 2026-11-18; Antigravity reconstructed the state and cl
 ## The repository (2026-12-08)
 
 - `master` is the only line of development and is pushed.
-- Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-3` (A8, measured and not merged: `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines), and the ten `research/*` branches (the only copy of the research corpus).
+- Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-2` (A8, measured and not merged: `research/RESEARCH_REGISTER.md`, `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines; tagged `v0.12.8` and `v0.12.9` on node-a, and neither tag nor `hotfix/0.12.9` is on GitHub), and the ten `research/*` branches (the only copy of the research corpus).
+- Proposed for deletion on GitHub, waiting on the owner's word (every commit is in master, or the same patch is): `claude/split`, `claude/next`, `claude/backlog-2`, `-3`, `-4`, `claude/ci-audit`, `claude/s14-locks`, `claude/i22`, `claude/uplink-placement`, `claude/mac-doctor`, `claude/multiplatform`, `claude/tools`, `claude/windows`, `claude/first-hour`, `claude/public-releases`, `claude/app-pool`, `claude/runtime-progress`, `claude/n6-lost-group`, `claude/n6-lost-group-2`, `ag/chaos`, `ag/evals`, `ag/first-user` (its one commit cherry-picked as `3aa529fd`), `copilot/create-detailed-readme-file`, and `claude/sync-uplink` and `claude/sync-uplink-3` (the same patch as `-2`).
 - Worktrees live in `$DATA/claude-wt/` and are removed once merged; build trees in `$DATA/dscp/` are rebuilt by the first `cargo build` or `test.sh` (a few minutes).
 
 ## The plan, in order

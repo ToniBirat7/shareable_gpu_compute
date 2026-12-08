@@ -14,6 +14,7 @@ Antigravity reconstructed the state and cleaned the workspace first (`.convo/ant
   The split found D120 (two digest caches, one forgetting everything past 64 files, so a standby re-read every shard at every heartbeat), fixed red-first.
 - **Advisories published during the pause.** `cargo audit` was red on eight: curve25519-dalek (ed25519-dalek 2 to 3, curve25519-dalek 5.1), serde_json, url, cookie, a yanked pin-project-lite, quinn-udp in the fuzz tree. The dashboard's build tooling had four more (cross-spawn critical among them), development-only.
 - **A stale checkout.** The main checkout's `node_modules` still held Next 16.4.1 against a lockfile at 16.4.6; Next's build refused it, and its page tests had been passing against an older export (GOTCHAS, first entry).
+- **Branches.** Local: the merged `claude/split`, `claude/split-2` and `claude/audit` and their worktrees removed; one worktree is left, master's. On GitHub, 25 branches whose commits are all in master are listed in RESUME for the owner's word (deleting them was refused without it).
 
 ## 2026-11-18, after a pause: what ran on node-a and node-c
 
