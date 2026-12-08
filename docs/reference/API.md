@@ -24,6 +24,7 @@ else: 56 inference endpoints, and not one of the 22 the system was actually usin
 | `GET /workers/{id}/assignment` | what this worker should run. Polled, never pushed (D9) |
 | `POST /jobs`, `GET /jobs`, `GET /jobs/{id}` | submit and inspect; `mode: "generate"` serves prompts and returns text in `progress.outputs` |
 | `DELETE /jobs/{id}` | cancel; idempotent, and it settles what was earned |
+| `DELETE /jobs/{id}/files` | delete an ended job's files now, a finished one's model too (D119) |
 | `POST /jobs/plan` | a dry run: the split a submission would get, or why not, keeping nothing (F8) |
 | `GET /jobs/{id}/timeline` | each change of the job's state, when, by whom and why (F2) |
 | `POST /jobs/{id}/progress` | a worker forwards what its trainer said |
@@ -157,6 +158,18 @@ What the rejection paid stays paid; the work after the wake is paid when the job
 
 Idempotent. `cancelled` is false when the job had already finished, which is not an error - a
 dashboard cannot know whether an earlier press landed. Terminal states are left alone.
+
+## Deleting an ended job's files
+
+    DELETE /api/v1/jobs/{job_id}/files                (the operator token)
+
+    {"job_id": "...", "state": "failed", "freed_bytes": 5216000000}
+
+What an ended job keeps without it (D119, D43): a finished job its model's shards, a cancelled job nothing, a rejected or failed job everything a revive reads, for 7 days.
+This deletes what is left now, a finished job's model included, so its download answers 409 afterwards.
+The job's record, curve, timeline and credits stay.
+409 when the job has not ended: cancel it first.
+A job refused for the coordinator's disk while ended jobs hold files there carries `job-no-disk-ended`, which names the largest of them.
 
 A cancelled job **settles**. D14 meters completed micro-batches, and twenty of twenty-four steps
 is twenty steps of real work however the run ended. What separates it from a failure is that

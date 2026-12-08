@@ -44,6 +44,9 @@ HISTORY_KINDS = ("adapter", "optimizer")
 # job resumes from the global weights, which carry none. No merge reads it.
 KEPT_MOMENTS = "moments"
 PREV = "-prev"
+# How long a half-written file in an ended job's folder is taken to belong to a
+# request still writing it (`reclaim`).
+IN_FLIGHT_S = 3600.0
 
 log = get_logger(__name__)
 
@@ -2194,13 +2197,18 @@ class Store:
         with self._lock:
             row = self._db.execute(
                 "SELECT job_id, outer_step, drift, groups, at, "
-                "weights_path, momentum_path FROM sync WHERE job_id = ?",
+                "weights_path, momentum_path, "
+                # Whether it still holds the weights: an ended job's row stays
+                # as its record once they are gone (`reclaim`).
+                "(weights_path != '' OR length(weights) > 0) AS held "
+                "FROM sync WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
         if row is None:
             return None
         got = dict(row)
         got["groups"] = json.loads(row["groups"])
+        got["held"] = bool(row["held"])
         return got
 
     def get_sync(self, job_id: str) -> dict[str, Any] | None:
@@ -2320,6 +2328,76 @@ class Store:
             step = p.name.removeprefix("global-weights-step").removesuffix(".safetensors")
             if step.isdigit() and int(step) < before:
                 p.unlink(missing_ok=True)
+
+    def reclaim(self, job_id: str, *, keep_artefact: bool, now: float | None = None) -> int:
+        """Delete an ended job's files and the rows that name them (D119). Returns
+        the bytes freed.
+
+        `keep_artefact` keeps the `adapter` rows and their files, which a finished
+        job's model is merged from on every download (`JobQueue.artefact_sources`).
+        Everything else is for a run that goes on: previous checkpoints, moments,
+        the outer sync's weights and momentum, kept step weights, peer shares and
+        the resume point. Without it, all of it goes and the folder with it. The
+        outer sync's row stays, emptied: its step and drift are the job's record.
+
+        A file a request is still writing (`.part`, `.partial`) or an artefact
+        merged for a download in progress (`merged-`) is left to that request,
+        for an hour; one older than that was left by a request that died.
+        """
+        with self._lock:
+            kept = {
+                str(Path(r["path"]).resolve()) for r in self._db.execute(
+                    "SELECT path FROM adapters WHERE job_id = ? AND kind = 'adapter' "
+                    "AND path != ''", (job_id,)).fetchall()
+            } if keep_artefact else set()
+            self._db.execute(
+                "DELETE FROM adapters WHERE job_id = ?"
+                + (" AND kind != 'adapter'" if keep_artefact else ""), (job_id,))
+            # The outer step's facts stay, for the job's page; its bytes go.
+            self._db.execute(
+                "UPDATE sync SET weights = x'', momentum = x'', weights_path = '', "
+                "momentum_path = '' WHERE job_id = ?", (job_id,))
+            self._db.execute("DELETE FROM resume WHERE job_id = ?", (job_id,))
+            self._db.commit()
+        directory = self._blob_dir(job_id)
+        if directory is None or not directory.is_dir():
+            return 0
+        recent = (time.time() if now is None else now) - IN_FLIGHT_S
+        freed = 0
+        # Deepest first, so a folder is reached after the files in it.
+        for p in sorted(directory.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            try:
+                st = p.lstat()
+                if p.is_dir() and not p.is_symlink():
+                    p.rmdir()       # only an empty one: what it still holds is kept
+                    continue
+                if str(p.resolve()) in kept:
+                    continue
+                if st.st_mtime > recent and (
+                        p.name.endswith((".part", ".partial")) or p.name.startswith("merged-")):
+                    continue
+                p.unlink()
+                freed += st.st_size
+            except OSError:
+                continue
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+        if freed:
+            log.info("ended job's files deleted", job_id=job_id, bytes=freed,
+                     kept_artefact=keep_artefact)
+        return freed
+
+    def job_bytes(self, job_id: str) -> int:
+        """What this job's files hold on the coordinator's disk."""
+        directory = self._blob_dir(job_id)
+        if directory is None or not directory.is_dir():
+            return 0
+        held = 0
+        for p in directory.rglob("*"):
+            with contextlib.suppress(OSError):
+                if p.is_file() and not p.is_symlink():
+                    held += p.stat().st_size
+        return held
 
     def scratch(self, job_id: str, name: str) -> Path | None:
         """A path beside this job's blobs for a caller to write into."""

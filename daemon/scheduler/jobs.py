@@ -554,6 +554,8 @@ class Job:
 # the logs and whatever else shares that filesystem are still writing, and a
 # disk that fills mid-run loses the job either way.
 DISK_HEADROOM = 0.8
+# How long a rejected or failed job keeps its files, and so can be revived (D43).
+KEEP_REVIVABLE_S = 7 * 86400.0
 
 SPIKE_SKIP_STEPS = 200
 
@@ -2006,6 +2008,16 @@ class JobQueue:
             f"and a resume point - about {2 * plan.num_groups + 4} models at "
             f"{counted(plan.num_groups, 'group')}. Free space, or plan fewer groups."
         )
+        # What a person can give back from the pool itself: the files of jobs
+        # that ended, which a rejected or failed one keeps for a week (D119).
+        ended = self.ended_bytes()
+        if ended:
+            held = f"{sum(ended.values()) / 1e9:.1f} GB"
+            names = ", ".join(sorted(ended, key=ended.__getitem__, reverse=True)[:3])
+            return f"{short} Jobs that ended hold {held}: {names}.", problems.say(
+                "job-no-disk-ended", need=f"{need / 1e9:.1f} GB", free=f"{free / 1e9:.1f} GB",
+                held=held, jobs=counted(len(ended), "job"), names=names,
+            )
         return short, problems.say(
             "job-no-disk", need=f"{need / 1e9:.1f} GB", free=f"{free / 1e9:.1f} GB",
         )
@@ -2501,7 +2513,10 @@ class JobQueue:
         if self.store.resume_step(job.job_id) == job.resume_step:
             return True
         meta = self.store.sync_meta(job.job_id) if job.sync_every > 0 else None
-        return meta is not None and 0 < int(meta["outer_step"]) * job.sync_every == job.resume_step
+        # The weights on disk, not only the row: an ended job's files go after
+        # its week and the row stays as its record (D119).
+        return (meta is not None and meta["held"]
+                and 0 < int(meta["outer_step"]) * job.sync_every == job.resume_step)
 
     @guarded
     def revive(self, job: Job, why: str) -> str | None:
@@ -2587,7 +2602,60 @@ class JobQueue:
             entries=len(entries), credits=round(sum(e.credits for e in entries), 9),
             restarts=job.restarts, model=job.model_name,
         )
+        self._reclaim(job, time.time())
         return entries
+
+    @guarded
+    def _reclaim(self, job: Job, now: float) -> int:
+        """Give back the disk an ended job no longer has a use for (D119, D43).
+
+        `done` keeps the shards its model is merged from; `cancelled` keeps
+        nothing, as a re-submit starts clean (`cancel`); `rejected` and `failed`
+        keep everything for `KEEP_REVIVABLE_S`, the span `revive` is offered in,
+        and then nothing, which is also when `revivable` turns false.
+        """
+        if self.store is None or job.state not in TERMINAL:
+            return 0
+        if job.state in REVIVABLE:
+            ended = job.reason_at or job.submitted_at
+            if not ended or now - ended < KEEP_REVIVABLE_S:
+                return 0
+        freed = self.store.reclaim(
+            job.job_id, keep_artefact=job.state is JobState.DONE, now=now)
+        if freed:
+            audit().info("ended job's files deleted", job_id=job.job_id,
+                         final_state=job.state.value, bytes=freed)
+        return freed
+
+    @guarded
+    def reclaim_ended(self, now: float) -> int:
+        """`_reclaim` over every ended job, for the dispatcher's slow sweep: what
+        a week's wait released, and what a late upload left behind. Returns the
+        bytes freed."""
+        return sum(self._reclaim(j, now) for j in self._jobs.values() if j.state in TERMINAL)
+
+    @guarded
+    def delete_files(self, job: Job) -> int | None:
+        """The owner's word: delete an ended job's files now, the model of a
+        finished one too. Returns the bytes freed, or None for a job that has
+        not ended, whose files are its run."""
+        if job.state not in TERMINAL:
+            return None
+        if self.store is None:
+            return 0
+        freed = self.store.reclaim(job.job_id, keep_artefact=False)
+        audit().info("ended job's files deleted", job_id=job.job_id,
+                     final_state=job.state.value, bytes=freed, by="operator")
+        return freed
+
+    @guarded
+    def ended_bytes(self) -> dict[str, int]:
+        """What each ended job still holds on the coordinator's disk, where it holds any."""
+        if self.store is None:
+            return {}
+        held = {j.job_id: self.store.job_bytes(j.job_id)
+                for j in self._jobs.values() if j.state in TERMINAL}
+        return {k: v for k, v in held.items() if v}
 
     @guarded
     def settle_departed(

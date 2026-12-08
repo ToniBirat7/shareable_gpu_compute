@@ -185,6 +185,11 @@
     "sentence": "This job would keep about {need} on the coordinator's disk and {free} is free.",
     "remedy": "Free space on the coordinator, or submit it with fewer groups."
   },
+  "job-no-disk-ended": {
+    "kind": "one-action",
+    "sentence": "This job would keep about {need} on the coordinator's disk and {free} is free; the files of {jobs} that ended take {held} of it.",
+    "remedy": "The pool's owner can delete an ended job's files it no longer needs ({names}) with DELETE /api/v1/jobs/<job>/files; or free space on the coordinator, or submit this job with fewer groups."
+  },
   "job-no-credit": {
     "kind": "one-action",
     "sentence": "{who} holds {have} credits and this job costs about {cost}.",

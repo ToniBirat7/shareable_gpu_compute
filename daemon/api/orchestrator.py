@@ -1734,6 +1734,28 @@ def cancel_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any
     }
 
 
+@router.delete("/jobs/{job_id}/files")
+def delete_job_files(job_id: str, request: Request) -> dict[str, Any]:
+    """Delete an ended job's files now, a finished one's model too (D119).
+
+    What a full coordinator disk's problem points at (`job-no-disk-ended`):
+    without it a rejected or failed job holds its week, and a person reading
+    that the disk is full has nothing to do about it from the pool. The job's
+    record, curve and credits stay; only its files go.
+    """
+    auth.require_operator(request)
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job {job_id}")
+    freed = _jobs.delete_files(job)
+    if freed is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"job {job_id} is {job.state.value}; cancel it first, its files are its run",
+        )
+    return {"job_id": job_id, "state": str(job.state), "freed_bytes": freed}
+
+
 @router.post("/jobs/{job_id}/revive")
 def revive_job(job_id: str, request: Request, reason: str = "") -> dict[str, Any]:
     """Put a job rejected for an empty pool back to sleep at its frozen resume

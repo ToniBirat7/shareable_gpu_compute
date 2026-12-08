@@ -108,6 +108,10 @@ ASKED_SLACK_S = 60.0
 # a node that was merely slow.
 INTERVAL_S = 10.0
 
+# How often ended jobs' files are looked at again (D119): a rejected or failed
+# job's week runs out, and an upload that landed after its job ended is swept.
+RECLAIM_EVERY_S = 600.0
+
 # How close together departures have to be before they are one departure.
 #
 # D23. Machines fail independently, so the chance of K of them failing inside a
@@ -350,6 +354,8 @@ class Dispatcher:
         self.served_recovered_at: dict[str, float] = {}
         # When this dispatcher first looked (`ABSENT_AFTER_START_S`).
         self._first_tick: float | None = None
+        # When ended jobs' files were last swept, on the wall clock (`RECLAIM_EVERY_S`).
+        self._reclaimed_at = 0.0
         # node_id -> when it was first seen yielded, cleared when it comes back.
         self._yielded_since: dict[str, float] = {}
         # node_id -> when it stopped being dispatchable, cleared when it returns.
@@ -429,6 +435,13 @@ class Dispatcher:
         """
         report = self._pass(now)
         settle_freezes(self.queue)
+        wall = time.time()
+        if wall - self._reclaimed_at >= RECLAIM_EVERY_S:
+            self._reclaimed_at = wall
+            try:
+                self.queue.reclaim_ended(wall)
+            except Exception:  # noqa: BLE001 - a sweep is not worth a pass
+                log.error("could not sweep ended jobs' files", exc_info=True)
         return report
 
     @guarded
