@@ -326,15 +326,21 @@ async def test_no_credential_and_the_wrong_one_are_both_turned_away():
 
 
 def legacy_routes() -> dict[tuple[str, str], Any]:
-    """The routes only the inference-era app serves, with what answers them."""
+    """The routes only the inference-era app serves, with what answers them:
+    its own, and those of the routers split out of `server.py` (W25), read
+    from the routers as `routes()` does, since a newer FastAPI keeps an
+    included router whole in `app.routes`."""
     from fastapi.routing import APIRoute
 
+    from daemon.api import inference_stats, shard_stats
     from daemon.api.server import create_app
 
+    held = [r for r in create_app().routes
+            if isinstance(r, APIRoute) and r.endpoint.__module__ == "daemon.api.server"]
+    held += [*inference_stats.router.routes, *shard_stats.router.routes]
     return {
         (method, route.path_format): route.endpoint
-        for route in create_app().routes
-        if isinstance(route, APIRoute) and route.endpoint.__module__ == "daemon.api.server"
+        for route in held if isinstance(route, APIRoute)
         for method in route.methods
     }
 
