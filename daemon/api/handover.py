@@ -141,7 +141,7 @@ def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
             running, files = _hand_files(orch._store, folder)
             token = secrets.token_hex(32)
             listed: list[dict[str, Any]] = [
-                {"job_id": j, "name": n, "bytes": p.stat().st_size, "sha256": transfer._digest_of(p)}
+                {"job_id": j, "name": n, "bytes": p.stat().st_size, "sha256": transfer._file_digest(p)}
                 for (j, n), p in sorted(files.items())
             ]
             manifest = {"token": token, "running": running, "files": listed}

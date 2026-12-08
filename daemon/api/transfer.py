@@ -136,7 +136,12 @@ def _held(request: Request, dest: Path) -> int | None:
     return part.stat().st_size if part.exists() else 0
 
 
-_digests: dict[tuple[str, int, int], str] = {}
+# Each file's digest, by path, for the version it was worked out from: its
+# size and change time. One entry a path, so a rotated checkpoint replaces its
+# own. Bounded well past what a pool holds at once (a standby lists every
+# unfinished job's files at each heartbeat), the oldest dropped first.
+DIGESTS_KEPT = 4096
+_digests: dict[str, tuple[tuple[int, int], str]] = {}
 _digests_lock = threading.Lock()
 
 
@@ -149,15 +154,17 @@ def _file_digest(path: Path) -> str:
     and it was read once for every stage that asked and again for every range.
     """
     st = path.stat()
-    key = (str(path), st.st_size, st.st_mtime_ns)
+    name, version = str(path), (st.st_size, st.st_mtime_ns)
     with _digests_lock:
-        if key in _digests:
-            return _digests[key]
+        held = _digests.get(name)
+        if held is not None and held[0] == version:
+            return held[1]
     digest = _sha256_of(path)
     with _digests_lock:
-        if len(_digests) >= 64:
-            _digests.clear()
-        _digests[key] = digest
+        _digests.pop(name, None)
+        while len(_digests) >= DIGESTS_KEPT:
+            del _digests[next(iter(_digests))]
+        _digests[name] = (version, digest)
     return digest
 
 
@@ -288,30 +295,12 @@ async def _read_capped(request: Request, limit: int) -> bytes:
 
 
 
-_file_digests: dict[tuple[str, int, int], str] = {}
-
-
-def _digest_of(path: Path) -> str:
-    """A file's SHA-256, worked out once for each version of it."""
-    info = path.stat()
-    key = (str(path), info.st_size, info.st_mtime_ns)
-    if key not in _file_digests:
-        h = hashlib.sha256()
-        with path.open("rb") as fh:
-            while chunk := fh.read(1 << 20):
-                h.update(chunk)
-        for old in [k for k in _file_digests if k[0] == key[0]]:
-            del _file_digests[old]
-        _file_digests[key] = h.hexdigest()
-    return _file_digests[key]
-
-
 def _size_and_digest(path: Path) -> tuple[int, str] | None:
     """A listed file's size and digest, or None when it went since it was
     listed: the store keeps two shards a stage and deletes the older as a
     newer lands, at any moment between a folder read and its files'."""
     try:
-        return path.stat().st_size, _digest_of(path)
+        return path.stat().st_size, _file_digest(path)
     except FileNotFoundError:
         return None
 

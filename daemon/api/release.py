@@ -44,7 +44,7 @@ def _fetch_release_asset(folder: Path, name: str, want: str) -> bool:
         return False
     path = folder / name
     with _release_fetch:
-        if path.is_file() and transfer._digest_of(path) == want:
+        if path.is_file() and transfer._file_digest(path) == want:
             return True
         part = folder / f".{name}.{os.getpid()}.part"
         try:

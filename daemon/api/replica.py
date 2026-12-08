@@ -258,7 +258,7 @@ def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Res
     if not match:
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id} of an unfinished job")
     return FileResponse(match[0], media_type="application/x-ndjson",
-                        headers={"x-dscp-sha256": transfer._digest_of(match[0])})
+                        headers={"x-dscp-sha256": transfer._file_digest(match[0])})
 
 
 @router.get("/replica/files/{job_id}/{name}")
