@@ -14,6 +14,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from daemon.api import transfer
+
 pytestmark = pytest.mark.asyncio
 
 SECRET = "enrol-me-please"
@@ -373,9 +375,8 @@ async def test_an_adapter_at_a_negative_step_is_refused(client):
         r = await client.post(f"/api/v1/jobs/{job}/adapter?node_id=lab0&step={step}",
                               content=b"\0" * 64, headers=bearer(lab_token))
         assert r.status_code == 422, (step, r.status_code)
-    from daemon.api import orchestrator as orch
 
-    folder = orch._shard_dir(job)
+    folder = transfer._shard_dir(job)
     assert not folder.exists() or not list(folder.iterdir())
 
 

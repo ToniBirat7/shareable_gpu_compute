@@ -22,7 +22,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from daemon.api import auth
+from daemon.api import auth, transfer
 from daemon.api import orchestrator as orch
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError, stage_part_to
@@ -83,13 +83,13 @@ async def upload_sync(
     # this on `_read_capped` put the bytes in SQLite, and `_stream_outer_step`
     # then found no paths and fell back to averaging in memory - the 9.1x-the-
     # model path the streaming exists to replace, entered silently.
-    dest = orch._shard_dir(job_id) / f"sync-{node_id}.safetensors"
-    if (held := orch._held(request, dest)) is not None:
+    dest = transfer._shard_dir(job_id) / f"sync-{node_id}.safetensors"
+    if (held := transfer._held(request, dest)) is not None:
         return {"held": held}
     began = time.monotonic()
     try:
-        size = await orch._stream_to_file(request, dest, MAX_ADAPTER_BYTES)
-    except orch._TooLarge as exc:
+        size = await transfer._stream_to_file(request, dest, MAX_ADAPTER_BYTES)
+    except transfer._TooLarge as exc:
         raise HTTPException(
             status_code=413,
             detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
@@ -101,7 +101,7 @@ async def upload_sync(
     # The body arrives as the machine sends it, so reading it is its uplink.
     # Only what this request carried: a resumed upload's size is the file's.
     await run_in_threadpool(
-        orch._registry.record_upload, node_id, size - orch._resumed_from(request), time.monotonic() - began,
+        orch._registry.record_upload, node_id, size - transfer._resumed_from(request), time.monotonic() - began,
     )
     # Before the close: it may drop this machine's group for being slow, and
     # the reply still says why (`uplink-slow`).
@@ -166,7 +166,7 @@ def download_sync(
     # One file a request, as `_stream_adapter`'s: each response removes its own
     # when it ends, and a fetch of the same slice resuming by range while the
     # cut one was still being sent lost its file to it (D17).
-    slice_path = (orch._shard_dir(job_id)
+    slice_path = (transfer._shard_dir(job_id)
                   / f"slice-{node_id}-{outer_step}-{uuid.uuid4().hex[:8]}.safetensors")
     try:
         streamed, served = sync_fetch_to(orch._jobs, job, node_id, outer_step, slice_path)
@@ -192,7 +192,7 @@ def download_sync(
     if streamed is not None and streamed >= 0:
         # Of the whole slice, whatever range is asked for: a stage that was cut
         # continues by range and checks the file it ends up with.
-        headers["x-dscp-sha256"] = orch._sha256_of(slice_path)
+        headers["x-dscp-sha256"] = transfer._sha256_of(slice_path)
         return FileResponse(
             slice_path,
             media_type="application/octet-stream",
@@ -319,8 +319,8 @@ async def peer_share(
     """
     auth.verify_worker(request, node_id)
     job = await run_in_threadpool(_sync_job, job_id, outer_step, node_id)
-    dest = orch._shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
-    if (held := orch._held(request, dest)) is not None:
+    dest = transfer._shard_dir(job_id) / f"share-{node_id}-{outer_step}.safetensors"
+    if (held := transfer._held(request, dest)) is not None:
         return {"held": held}
     # A share sent again (a cut, a reply that outlived the client's timeout)
     # is the one already taken. Written over and then removed as refused, it
@@ -330,8 +330,8 @@ async def peer_share(
     if taken is not None:
         return {"accepted": True, "outer_step": outer_step, "closed": taken, "path": "peer"}
     try:
-        size = await orch._stream_to_file(request, dest, MAX_ADAPTER_BYTES)
-    except orch._TooLarge as exc:
+        size = await transfer._stream_to_file(request, dest, MAX_ADAPTER_BYTES)
+    except transfer._TooLarge as exc:
         raise HTTPException(
             status_code=413,
             detail=f"over the {MAX_ADAPTER_BYTES} byte limit; stopped reading at {exc.read}",
@@ -424,7 +424,7 @@ def download_resume(
         # for the same point, so a cut fetch continues by range.
         held = orch._jobs.held_by(job, node_id) if node_id else None
         if held is not None:
-            part = orch._shard_dir(job_id) / f"resume-{node_id}-{kind}-{uuid.uuid4().hex[:8]}.safetensors"
+            part = transfer._shard_dir(job_id) / f"resume-{node_id}-{kind}-{uuid.uuid4().hex[:8]}.safetensors"
             try:
                 cut = stage_part_to(on_disk[0], part, held[0], held[1])
             except (OSError, MergeError, SyncError) as exc:
@@ -432,13 +432,13 @@ def download_resume(
                 log.warning("resume part not cut", job_id=job_id, node_id=node_id, error=str(exc))
                 cut = None
             if cut is not None:
-                headers["x-dscp-sha256"] = orch._sha256_of(part)
+                headers["x-dscp-sha256"] = transfer._sha256_of(part)
                 return FileResponse(
                     part, media_type="application/octet-stream", headers=headers,
                     background=BackgroundTask(lambda: part.unlink(missing_ok=True)),
                 )
             part.unlink(missing_ok=True)
-        headers["x-dscp-sha256"] = orch._file_digest(on_disk[0])
+        headers["x-dscp-sha256"] = transfer._file_digest(on_disk[0])
         return FileResponse(on_disk[0], media_type="application/octet-stream", headers=headers)
     try:
         blob, at = orch._jobs.resume_checkpoint(job, kind, step)

@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
-from daemon.api import auth
+from daemon.api import auth, transfer
 from daemon.api import orchestrator as orch
 from daemon.models import pool as pools
 from daemon.models import succession
@@ -214,7 +214,7 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
     for job in orch._jobs.all():
         if job.state in TERMINAL:
             continue
-        found = [(f, held) for f in orch._job_files(store, job.job_id) if (held := orch._size_and_digest(f))]
+        found = [(f, held) for f in transfer._job_files(store, job.job_id) if (held := transfer._size_and_digest(f))]
         total = sum(size for _, (size, _) in found)
         if total > REPLICA_JOB_MAX_BYTES or (orch._private(job) and not lab):
             left_out.append({"job_id": job.job_id, "bytes": total})
@@ -224,7 +224,7 @@ def replica_files(request: Request, node_id: str = "") -> dict[str, Any]:
             for f, (size, digest) in found
         )
     for f in _uploaded_datasets(private=lab):
-        if held := orch._size_and_digest(f):
+        if held := transfer._size_and_digest(f):
             files.append({"path": f"datasets/{f.name}", "bytes": held[0], "sha256": held[1]})
     return {"files": files, "left_out": left_out}
 
@@ -258,7 +258,7 @@ def replica_dataset(dataset_id: str, request: Request, node_id: str = "") -> Res
     if not match:
         raise HTTPException(status_code=404, detail=f"no dataset {dataset_id} of an unfinished job")
     return FileResponse(match[0], media_type="application/x-ndjson",
-                        headers={"x-dscp-sha256": orch._digest_of(match[0])})
+                        headers={"x-dscp-sha256": transfer._digest_of(match[0])})
 
 
 @router.get("/replica/files/{job_id}/{name}")
@@ -271,8 +271,8 @@ def replica_file(job_id: str, name: str, request: Request, node_id: str = "") ->
         orch._lab_only(node, orch.PRIVATE_TIER_1)
     # Found by listing the folder and never by joining the name to it, which
     # is what keeps a name from being a path.
-    match = [f for f in orch._job_files(store, job_id) if f.name == name] if job else []
-    held = orch._size_and_digest(match[0]) if match else None
+    match = [f for f in transfer._job_files(store, job_id) if f.name == name] if job else []
+    held = transfer._size_and_digest(match[0]) if match else None
     if held is None or job is None or job.state in TERMINAL:
         raise HTTPException(status_code=404, detail=f"no file {name} of an unfinished job {job_id}")
     return FileResponse(

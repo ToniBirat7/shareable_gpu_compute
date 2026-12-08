@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from daemon.api import devices
+from daemon.api import devices, transfer
 from daemon.api import orchestrator as orch
 from daemon.models import election
 from daemon.models import pool as pools
@@ -71,7 +71,7 @@ def _hand_files(store: Store, into: Path) -> tuple[list[str], dict[tuple[str, st
     for job in orch._jobs.all():
         if job.state not in TERMINAL:
             running.append(job.job_id)
-        for f in orch._job_files(store, job.job_id):
+        for f in transfer._job_files(store, job.job_id):
             dest = into / job.job_id / f.name
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -141,7 +141,7 @@ def pool_handover(body: HandoverBody, request: Request) -> dict[str, Any]:
             running, files = _hand_files(orch._store, folder)
             token = secrets.token_hex(32)
             listed: list[dict[str, Any]] = [
-                {"job_id": j, "name": n, "bytes": p.stat().st_size, "sha256": orch._digest_of(p)}
+                {"job_id": j, "name": n, "bytes": p.stat().st_size, "sha256": transfer._digest_of(p)}
                 for (j, n), p in sorted(files.items())
             ]
             manifest = {"token": token, "running": running, "files": listed}

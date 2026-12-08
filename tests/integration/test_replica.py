@@ -16,6 +16,7 @@ from hashlib import sha256
 import httpx
 import pytest
 
+from daemon.api import transfer
 from daemon.store.sqlite import Store
 
 
@@ -250,14 +251,14 @@ async def test_a_file_the_pool_replaces_while_it_is_listed_is_left_out_not_an_er
     kept.write_bytes(b"the newer shard")
     rotated = store.scratch("j1", "optimizer-a-179.safetensors")
     rotated.write_bytes(b"the older shard")
-    listing = orchestrator._job_files
+    listing = transfer._job_files
 
     def rotating(store, job_id):
         found = listing(store, job_id)
         rotated.unlink(missing_ok=True)
         return found
 
-    monkeypatch.setattr(orchestrator, "_job_files", rotating)
+    monkeypatch.setattr(transfer, "_job_files", rotating)
     ask = {"node_id": "lab-pc"}
     got = await client.get("/api/v1/replica/files", params=ask)
     assert got.status_code == 200
@@ -279,14 +280,14 @@ def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, m
     store.scratch("j1", "optimizer-a-219.safetensors").write_bytes(b"the newer shard")
     rotated = store.scratch("j1", "optimizer-a-179.safetensors")
     rotated.write_bytes(b"the older shard")
-    listing = orchestrator._job_files
+    listing = transfer._job_files
 
     def rotating(store, job_id):
         found = listing(store, job_id)
         rotated.unlink(missing_ok=True)
         return found
 
-    monkeypatch.setattr(orchestrator, "_job_files", rotating)
+    monkeypatch.setattr(transfer, "_job_files", rotating)
     running, files = handover._hand_files(store, tmp_path / "handover")
     assert running == ["j1"]
     assert sorted(n for _, n in files) == ["optimizer-a-219.safetensors"]

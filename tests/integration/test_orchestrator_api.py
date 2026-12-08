@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from daemon.api import transfer
+
 CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 
 # The model these tests plan.
@@ -1466,7 +1468,6 @@ async def test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept
     """2026-11-03: a group excused while its optimizer checkpoint crossed the
     relay had the 36 MB refused after it landed, and the file stayed, one for
     every excusal: the shard directory grew by the week's own rule."""
-    from daemon.api import orchestrator as api
 
     job_id, spans = await planned_with_store(client, tmp_path)
     r = await client.post(
@@ -1475,7 +1476,7 @@ async def test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept
         content=lora_shard(range(2)),
     )
     assert r.status_code == 409
-    assert list(api._shard_dir(job_id).glob("optimizer-stranger-*")) == []
+    assert list(transfer._shard_dir(job_id).glob("optimizer-stranger-*")) == []
 
 
 async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_path, monkeypatch):
@@ -1500,7 +1501,7 @@ async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_
         content=lora_shard(layers),
     )
     assert gone.status_code == 409
-    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}@*"))
+    names = sorted(p.name for p in transfer._shard_dir(job_id).glob(f"adapter-{node}@*"))
     assert names == [f"adapter-{node}@19.safetensors"], "the recorded one stays, the refused one goes"
 
 

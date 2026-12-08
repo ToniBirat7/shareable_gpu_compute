@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
 from daemon.accounting.commit import MAX_WINDOWS as MAX_CLAIM_WINDOWS
-from daemon.api import auth
+from daemon.api import auth, transfer
 from daemon.api import orchestrator as orch
 from daemon.data import prepare as corpora
 from daemon.data import spans
@@ -362,7 +362,7 @@ def _run_corpus_build(job_id: str, command: list[str], scratch: Path) -> None:
             size = built.stat().st_size
             # The digest first, as when a machine sends one: a corpus is served
             # the moment it has its name, and it is served with its digest.
-            dest.with_suffix(".sha256").write_text(orch._sha256_of(built))
+            dest.with_suffix(".sha256").write_text(transfer._sha256_of(built))
             os.replace(built, dest)
             corpora.trim(dest.parent, keep=dest, in_use=orch._corpora_in_use())
             log.info("corpus built here", job_id=job_id, corpus=name, bytes=size)
