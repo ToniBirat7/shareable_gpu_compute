@@ -505,9 +505,9 @@ The owner's direction of 2026-10-02 (D38), given with two outside blueprints tha
 | Adapters and checkpoints | yes, both ways | both ways (2026-10-03) | SHA-256 of the whole file, before it has its name |
 | The runtime's wheels | by `uv` | by wheel | by `uv`, against the index |
 | A release | yes | no (it is megabytes) | Ed25519 over the checksums |
-| A standby's replica (4.12) | yes | full sync | SQLite replica log (D37, `daemon/api/orchestrator.py:2738`, `tests/integration/test_replica.py`) |
+| A standby's replica (4.12) | yes | full sync | SQLite replica log (D37, `daemon/api/replica.py`, `tests/integration/test_replica.py`) |
 
-- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; run in a two-group job on node-a's GPU 2026-10-03, 143 MB shards and 269 MB checkpoints, nothing left half written; a digest and a resume each way since 2026-10-03, `reference/API.md`, accepted the same day in a job with one transfer cut each way); a dataset is fetched as a corpus is (built 2026-10-03); and the replica is built this way from its first version (D37, `daemon/api/orchestrator.py:2738`, `tests/integration/test_replica.py`).
+- **The rows that say no are the work**: the worker sends shards, adapters and checkpoints from the file (built 2026-10-02, with write beside and rename in `trainer.py`; run in a two-group job on node-a's GPU 2026-10-03, 143 MB shards and 269 MB checkpoints, nothing left half written; a digest and a resume each way since 2026-10-03, `reference/API.md`, accepted the same day in a job with one transfer cut each way); a dataset is fetched as a corpus is (built 2026-10-03); and the replica is built this way from its first version (D37, `daemon/api/replica.py`, `tests/integration/test_replica.py`).
   Sending from the file matters most on the small machines: a pre-training group's shard at 1.7B, read whole, is over a gigabyte of a laptop's memory during the one moment its trainer is also at its peak.
 - **SHA-256, per file.**
   One core hashes 2.1 GB/s on node-a, seventeen times gigabit; fixed-size content-addressed chunks would deduplicate nothing between two models.

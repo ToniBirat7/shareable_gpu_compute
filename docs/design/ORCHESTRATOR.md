@@ -9,7 +9,9 @@ whoever is actually online.
 | `daemon/scheduler/failure.py` | phi-accrual suspicion per node (D13) |
 | `daemon/node/workers.py` | who is online, and which peers the solver may use |
 | `daemon/scheduler/jobs.py` | submit, admit against Tier 1 (D16), plan |
-| `daemon/api/orchestrator.py` | the HTTP surface for all of it |
+| `daemon/api/orchestrator.py` | the HTTP surface: workers, jobs, credits, spot-checks, live state, health, and the state every router below reads |
+| `daemon/api/{corpus,datasets,artefact,sync,replica,handover,devices,release}.py` | one router each: built corpora, uploaded datasets, the artefact, outer sync, the standby's replica, handing the pool back, devices and joining, the pool's release (W25) |
+| `daemon/api/transfer.py` | no routes: shard folders, capped and resumable uploads, digests |
 
 Earlier omissions (auth, credits, dataset staging, dispatch, DiLoCo sync, and settlement)
 are now implemented across `daemon/`.

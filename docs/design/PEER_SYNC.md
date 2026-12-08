@@ -44,7 +44,7 @@ Per port, steps 4 and 6 move `2 x shard x (G-1)/G`, split across both directions
 
 ## The orchestrator's endpoints
 
-All under `/api/v1/jobs/{id}/sync/{outer_step}/`, bound to the member's `node_id` like the upload (`daemon/api/orchestrator.py`):
+All under `/api/v1/jobs/{id}/sync/{outer_step}/`, bound to the member's `node_id` like the upload (`daemon/api/sync.py`):
 
 | request | answers |
 |---|---|

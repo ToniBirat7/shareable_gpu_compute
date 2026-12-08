@@ -19,16 +19,16 @@ Claude's last session was 2026-11-18; Antigravity reconstructed the state and cl
 ## The repository (2026-12-08)
 
 - `master` is the only line of development and is pushed.
-- `claude/split`: the module split (W25), merged into master when `verify.sh --fast` and the page tests pass on it.
 - Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-3` (A8, measured and not merged: `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines), and the ten `research/*` branches (the only copy of the research corpus).
 - Worktrees live in `$DATA/claude-wt/` and are removed once merged; build trees in `$DATA/dscp/` are rebuilt by the first `cargo build` or `test.sh` (a few minutes).
 
 ## The plan, in order
 
-1. **W25, D23, M7: split the 3,000 to 5,000-line modules by service**, with the suites as the safety net.
-   `daemon/api/orchestrator.py` went from 5,492 to 3,533 lines in five slices on `claude/split` (`corpus.py`, `replica.py`, `handover.py`, `devices.py`, `sync.py`), the full suite green after each.
-   Pattern: a module with its own `router`, included beside the orchestrator's in `daemon/coordinator.py` and `daemon/api/server.py` and walked in `tests/integration/test_route_owners.py`; it imports `orchestrator as orch` and reads the coordinator's state as `orch.<name>` at call time (`reset_state` rebinds it); its own state is forgotten by a `reset()` that `reset_state` calls; a test that patches a moved name, or an import the moved code uses, is repointed to the new module.
-   Left: the rest of orchestrator.py (the artefact, spot-checks, datasets, workers, jobs, live state, health), then `daemon/scheduler/jobs.py`, `daemon/api/server.py`, `worker/src/main.rs` and `worker/src/client.rs`.
+1. **W25, D23, M7: split the 3,000 to 7,000-line modules by service**, with the suites as the safety net.
+   `daemon/api/orchestrator.py` is done (merged 2026-12-08): 5,492 to 2,736 lines, ten modules (`corpus`, `datasets`, `artefact`, `sync`, `replica`, `handover`, `devices`, `release`, and `transfer` with no routes).
+   Pattern: a module with its own `router`, included beside the orchestrator's in `daemon/coordinator.py` and `daemon/api/server.py` and walked in `tests/integration/test_route_owners.py`; it imports `orchestrator as orch` and reads the coordinator's state as `orch.<name>` at call time (`reset_state` rebinds it); its own state is forgotten by a `reset()` that `reset_state` calls.
+   Traps that each cost a red run: a test that reaches a moved name, or a name the moved code imports, in any of five forms (`orch.X = ...`, `setattr(orch, "X")`, `setattr("daemon.api.orchestrator.X")`, `patch("daemon.api.orchestrator.X")`, `from daemon.api.orchestrator import X`); a reset kept where it was, in `reset_state` or in `configure_pool`; a name bound locally in the moved code is not the module's.
+   Left, in order: `daemon/scheduler/jobs.py` (6,849 lines), `worker/src/main.rs` (7,279), `worker/src/client.rs` (4,710), `daemon/api/server.py` (3,280).
 2. **The owner's decisions**, in the order of [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md): D119 retention, D100/D111 speed-aware split, D101/D103 dial order, D114, D20; each approved one is built, tested in namespaces and recorded in DECISIONS.md.
 3. **Cut 0.12.12** from master once 1 and the approved items of 2 are in, Windows and macOS CI green; publishing is the owner's step. 0.12.11 is not published: it predates the hickory 0.26 advisory fix.
 4. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
