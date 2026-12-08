@@ -272,6 +272,7 @@ def create_app() -> FastAPI:
     from daemon.api.devices import router as devices_router
     from daemon.api.handover import router as handover_router
     from daemon.api.orchestrator import router as orchestrator_router
+    from daemon.api.release import router as release_router
     from daemon.api.replica import router as replica_router
     from daemon.api.sync import router as sync_router
 
@@ -285,6 +286,7 @@ def create_app() -> FastAPI:
     app.include_router(sync_router, prefix="/api/v1", tags=["sync"])
     app.include_router(artefact_router, prefix="/api/v1", tags=["artefact"])
     app.include_router(datasets_router, prefix="/api/v1", tags=["datasets"])
+    app.include_router(release_router, prefix="/api/v1", tags=["release"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
 

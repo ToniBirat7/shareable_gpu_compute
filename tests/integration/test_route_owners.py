@@ -211,6 +211,7 @@ def routes() -> dict[tuple[str, str], Any]:
         mirror,
         openai,
         orchestrator,
+        release,
         replica,
         sync,
     )
@@ -222,6 +223,7 @@ def routes() -> dict[tuple[str, str], Any]:
                          (V1, replica.router.routes), (V1, handover.router.routes),
                          (V1, devices.router.routes), (V1, sync.router.routes),
                          (V1, artefact.router.routes), (V1, datasets.router.routes),
+                         (V1, release.router.routes),
                          ("", openai.router.routes),
                          ("/mirror", mirror.mirror_router.routes), ("", app.routes)):
         for route in held:
