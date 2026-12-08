@@ -18,13 +18,13 @@ from pathlib import Path
 import pytest
 
 from daemon.node.workers import PROBING_S, WorkerRegistry, WorkerReport
+from daemon.scheduler.assignments import assignments_for_plan
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
     LINK_WAIT_S,
     MAX_CHECKPOINT_DOUBLINGS,
     JobQueue,
     JobState,
-    assignments_for_plan,
     checkpoint_interval,
     group_mtbf_s,
     problem_now,
@@ -913,7 +913,7 @@ def test_a_job_is_not_admitted_against_anchors_that_have_gone_quiet():
 def test_the_machine_others_can_reach_answers_even_when_tier_says_otherwise():
     """`_link_owners` picks by tier, which is a proxy for having a reachable
     address. When a measurement contradicts the proxy, the measurement wins."""
-    from daemon.scheduler.jobs import _link_owners
+    from daemon.scheduler.assignments import _link_owners
     from daemon.scheduler.topology import Stage
 
     stages = [Stage("up", 0, 4, True, False, 1), Stage("down", 4, 8, False, True, 1)]

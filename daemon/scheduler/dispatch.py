@@ -58,13 +58,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from daemon.node.workers import WorkerRegistry
+from daemon.scheduler.assignments import assignments_for_plan
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
     SYNC_DEADLINE_S,
     Job,
     JobQueue,
     JobState,
-    assignments_for_plan,
     settle_freezes,
 )
 from daemon.utils.locking import guarded

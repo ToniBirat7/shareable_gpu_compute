@@ -33,7 +33,7 @@ from __future__ import annotations
 import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.jobs import _link_owners
+from daemon.scheduler.assignments import _link_owners
 from daemon.scheduler.topology import (
     Peer,
     Stage,

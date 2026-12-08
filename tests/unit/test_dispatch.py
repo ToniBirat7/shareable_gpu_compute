@@ -562,7 +562,7 @@ def test_restarts_are_bounded():
 
 
 def test_the_replacement_is_told_where_to_pick_up():
-    from daemon.scheduler.jobs import assignments_for_plan
+    from daemon.scheduler.assignments import assignments_for_plan
 
     d, q, job, reg, ids, nodes = running(spare=1, checkpoint_at=40)
     silence(reg, ids, gone=nodes[0], upto=900.0)

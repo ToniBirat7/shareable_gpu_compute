@@ -247,7 +247,7 @@ def test_a_whole_job_plan_forgets_the_old_plans_group_resume_points(running_two_
     `/resume?step=20` found nothing, so it started from fresh weights reported
     as step 20 (T4). A whole-job plan is a new set of groups: none of the old
     plan's per-group points applies to it."""
-    from daemon.scheduler.jobs import assignments_for_plan
+    from daemon.scheduler.assignments import assignments_for_plan
 
     q, job, reg, spares, store = running_two_groups
     job.group_resume[1] = 20

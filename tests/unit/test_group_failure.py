@@ -352,7 +352,7 @@ def test_the_replacement_resumes_at_the_last_outer_sync(running):
     assert job.group_resume[victim_group] == q.sync_step(job) * job.sync_every
     # And the assignment the replacement fetches carries it, while the
     # untouched group's assignment does not.
-    from daemon.scheduler.jobs import assignments_for_plan
+    from daemon.scheduler.assignments import assignments_for_plan
 
     by_group = {}
     for a in assignments_for_plan(job, reg):

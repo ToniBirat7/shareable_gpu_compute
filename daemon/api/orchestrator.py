@@ -57,6 +57,7 @@ from daemon.net.endpoints import (
 )
 from daemon.net.wire import link_key
 from daemon.node.workers import LINK_KEPT_S, WorkerRegistry, WorkerReport, wired_islands
+from daemon.scheduler.assignments import Link
 from daemon.scheduler.dispatch import EVACUATION_WINDOW_S, Dispatcher
 from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.jobs import (
@@ -65,7 +66,6 @@ from daemon.scheduler.jobs import (
     JobNotDoneError,
     JobQueue,
     JobState,
-    Link,
     NotJobMemberError,
     problem_now,
 )
