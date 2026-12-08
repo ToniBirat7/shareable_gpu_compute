@@ -1797,7 +1797,7 @@ async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp
                                                                      monkeypatch):
     """`await request.body()` read the whole thing and *then* measured it, and
     uvicorn caps nothing, so a 4 GB POST was 4 GB of memory before the 413."""
-    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    monkeypatch.setattr("daemon.api.artefact.MAX_ADAPTER_BYTES", SMALL_CAP)
     MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)
@@ -1824,7 +1824,7 @@ async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp
 async def test_a_lying_content_length_does_not_get_past_the_cap(client, tmp_path,
                                                                  monkeypatch):
     """The header is the client's claim about the client's own body."""
-    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    monkeypatch.setattr("daemon.api.artefact.MAX_ADAPTER_BYTES", SMALL_CAP)
     MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)

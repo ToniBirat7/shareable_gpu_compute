@@ -257,7 +257,7 @@ def list_models(request: Request) -> Any:
 
     if isinstance(who := _who(request), JSONResponse):
         return who
-    from daemon.api.orchestrator import attachable
+    from daemon.api.artefact import attachable
 
     seen: dict[str, str] = {}
     # The copy that can answer soonest speaks for the model, as `_place` sends
@@ -373,7 +373,8 @@ async def _place(model: str, who: Person) -> tuple[Job, dict[str, Any] | None] |
     """The served job that answers `model`, the least waited on, and the
     adapter `<base>:<adapter>` attaches for this request only (Q5), if `who`
     may prompt it (D42)."""
-    from daemon.api.orchestrator import attachable, get_queue, get_serving
+    from daemon.api.artefact import attachable
+    from daemon.api.orchestrator import get_queue, get_serving
 
     serving = get_serving()
     everything = served(await run_in_threadpool(get_queue().all))

@@ -202,7 +202,17 @@ def routes() -> dict[tuple[str, str], Any]:
     """Every route the coordinator serves, with the function that answers it."""
     from fastapi.routing import APIRoute
 
-    from daemon.api import corpus, devices, handover, mirror, openai, orchestrator, replica, sync
+    from daemon.api import (
+        artefact,
+        corpus,
+        devices,
+        handover,
+        mirror,
+        openai,
+        orchestrator,
+        replica,
+        sync,
+    )
     from daemon.coordinator import create_app
 
     found: dict[tuple[str, str], Any] = {}
@@ -210,6 +220,7 @@ def routes() -> dict[tuple[str, str], Any]:
     for prefix, held in ((V1, orchestrator.router.routes), (V1, corpus.router.routes),
                          (V1, replica.router.routes), (V1, handover.router.routes),
                          (V1, devices.router.routes), (V1, sync.router.routes),
+                         (V1, artefact.router.routes),
                          ("", openai.router.routes),
                          ("/mirror", mirror.mirror_router.routes), ("", app.routes)):
         for route in held:

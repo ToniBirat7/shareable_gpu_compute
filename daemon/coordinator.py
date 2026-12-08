@@ -51,6 +51,7 @@ from fastapi.staticfiles import StaticFiles
 import daemon.api.orchestrator as orch
 from daemon import first_contact
 from daemon.api import auth, handover
+from daemon.api.artefact import router as artefact_router
 from daemon.api.corpus import router as corpus_router
 from daemon.api.devices import router as devices_router
 from daemon.api.handover import router as handover_router
@@ -492,6 +493,7 @@ def create_app(db_path: str | None = DEFAULT_DB, web_dir: str | None = None,
     app.include_router(handover_router, prefix="/api/v1", tags=["handover"])
     app.include_router(devices_router, prefix="/api/v1", tags=["devices"])
     app.include_router(sync_router, prefix="/api/v1", tags=["sync"])
+    app.include_router(artefact_router, prefix="/api/v1", tags=["artefact"])
     # OpenAI's paths, at the root where every client expects them (Q2).
     from daemon.api.openai import router as openai_router
     from daemon.api.openai import unreadable
