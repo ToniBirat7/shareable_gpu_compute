@@ -182,3 +182,15 @@ def test_a_full_disk_says_how_much_the_ended_jobs_hold(tmp_path, monkeypatch):
     assert said["code"] == "job-no-disk-ended"
     assert "1 job that ended" in said["sentence"]
     assert jid in said["remedy"]
+
+
+def test_a_freeze_that_lands_after_the_cancel_is_given_back(tmp_path):
+    """The merge runs outside the lock (`settle_freezes`); a cancel in between
+    deleted the folder, and the commit wrote the resume point back into it."""
+    q, store = queue(tmp_path)
+    jid = train(q, store)
+    q.cancel(q.get(jid))
+    out = Path(blob(store, jid, "resume.safetensors"))
+    q._commit_freeze(jid, 3, time.time(), {"adapter": (out, 1)}, None, None, {})  # noqa: SLF001
+    assert store.resume_step(jid) is None
+    assert files(store, jid) == set()

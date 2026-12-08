@@ -64,6 +64,10 @@ async def upload_adapter(
     # (2026-11-03). After, too, because the group can be excused mid-stream.
     if node_id not in job.progress.stages:
         raise HTTPException(status_code=409, detail=f"{node_id} holds no stage of job {job_id}")
+    # A cancelled job keeps nothing (D119): a checkpoint its stage sends on the
+    # way out was hundreds of megabytes over the link, kept for the sweep.
+    if job.state is JobState.CANCELLED:
+        raise HTTPException(status_code=409, detail=f"job {job_id} was cancelled")
     # Streamed straight to disk. A full-weight shard is hundreds of megabytes and
     # three groups upload at once, so buffering it here was the orchestrator's
     # memory ceiling on a machine with 7 GB of RAM.
@@ -92,6 +96,11 @@ async def upload_adapter(
     await run_in_threadpool(
         orch._registry.record_upload, node_id, size - transfer._resumed_from(request), time.monotonic() - began,
     )
+    if job.state is JobState.CANCELLED:
+        # Cancelled while it streamed.
+        with contextlib.suppress(OSError):
+            dest.unlink()
+        raise HTTPException(status_code=409, detail=f"job {job_id} was cancelled")
     was_complete = (await run_in_threadpool(orch._jobs.adapter_status, job))["complete"]
     try:
         await run_in_threadpool(

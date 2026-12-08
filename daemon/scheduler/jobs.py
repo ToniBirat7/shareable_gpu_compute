@@ -4020,9 +4020,17 @@ class JobQueue:
                        chosen: int | None, sources: dict[str, str]) -> None:
         """Make the merged files the resume point: `settle_freezes`' last step."""
         assert self.store is not None
+        job = self._jobs.get(job_id)
+        if job is not None and job.state in (JobState.CANCELLED, JobState.DONE):
+            # It ended while this merged outside the lock, and its files were
+            # given back then (D119): committed now, they came back and stayed
+            # (the linger repeat, 2026-12-08). Nothing resumes it.
+            for out, _ in written.values():
+                out.unlink(missing_ok=True)
+            self.store.reclaim(job_id, keep_artefact=job.state is JobState.DONE)
+            return
         for kind, (out, _) in written.items():
             self.store.put_resume(job_id, b"", step, when, kind=kind, path=str(out))
-        job = self._jobs.get(job_id)
         if job is not None and chosen is not None and entries is not None:
             # From the table `merge_to` worked out on its way past. Building it
             # from anything else would be a second opinion about the file that

@@ -2505,3 +2505,16 @@ async def test_a_job_waits_for_its_boundaries_to_be_measured_then_is_placed(clie
     after = (await client.get(f"/api/v1/jobs/{job['job_id']}")).json()
     assert after["state"] in ("planned", "running"), after
     assert after.get("problem") in ({}, None)
+
+
+async def test_a_checkpoint_sent_to_a_cancelled_job_is_refused(client, tmp_path):
+    """A cancelled job keeps nothing (D119); a stage's checkpoint on its way
+    out landed anyway, 614 MB of it, for the sweep (linger repeat, 2026-12-08)."""
+    job_id, spans = await planned_with_store(client, tmp_path)
+    node = next(iter(spans))
+    assert (await client.delete(f"/api/v1/jobs/{job_id}")).status_code == 200
+    r = await client.post(
+        f"/api/v1/jobs/{job_id}/adapter?node_id={node}&step=5&kind=optimizer", content=b"x" * 64)
+    assert r.status_code == 409
+    assert "cancelled" in r.json()["detail"]
+    assert not (tmp_path / "shards" / job_id).exists()
