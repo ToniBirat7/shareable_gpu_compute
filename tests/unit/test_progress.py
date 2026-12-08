@@ -349,6 +349,9 @@ def test_failure_is_terminal_even_if_another_stage_finishes_after_it():
     walk a failed job back to complete."""
     q, job = planned_job()
     nodes = stage_ids(job)
+    # After a step: a group that fails before its first one is dropped instead
+    # while another trains (D114), which is not what this is about.
+    q.record_progress(job, nodes[0], [{"event": "step", "step": 0}])
     q.record_progress(job, nodes[0], [{"event": "error", "error": "boom"}])
     assert job.state is JobState.FAILED
     for n in nodes[1:]:
