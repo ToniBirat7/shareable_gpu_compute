@@ -116,15 +116,22 @@ def dial_candidates(
 ) -> list[DialCandidate]:
     """The listening worker's addresses, in the order its peer should try them.
 
-    1. The address a probe from this dialler actually reached, when there is
-       one. Measured beats inferred, and a probe that got through the cable
-       is the strongest evidence there is that the cable works.
-    2. Wired addresses, link-local before routed: a bare cable between two
-       laptops has only link-local, and on a switch both work equally.
-    3. The registered `host` - the address this worker's kernel uses to reach
-       the orchestrator, which is what every link used before this and is
-       known to route.
-    4. Everything else by kind.
+    By kind first (D43, amending D28's order):
+
+    1. Wired addresses, link-local before routed: a bare cable between two
+       laptops has only link-local, and on a switch both work equally. A
+       cable answers in microseconds or not at all, so trying it first costs
+       nothing when it is unplugged.
+    2. Direct addresses: the registered `host` (what this worker's kernel uses
+       to reach the orchestrator, known to route) when it is not a tunnel,
+       then the rest by kind. A peer on the same Wi-Fi is reached over the
+       air, not through WireGuard over the same radio (D101); where AP
+       isolation drops it, that costs one connect deadline.
+    3. Tunnels last, the host first among them when it is one.
+
+    The address a probe from this dialler actually reached goes first within
+    its own kind, and never ahead of another kind: a path measured while the
+    cable was down must not outrank the cable once it is back (D103).
 
     Deduplicated by address, so the host appearing among the endpoints is tried
     once, at the earlier of its two positions.
@@ -143,20 +150,35 @@ def dial_candidates(
             link_local=ip.is_link_local,
         )
 
-    ordered: list[DialCandidate | None] = []
-    if measured_addr:
-        ordered.append(cand(measured_addr))
-    wired = sorted(
-        (e for e in endpoints if e.kind == "wired"),
-        key=lambda e: (not e.link_local, -e.mbps),
-    )
-    ordered.extend(cand(e.addr) for e in wired)
-    if host:
-        ordered.append(cand(host, None if host in by_addr else "route"))
+    def tier(kind: str) -> int:
+        return 0 if kind == "wired" else 2 if kind == "tunnel" else 1
+
+    host_c = cand(host, None if host in by_addr else "route") if host else None
+    ordered: list[DialCandidate | None] = [
+        cand(e.addr) for e in sorted(
+            (e for e in endpoints if e.kind == "wired"),
+            key=lambda e: (not e.link_local, -e.mbps),
+        )
+    ]
+    if host_c is not None and host_c.kind != "tunnel":
+        ordered.append(host_c)
     ordered.extend(
         cand(e.addr) for e in sorted(endpoints, key=lambda e: _RANK.get(e.kind, 9))
-        if e.kind != "wired"
+        if e.kind not in ("wired", "tunnel")
     )
+    if host_c is not None and host_c.kind == "tunnel":
+        ordered.append(host_c)
+    ordered.extend(cand(e.addr) for e in endpoints if e.kind == "tunnel")
+    if measured_addr:
+        measured = cand(measured_addr)
+        if measured is not None:
+            # First within its own tier, in front of the first candidate of it.
+            want = tier(measured.kind)
+            at = next(
+                (i for i, c in enumerate(ordered) if c is not None and tier(c.kind) >= want),
+                len(ordered),
+            )
+            ordered.insert(at, measured)
 
     out: list[DialCandidate] = []
     seen: set[str] = set()

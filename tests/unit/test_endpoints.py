@@ -70,17 +70,39 @@ def test_link_local_on_the_cable_comes_before_a_routed_address_on_it():
     assert [x.addr for x in c][:2] == [CABLE.addr, CABLE_V4.addr]
 
 
-def test_the_address_that_always_worked_is_kept_before_the_rest():
+def test_the_address_that_always_worked_is_kept_before_the_other_direct_ones():
     """`host` routes to the orchestrator, which is what every link used until
-    now. A tunnel address that happens to be `host` is tried before other
-    Wi-Fi addresses, because it is the one known to route."""
+    now, so among direct addresses it is tried first."""
+    other = Endpoint("10.0.0.9", "other", "eth9")
+    c = dial_candidates((other, AIR), host=AIR.addr, port=1)
+    assert [x.addr for x in c] == [AIR.addr, other.addr]
+
+
+def test_a_peer_on_the_same_wifi_is_reached_directly_before_the_tunnel():
+    """D101 (D43): node-b's host was its tailnet address, so a pipeline between
+    two laptops on one Wi-Fi ran through WireGuard over the same radio, 47 Mbps
+    against 152 direct. A tunnel is tried last, even when it is the host."""
     c = dial_candidates((AIR, TAILNET), host=TAILNET.addr, port=1)
-    assert [x.addr for x in c] == [TAILNET.addr, AIR.addr]
+    assert [x.addr for x in c] == [AIR.addr, TAILNET.addr]
 
 
-def test_a_measured_path_is_tried_first():
+def test_a_path_measured_while_the_cable_was_down_does_not_outrank_it():
+    """D103 (D43): after a cable was cut and plugged back, the tunnel a probe
+    had measured meanwhile came first, and the next pipeline ran at 47 Mbps
+    beside a 915 Mbps cable."""
+    c = dial_candidates((CABLE, AIR, TAILNET), host=AIR.addr, port=1, measured_addr=TAILNET.addr)
+    assert [x.addr for x in c] == [CABLE.addr, AIR.addr, TAILNET.addr]
     c = dial_candidates((CABLE, AIR), host=AIR.addr, port=1, measured_addr=AIR.addr)
-    assert c[0].addr == AIR.addr
+    assert [x.addr for x in c] == [CABLE.addr, AIR.addr]
+
+
+def test_a_measured_path_is_tried_first_among_its_own_kind():
+    """Measured beats inferred, but only between paths of one kind."""
+    c = dial_candidates((CABLE, CABLE_V4, AIR), host=AIR.addr, port=1, measured_addr=CABLE_V4.addr)
+    assert [x.addr for x in c] == [CABLE_V4.addr, CABLE.addr, AIR.addr]
+    second = Endpoint("192.168.1.24", "wireless", "wlp5s0")
+    c = dial_candidates((AIR, second), host=AIR.addr, port=1, measured_addr=second.addr)
+    assert [x.addr for x in c] == [second.addr, AIR.addr]
 
 
 def test_an_old_worker_with_no_endpoints_gets_exactly_what_it_always_did():
