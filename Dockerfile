@@ -28,16 +28,20 @@ WORKDIR /app
 # Test image installs only core + dev deps → no NVIDIA/CUDA packages, ~300 MB.
 # DSCP_LOAD_MODEL=0 prevents any GPU code path; hivemind is mocked in tests.
 FROM base AS test
-COPY pyproject.toml README.md ./
+# The lockfile, and --frozen, as the runtime image: without them this image
+# resolved afresh at each build and tested FastAPI 0.165 while every release
+# ran the locked 0.136, which a newer FastAPI's nested routers showed (W25,
+# 2026-12-08).
+COPY pyproject.toml README.md uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-install-project --extra dev
+    uv sync --frozen --no-install-project --extra dev
 COPY daemon/ daemon/
 COPY tests/ tests/
 # The trainer lives here, and it is the one file in the project that computes
 # gradients. It ran in no image and was mounted by no test script.
 COPY worker/ worker/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --extra dev
+    uv sync --frozen --extra dev
 ENV DSCP_LOAD_MODEL=0
 CMD ["uv", "run", "pytest", "tests/", "-v", "--tb=short"]
 
