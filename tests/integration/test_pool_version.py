@@ -110,7 +110,7 @@ async def test_another_platforms_release_is_fetched_once_and_only_when_it_hashes
     Mac in its pool had no release to align to (D40)."""
     import hashlib
 
-    from daemon.api import orchestrator
+    from daemon.api import release
 
     good, bad = b"a windows build", b"something else"
     win, mac = "dscp-worker-x86_64-pc-windows.exe", "dscp-worker-aarch64-apple-darwin"
@@ -148,7 +148,7 @@ async def test_another_platforms_release_is_fetched_once_and_only_when_it_hashes
     # A copy that does not hash to the signed list is not kept or served.
     assert (await client.get(f"/api/v1/release/{mac}")).status_code == 404
     assert not (tmp_path / mac).exists() and not list(tmp_path.glob(".*part"))
-    assert orchestrator.RELEASE_ASSET_MAX > 50 * 1024 * 1024
+    assert release.RELEASE_ASSET_MAX > 50 * 1024 * 1024
 
 
 async def test_the_python_a_runtime_is_built_on_is_served_and_nothing_beside_it(client, monkeypatch, tmp_path):

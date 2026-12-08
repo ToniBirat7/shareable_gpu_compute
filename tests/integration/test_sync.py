@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from daemon.api import transfer
 from daemon.models.adapter import Tensor, write
 from daemon.models.diloco import from_floats, to_floats
 
@@ -1066,7 +1067,7 @@ async def test_a_stage_resumes_from_its_own_part_of_the_checkpoint(client, tmp_p
         assert rest.status_code == 206 and rest.content == got.content[100:]
         assert rest.headers["x-dscp-sha256"] == got.headers["x-dscp-sha256"]
     # The served parts are removed once sent; the checkpoint is not.
-    from daemon.api.orchestrator import _shard_dir
+    from daemon.api.transfer import _shard_dir
 
     assert not list(_shard_dir(job["job_id"]).glob("resume-*"))
     store = q.store
@@ -1319,7 +1320,7 @@ async def test_the_event_loop_answers_while_the_outer_step_is_averaging(client, 
     import asyncio
     import time
 
-    from daemon.api import orchestrator as api
+    from daemon.api import sync as api
 
     job = await planned_job(client, tmp_path)
     groups = stages_by_group(job)
@@ -1535,7 +1536,7 @@ async def test_a_sync_upload_that_is_not_the_bytes_it_declared_is_refused(client
 
     These weights are averaged into what every other group then trains from.
     """
-    from daemon.api.orchestrator import _shard_dir
+    from daemon.api.transfer import _shard_dir
 
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
@@ -1568,14 +1569,13 @@ async def test_a_sync_upload_that_was_cut_is_finished_from_where_it_stopped(clie
     from fastapi import HTTPException
     from starlette.requests import ClientDisconnect
 
-    from daemon.api import orchestrator as api
 
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
     node, layers = by_group[sorted(by_group)[0]][0]
     blob = weights(layers, 1.0)
     half = len(blob) // 2
-    dest = api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
+    dest = transfer._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
     named = {"x-dscp-sha256": sha(blob)}
 
     class Cut:
@@ -1590,7 +1590,7 @@ async def test_a_sync_upload_that_was_cut_is_finished_from_where_it_stopped(clie
     # Said as a refusal nobody will read, not raised as a server error: a cut
     # is the ordinary way a transfer ends here.
     with pytest.raises(HTTPException):
-        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+        await transfer._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
     assert not dest.exists(), "half a shard has the shard's name"
 
     url = f"/api/v1/jobs/{job['job_id']}/sync/0"
@@ -1642,8 +1642,8 @@ async def test_a_resumed_sync_times_only_the_bytes_it_carried(client, tmp_path, 
             raise ClientDisconnect()
 
     with pytest.raises(HTTPException):
-        await api._stream_to_file(  # type: ignore[arg-type]
-            Cut(), api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors", 1 << 30,
+        await transfer._stream_to_file(  # type: ignore[arg-type]
+            Cut(), transfer._shard_dir(job["job_id"]) / f"sync-{node}.safetensors", 1 << 30,
         )
     timed: list[int] = []
     monkeypatch.setattr(api._registry, "record_upload", lambda n, size, s: timed.append(size))
@@ -1660,13 +1660,12 @@ async def test_a_part_kept_for_other_bytes_is_not_what_a_new_upload_continues(cl
     from fastapi import HTTPException
     from starlette.requests import ClientDisconnect
 
-    from daemon.api import orchestrator as api
 
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
     node, layers = by_group[sorted(by_group)[0]][0]
     old, new = weights(layers, 1.0), weights(layers, 2.0)
-    dest = api._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
+    dest = transfer._shard_dir(job["job_id"]) / f"sync-{node}.safetensors"
 
     class Cut:
         headers = {"x-dscp-sha256": sha(old)}
@@ -1676,7 +1675,7 @@ async def test_a_part_kept_for_other_bytes_is_not_what_a_new_upload_continues(cl
             raise ClientDisconnect()
 
     with pytest.raises(HTTPException):
-        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+        await transfer._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
 
     url = f"/api/v1/jobs/{job['job_id']}/sync/0"
     asked = await client.post(
@@ -1717,13 +1716,12 @@ async def test_a_refused_sync_upload_leaves_no_file(client, tmp_path):
     held a stage, and the refusal left it there with no row to rotate it away:
     a group let go in the evening uploads anyway (D14, the sibling of
     `464e9ad`)."""
-    from daemon.api import orchestrator as api
 
     job = await planned_job(client, tmp_path)
     await enrol(client, "outsider", tier=2)
     r = await upload(client, job["job_id"], "outsider", 0, 1.0, range(2))
     assert r.status_code == 409 and "not a stage" in r.text
-    assert not (api._shard_dir(job["job_id"]) / "sync-outsider.safetensors").exists()
+    assert not (transfer._shard_dir(job["job_id"]) / "sync-outsider.safetensors").exists()
 
 
 async def test_an_abandoned_part_is_swept_and_nothing_is_owned_after(client, tmp_path):
@@ -1737,14 +1735,13 @@ async def test_an_abandoned_part_is_swept_and_nothing_is_owned_after(client, tmp
     from fastapi import HTTPException
     from starlette.requests import ClientDisconnect
 
-    from daemon.api import orchestrator as api
 
-    api._part_owner.clear()
+    transfer._part_owner.clear()
     job = await planned_job(client, tmp_path)
     by_group = stages_by_group(job)
     node, layers = by_group[sorted(by_group)[0]][0]
     blob = weights(layers, 1.0)
-    shards = api._shard_dir(job["job_id"])
+    shards = transfer._shard_dir(job["job_id"])
     shards.mkdir(parents=True, exist_ok=True)
     stale = shards / f"adapter-{node}-20.safetensors.{'a' * 32}.part"
     stale.write_bytes(b"x" * 1000)
@@ -1764,17 +1761,17 @@ async def test_an_abandoned_part_is_swept_and_nothing_is_owned_after(client, tmp
             raise ClientDisconnect()
 
     with pytest.raises(HTTPException):
-        await api._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
+        await transfer._stream_to_file(Cut(), dest, 1 << 30)  # type: ignore[arg-type]
     assert not stale.exists(), "a part nobody has written to for hours"
     assert fresh.exists(), "a part its sender may still continue"
-    assert api._part_owner == {}, "a cut upload owns nothing once it has ended"
+    assert transfer._part_owner == {}, "a cut upload owns nothing once it has ended"
 
     asked = await client.post(
         f"/api/v1/jobs/{job['job_id']}/sync/0", params={"node_id": node},
         headers={**named, "content-range": f"bytes */{len(blob)}"},
     )
     assert asked.json() == {"held": 10}
-    assert api._part_owner == {}, "asking how much is held owns nothing"
+    assert transfer._part_owner == {}, "asking how much is held owns nothing"
 
 
 async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, monkeypatch):
@@ -1785,7 +1782,6 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     import asyncio
     import threading
 
-    from daemon.api import orchestrator as api
     from daemon.coordinator import create_app
 
     job = await planned_job(client, tmp_path)
@@ -1796,7 +1792,9 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     node, _ = by_group[sorted(by_group)[0]][0]
 
     second_wrote, first_ended = threading.Event(), threading.Event()
-    real = api.sync_fetch_to
+    from daemon.api import sync as sync_api
+
+    real = sync_api.sync_fetch_to
     calls: list[Path] = []
 
     def fetch(*args, **kwargs):
@@ -1807,7 +1805,7 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
             first_ended.wait(10)
         return out
 
-    monkeypatch.setattr(api, "sync_fetch_to", fetch)
+    monkeypatch.setattr(sync_api, "sync_fetch_to", fetch)
     app = create_app()
     path = f"/api/v1/jobs/{job['job_id']}/sync/0"
     scope = {
@@ -1852,7 +1850,7 @@ async def test_two_fetches_of_one_slice_keep_their_own_files(client, tmp_path, m
     assert [m["status"] for m in starts] == [200, 200]
     body = b"".join(m.get("body", b"") for m in said[1] if m["type"] == "http.response.body")
     assert sha(body) == dict(starts[1]["headers"])[b"x-dscp-sha256"].decode()
-    assert not list(api._shard_dir(job["job_id"]).glob("slice-*")), "each fetch removes its own"
+    assert not list(transfer._shard_dir(job["job_id"]).glob("slice-*")), "each fetch removes its own"
 
 
 async def test_a_checkpoint_upload_times_the_machine_s_uplink(client, tmp_path, monkeypatch):

@@ -497,7 +497,7 @@ async def test_eval_assignment_and_adapter_route(client, tmp_path):
 
     from unittest.mock import patch
 
-    with patch("daemon.api.orchestrator.merge_artefact_to") as mock_merge:
+    with patch("daemon.api.artefact.merge_artefact_to") as mock_merge:
         def fake_merge(jobs, j, dest):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(b"merged adapter bytes")

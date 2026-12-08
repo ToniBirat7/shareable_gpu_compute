@@ -16,6 +16,7 @@ from hashlib import sha256
 import httpx
 import pytest
 
+from daemon.api import transfer
 from daemon.store.sqlite import Store
 
 
@@ -104,7 +105,7 @@ async def test_a_machine_is_given_the_copy_and_told_when_it_holds_the_latest(cli
     a_device(orchestrator._store, "laptop")
     soon = await client.get("/api/v1/replica", params={"node_id": "lab-pc", "have": have})
     assert soon.status_code == 202
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     later = await client.get("/api/v1/replica", params={"node_id": "lab-pc", "have": have})
     assert (later.status_code, later.headers["x-dscp-seq"]) == (200, "2")
     (tmp_path / "newer.db").write_bytes(later.content)
@@ -222,10 +223,10 @@ async def test_a_job_that_is_over_and_a_job_too_large_to_hold_are_not_sent(clien
     job = a_job(monkeypatch)
     store.scratch("j1", "resume.safetensors").write_bytes(b"x" * 5000)
     ask = {"node_id": "lab-pc"}
-    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 4999)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_JOB_MAX_BYTES", 4999)
     listed = (await client.get("/api/v1/replica/files", params=ask)).json()
     assert listed == {"files": [], "left_out": [{"job_id": "j1", "bytes": 5000}]}
-    monkeypatch.setattr(orchestrator, "REPLICA_JOB_MAX_BYTES", 5000)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_JOB_MAX_BYTES", 5000)
     assert len((await client.get("/api/v1/replica/files", params=ask)).json()["files"]) == 1
 
     job.state = JobState.DONE
@@ -250,14 +251,14 @@ async def test_a_file_the_pool_replaces_while_it_is_listed_is_left_out_not_an_er
     kept.write_bytes(b"the newer shard")
     rotated = store.scratch("j1", "optimizer-a-179.safetensors")
     rotated.write_bytes(b"the older shard")
-    listing = orchestrator._job_files
+    listing = transfer._job_files
 
     def rotating(store, job_id):
         found = listing(store, job_id)
         rotated.unlink(missing_ok=True)
         return found
 
-    monkeypatch.setattr(orchestrator, "_job_files", rotating)
+    monkeypatch.setattr(transfer, "_job_files", rotating)
     ask = {"node_id": "lab-pc"}
     got = await client.get("/api/v1/replica/files", params=ask)
     assert got.status_code == 200
@@ -271,7 +272,7 @@ async def test_a_file_the_pool_replaces_while_it_is_listed_is_left_out_not_an_er
 def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, monkeypatch):
     """The same rotation under `_hand_files`: one vanished file stopped the
     whole handover."""
-    from daemon.api import orchestrator
+    from daemon.api import handover, orchestrator
 
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
     store = orchestrator._store
@@ -279,15 +280,15 @@ def test_a_file_replaced_while_the_pool_is_handed_back_is_not_handed(tmp_path, m
     store.scratch("j1", "optimizer-a-219.safetensors").write_bytes(b"the newer shard")
     rotated = store.scratch("j1", "optimizer-a-179.safetensors")
     rotated.write_bytes(b"the older shard")
-    listing = orchestrator._job_files
+    listing = transfer._job_files
 
     def rotating(store, job_id):
         found = listing(store, job_id)
         rotated.unlink(missing_ok=True)
         return found
 
-    monkeypatch.setattr(orchestrator, "_job_files", rotating)
-    running, files = orchestrator._hand_files(store, tmp_path / "handover")
+    monkeypatch.setattr(transfer, "_job_files", rotating)
+    running, files = handover._hand_files(store, tmp_path / "handover")
     assert running == ["j1"]
     assert sorted(n for _, n in files) == ["optimizer-a-219.safetensors"]
 
@@ -413,7 +414,7 @@ async def test_a_copy_carries_the_roster_it_was_made_with(client, tmp_path, monk
     from daemon.api import orchestrator
 
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     await a_machine(client, orchestrator._store, "lab-pc", tier=1, wired=True, battery=False, free_gb=300)
     got = await client.get("/api/v1/replica", params={"node_id": "lab-pc"})
     (tmp_path / "held.db").write_bytes(got.content)
@@ -466,7 +467,7 @@ async def a_stand_in(client, tmp_path, monkeypatch):
     from daemon.api import auth
 
     auth.configure("", "the-owner")
-    monkeypatch.setattr(orchestrator, "REPLICA_MIN_S", 0.0)
+    monkeypatch.setattr("daemon.api.replica.REPLICA_MIN_S", 0.0)
     pool = Pool(bytes(range(32)), name="physics lab")
     orchestrator.configure_pool(pool)
     orchestrator.reset_state(db_path=str(tmp_path / "pool.db"))
@@ -552,7 +553,7 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     from types import SimpleNamespace
 
     from daemon import coordinator
-    from daemon.api import orchestrator
+    from daemon.api import handover, orchestrator
     from daemon.models import election
     from daemon.models.pool import PoolError
     from daemon.scheduler.jobs import JobState
@@ -615,10 +616,10 @@ async def test_the_maker_takes_back_every_file_the_stand_in_holds_and_trusts_non
     # The token alone travels in the clear, so it does not stop the stand-in:
     # anybody on the path could have, before the maker had its files.
     assert (await client.post("/api/v1/pool/handover/done", headers=said)).status_code == 403
-    assert orchestrator.handed_back["done"] is False
+    assert handover.handed_back["done"] is False
     proof = {**said, "x-dscp-done": election.done_proof(key, listed["token"])}
     assert (await client.post("/api/v1/pool/handover/done", headers=proof)).status_code == 200
-    assert orchestrator.handed_back["done"] is True
+    assert handover.handed_back["done"] is True
 
     coordinator.put_files(listed, staged, maker)
     assert (maker / "j1/global-weights.safetensors").read_bytes() == b"outer step 9, at the stand-in" * 999
@@ -635,18 +636,18 @@ async def test_a_stand_in_whose_maker_never_said_done_coordinates_again(tmp_path
     import asyncio
 
     from daemon import coordinator
-    from daemon.api import orchestrator
+    from daemon.api import handover
 
     stopped: list[bool] = []
     monkeypatch.setattr(coordinator, "_stop_serving", lambda: stopped.append(True))
-    monkeypatch.setattr(orchestrator, "HANDOVER_WAIT_S", 0.0)
+    monkeypatch.setattr("daemon.api.handover.HANDOVER_WAIT_S", 0.0)
     (tmp_path / "handover" / "j1").mkdir(parents=True)
-    orchestrator.handed_back.update(at=time.time(), done=False, folder=tmp_path / "handover")
+    handover.handed_back.update(at=time.time(), done=False, folder=tmp_path / "handover")
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(coordinator._handed(), timeout=2.0)
-    assert orchestrator.handed_back == {} and not (tmp_path / "handover").exists() and not stopped
+    assert handover.handed_back == {} and not (tmp_path / "handover").exists() and not stopped
     # And one that did say so stops it.
-    orchestrator.handed_back.update(at=time.time(), done=True)
+    handover.handed_back.update(at=time.time(), done=True)
     await asyncio.wait_for(coordinator._handed(), timeout=5.0)
     assert stopped == [True]
 

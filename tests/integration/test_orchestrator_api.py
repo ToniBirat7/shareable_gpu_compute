@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from daemon.api import datasets, transfer
+
 CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 
 # The model these tests plan.
@@ -1466,7 +1468,6 @@ async def test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept
     """2026-11-03: a group excused while its optimizer checkpoint crossed the
     relay had the 36 MB refused after it landed, and the file stayed, one for
     every excusal: the shard directory grew by the week's own rule."""
-    from daemon.api import orchestrator as api
 
     job_id, spans = await planned_with_store(client, tmp_path)
     r = await client.post(
@@ -1475,7 +1476,7 @@ async def test_a_checkpoint_from_a_machine_with_no_stage_is_refused_and_not_kept
         content=lora_shard(range(2)),
     )
     assert r.status_code == 409
-    assert list(api._shard_dir(job_id).glob("optimizer-stranger-*")) == []
+    assert list(transfer._shard_dir(job_id).glob("optimizer-stranger-*")) == []
 
 
 async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_path, monkeypatch):
@@ -1500,7 +1501,7 @@ async def test_a_checkpoint_whose_group_left_mid_upload_is_not_kept(client, tmp_
         content=lora_shard(layers),
     )
     assert gone.status_code == 409
-    names = sorted(p.name for p in api._shard_dir(job_id).glob(f"adapter-{node}@*"))
+    names = sorted(p.name for p in transfer._shard_dir(job_id).glob(f"adapter-{node}@*"))
     assert names == [f"adapter-{node}@19.safetensors"], "the recorded one stays, the refused one goes"
 
 
@@ -1796,7 +1797,7 @@ async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp
                                                                      monkeypatch):
     """`await request.body()` read the whole thing and *then* measured it, and
     uvicorn caps nothing, so a 4 GB POST was 4 GB of memory before the 413."""
-    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    monkeypatch.setattr("daemon.api.artefact.MAX_ADAPTER_BYTES", SMALL_CAP)
     MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)
@@ -1823,7 +1824,7 @@ async def test_an_oversized_upload_is_refused_without_being_buffered(client, tmp
 async def test_a_lying_content_length_does_not_get_past_the_cap(client, tmp_path,
                                                                  monkeypatch):
     """The header is the client's claim about the client's own body."""
-    monkeypatch.setattr("daemon.api.orchestrator.MAX_ADAPTER_BYTES", SMALL_CAP)
+    monkeypatch.setattr("daemon.api.artefact.MAX_ADAPTER_BYTES", SMALL_CAP)
     MAX_ADAPTER_BYTES = SMALL_CAP
 
     job_id, spans = await planned_with_store(client, tmp_path)
@@ -2125,14 +2126,13 @@ async def test_a_corpus_is_uploaded_and_named_by_its_content(client, tmp_path):
 async def test_an_oversized_corpus_stops_being_read_rather_than_filling_a_disk(
     client, tmp_path, monkeypatch
 ):
-    from daemon.api import orchestrator
     from daemon.api.orchestrator import reset_state
 
     # The cap, not its size, is what is under test. At the real 2 GiB this
     # wrote 2 GiB to the test's disk on every run, and failed with ENOSPC on a
     # machine with less than that free (2026-10-08).
     MAX_DATASET_BYTES = 64 << 20
-    monkeypatch.setattr(orchestrator, "MAX_DATASET_BYTES", MAX_DATASET_BYTES)
+    monkeypatch.setattr(datasets, "MAX_DATASET_BYTES", MAX_DATASET_BYTES)
     reset_state(str(tmp_path / "orchestrator.db"))
     sent = 0
 
@@ -2270,6 +2270,7 @@ async def test_the_rest_of_a_corpus_can_be_asked_for_by_range(client, tmp_path):
 async def test_a_builder_that_went_away_is_replaced(client, tmp_path, monkeypatch):
     """The claim is all that says somebody is building. Held for ever, a
     builder whose trainer died would leave every other machine waiting."""
+    import daemon.api.corpus as corpus
     import daemon.api.orchestrator as orch
 
     orch.reset_state(str(tmp_path / "orchestrator.db"))
@@ -2277,7 +2278,7 @@ async def test_a_builder_that_went_away_is_replaced(client, tmp_path, monkeypatc
     assert (await client.get(url, params={"node_id": "lab0"})).json()["state"] == "build"
     assert (await client.get(url, params={"node_id": "laptop1"})).json()["state"] == "wait"
 
-    monkeypatch.setattr(orch, "CORPUS_CLAIM_S", -1.0)
+    monkeypatch.setattr(corpus, "CORPUS_CLAIM_S", -1.0)
     taken = (await client.get(url, params={"node_id": "laptop1"})).json()
     assert taken == {"state": "build", "builder": "laptop1"}
 
