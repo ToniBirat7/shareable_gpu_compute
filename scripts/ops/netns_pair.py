@@ -427,11 +427,19 @@ def linger(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -
             api(f"/jobs/{job_id}", method="DELETE")
         ns(pids["B"], "ip", "link", "set", "wire0", "up")
         wait("both trainers gone", lambda: not any(trainers_of(NODES[x][1]) for x in NODES), 180, 2)
-        # D119: a cancelled job keeps nothing on the coordinator.
+        # D119: a cancelled job keeps nothing on the coordinator. Within a
+        # minute: a freeze merging when it was cancelled writes its file
+        # before its commit gives it back.
         shards = run_dir / "shards" / job_id
+
+        def held(shards: Path = shards) -> int:
+            return sum(f.stat().st_size for f in shards.rglob("*") if f.is_file()) if shards.exists() else 0
+
         result["state"] = job["state"]
-        result["held_after_cancel"] = sum(
-            f.stat().st_size for f in shards.rglob("*") if f.is_file()) if shards.exists() else 0
+        settled = time.monotonic() + 60
+        while held() and time.monotonic() < settled:
+            time.sleep(2)
+        result["held_after_cancel"] = held()
         print(f"    {result['held_after_cancel']} bytes of it left on the coordinator", flush=True)
         wait("B's cable back", lambda: any(
             e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-b"
