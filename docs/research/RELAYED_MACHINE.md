@@ -52,7 +52,7 @@ Any one of these gives node-a and node-c a direct or near-direct path:
 2. **One UDP port forwarded to node-c in the office** (41641 by default, [firewall ports](https://tailscale.com/docs/reference/faq/firewall-ports)). Then node-a's outbound packets meet a port that answers. This is the office network's administrator's decision.
 3. **A peer relay** on any machine of the tailnet that can expose one UDP port to both: `tailscale set --relay-server-port=<port>` and a grant with `tailscale.com/cap/relay`; version 1.86 or later on the relay and on both ends, which both already are. A small VPS in the region would do, and is what `design/NETWORKING.md` already names for an institution (a self-hosted DERP); a peer relay carries UDP rather than DERP's TCP 443.
 
-Each changes something outside this project, so each is the owner's word; RESUME already lists "a direct Tailscale path, after the week".
+Each changes something outside this project, so each is the owner's word; the session log (`../reference/SESSION_LOG.md`) already lists "a direct Tailscale path, after the week".
 
 **Chosen 2026-11-03, for after the week** (the owner: whatever suits, with Tailscale).
 The tailnet holds node-a, node-c, a phone and `project-eco-sys` (tagged, offline for 29 days), so no machine online has a UDP port both ends can reach and a peer relay has nowhere to run today.

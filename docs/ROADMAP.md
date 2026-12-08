@@ -6,7 +6,7 @@ section below records what was chosen and what it costs.
 > **2026-09-03.** D21 was added after this was written and changed what "done" means: the
 > milestones below are about the pool running at all, and D21 is about the two workloads it runs.
 > The first of those - from-scratch pre-training - now works end to end on three GPUs
-> (`docs/RESUME.md`), and getting there cost eighteen defects that only a live run could find.
+> (`docs/reference/SESSION_LOG.md`), and getting there cost eighteen defects that only a live run could find.
 > **What that says about this file:** a milestone marked closed here means the code was written and
 > tested, not that it had ever executed. Nine of those eighteen defects were in code this file
 > already called closed.
@@ -21,7 +21,7 @@ section below records what was chosen and what it costs.
 >
 > The recurring one is worth naming: **four separate paths treated a machine as dead because the
 > orchestrator was busy.** A yield, a barrier, the averaging after it, and the slice download each
-> had to be taught that deliberate silence is not death. See `docs/RESUME.md`; three defects
+> had to be taught that deliberate silence is not death. See `docs/reference/SESSION_LOG.md`; three defects
 > remain open and are named there.
 
 > **2026-09-07. A requirement arrived that reorders everything below.**
@@ -57,13 +57,16 @@ Design: `design/ELASTIC_PARTICIPATION.md`. Adjudication of the outside review:
 `research/EXTERNAL_REVIEW_2026-09-07.md`. Open questions and the experiment that settles each:
 `research/RESEARCH_REGISTER.md`. The participant-facing half: `design/PARTICIPANT_SERVICE.md`.
 
+> **2026-12-08.** Where it stands: the dry run's causes are fixed and merged, a Linux and a Windows laptop trained and served a 6B model together over a cable (2026-11-09), and the week has not been run again since the dry run; Stage 1 (five to ten devices) has not started.
+> What blocks the next step is mostly the owner's decisions, each with a recommendation in [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md); the working order is in [`RESUME.md`](RESUME.md).
+
 ### The one acceptance test for the whole milestone
 
 **A job submitted on Monday morning is still training on Friday afternoon**, having been through
 four nights of an empty pool and an arbitrary number of arrivals and departures, with no human
 intervention and no restart of the run. Every phase below is a piece of that sentence.
 How the week is run and judged: [`design/PILOT.md`](design/PILOT.md).
-**Stage 0, the dry run, 2026-11-01 to 11-05: not passed** ([`spikes/PILOT_DRY_RUN_RESULTS.md`](spikes/PILOT_DRY_RUN_RESULTS.md)): it trained through three nights and 27 arrivals and was running at the end, and it was also rejected once (D24), failed once and restarted once (node-c's card), and grew by two leaks; its causes, W30, D27 and D28 among them, are fixed on `claude/backlog-4`, which merges once round 7 passes on the GPU (`RESUME.md`, *Next session*).
+**Stage 0, the dry run, 2026-11-01 to 11-05: not passed** ([`spikes/PILOT_DRY_RUN_RESULTS.md`](spikes/PILOT_DRY_RUN_RESULTS.md)): it trained through three nights and 27 arrivals and was running at the end, and it was also rejected once (D24), failed once and restarted once (node-c's card), and grew by two leaks; its causes, W30, D27 and D28 among them, are fixed on `claude/backlog-4`, which merges once round 7 passes on the GPU (`reference/SESSION_LOG.md`, *Next session*); `claude/backlog-4` merged on 2026-11-07 after round 7 passed.
 **Rehearsed in software** (2026-09-30, `scripts/ops/netns_pilot.py`): two compressed days on node-a, and PILOT's table all passes, after the rehearsal found eight defects that would each have failed the dry run (`reference/INCIDENTS.md`).
 Extended on 2026-10-01 with machines that step aside rather than leave, which found two more (a room leaving a group at a time was rejected, and the orchestrator's memory grew with every admission); both fixed, all eleven checks pass.
 
@@ -761,7 +764,7 @@ None of it is a condition of the dry run or the pilot.
   - [x] A coverage-guided fuzzer for the Python readers (2026-10-08, `scripts/ops/fuzz.py`, a stage of `verify.sh`).
   - [x] `cargo fuzz` on the Rust parsers (2026-10-14: `worker/fuzz`, six targets, `scripts/ops/fuzz_rust.sh`; no finding in about 660 million inputs).
   - [x] The dashboard off Next 14 (2026-10-14): Next 16.4, React 19 and lucide 1.x in the dashboard and the desktop app; `npm audit --omit=dev` finds nothing in either, and `audit.sh` now fails on the dashboard as on the other trees.
-- [x] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `RESUME.md`.
+- [x] **U. Succession**: every eligible machine a standby with a replica; the machines elect a coordinator by a majority of signed ballots; authority by certificate, never the pool's key copied (4.12). Six steps in `reference/SESSION_LOG.md`.
   - [x] U1, on `master` since 2026-10-05: every agent holds a numbered, checked copy of the coordinator's database (`GET /replica`). Nothing reads it yet.
   - [x] U2, on `master` since 2026-10-05 for a job's own files: listed by digest, mirrored by every agent under a cap of 2 GB a job, and found by a store opened on a copy. Not the dataset or the corpus, and not a job over the cap.
   - [x] U3, on `master` since 2026-10-05: the roster in every copy, one ranking rule in Python and Rust held to shared cases, and `dscp status` saying where a machine stands.

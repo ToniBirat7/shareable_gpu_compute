@@ -11,6 +11,7 @@ what it rejected and why.
 | If you want to | Read, in order |
 |---|---|
 | Pick up where the last session stopped | [`RESUME.md`](RESUME.md) |
+| Decide what the backlog waits on | [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) |
 | Know what is next and what is blocked on a decision | [`ROADMAP.md`](ROADMAP.md) |
 | Run v2.0's week-long acceptance test | [`design/PILOT.md`](design/PILOT.md) |
 | Know what is still open, and what would settle it | [`ROADMAP.md`](ROADMAP.md), then [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) |
@@ -139,6 +140,7 @@ revision, and a fourth calibrated one.** That is the point of running them befor
 | [`LITERATURE_2026-10.md`](research/LITERATURE_2026-10.md) | Literature review (2024 to late 2025) on training over slow networks: Streaming DiLoCo, INTELLECT-1/2, SparseLoCo, and Zero Bubble schedules read against D21, D28, D32, D34, D35, D37, D38, D39 |
 | [`RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) | A machine that reaches the pool only through a relay: what the pilot measured, what crosses the link per workload, the owner's three ways to a direct path, placement by measured uplink, and SparseLoCo as the experiment for pre-training |
 | [`REAL_USERS_2026-11.md`](research/REAL_USERS_2026-11.md) | What stands between DSCP and a person who is not us, in the order they meet it: the facts (no public download, no Windows run, the stranger test never run), what exo, GPUStack and GPUnion teach, the owner's four decisions, and the plan |
+| [`OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) | Every decision the backlog waits on (D119 retention, D100/D111 speed-aware split, D101/D103 dial order, D114, D20, the release and eight smaller calls), each with its evidence, options, a recommendation and its cost |
 | [`PLATFORMS_2026-11.md`](research/PLATFORMS_2026-11.md) | NVIDIA only, on every OS and CPU (D40): the machine-by-machine matrix with the torch build and driver each needs, what the code does on each today, what Windows and macOS impose (firewall, paths, TDR, notarization), and the order the gaps close in |
 | [`HETEROGENEOUS_COMPUTE_2026-11.md`](research/HETEROGENEOUS_COMPUTE_2026-11.md) | Can a Mac, an AMD or an Intel GPU lend compute: the vendor x OS x role matrix against the code and the platforms in November 2026, the external draft's eight claims checked (the wire is engine neutral, the planner is already memory weighted, whole weights cross the outer sync), the phases that would let a Mac serve and then fine-tune, and a proposed D41 for the owner |
 | [`AUDIT_2026-11-03.md`](research/AUDIT_2026-11-03.md) | The six read-only audits behind the backlog (worker, coordinator, training, inference, UI, install), each finding with its scenario and quoted line; evidence, not status |
@@ -172,6 +174,7 @@ Each spike was run before the thing it validates was built. Results are measurem
 | [`COMMANDS.md`](reference/COMMANDS.md) | Every command for building, testing, running, releasing, benchmarking and fuzzing |
 | [`GOTCHAS.md`](reference/GOTCHAS.md) | Things that will bite you, found the hard way, by topic |
 | [`INCIDENTS.md`](reference/INCIDENTS.md) | The same kind of lesson by date: each defect found on hardware, what it cost, what now guards it |
+| [`SESSION_LOG.md`](reference/SESSION_LOG.md) | What each working session did and planned, dated, newest first: the history RESUME.md no longer carries |
 | [`CABLE_TEST.md`](reference/CABLE_TEST.md) | How to prove, with two laptops, that a cable carries DSCP's data and how much faster it is than Wi-Fi (O11) |
 | [`OFFICE_DAY.md`](reference/OFFICE_DAY.md) | Runbook for the two-machine hardware acceptance day on the office network |
 | [`WINDOWS_NODE.md`](reference/WINDOWS_NODE.md) | A Windows laptop as a test node: OpenSSH over Tailscale and a cable, firewall, one data drive |

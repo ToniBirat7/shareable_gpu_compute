@@ -100,7 +100,7 @@ The hourly snapshots cannot answer it either: they hold the latest 200 sessions,
 The cap binds because node-a's interval is mostly its link: each close moves its sync (10.7 MB each way), its adapter (18 MB) and its optimiser state (36 MB) through 0.27 MB/s.
 So the barrier dominated: node-a waited a median 164 s at each of 219 syncs (11.6 h), node-c a median 88 s at each of 319 (8.2 h), against about 83 s of computing per interval.
 Sensible rates, and a link they cannot hide.
-A8, sending a checkpoint at most every ten minutes, was aimed at it and is not merged: on a link shaped like this one it beat `master` by 5.2 points against `master`'s own spread of 5.7 (`../RESUME.md`).
+A8, sending a checkpoint at most every ten minutes, was aimed at it and is not merged: on a link shaped like this one it beat `master` by 5.2 points against `master`'s own spread of 5.7 (`../reference/SESSION_LOG.md`).
 A direct path between the two machines is the larger lever ([`../research/RELAYED_MACHINE.md`](../research/RELAYED_MACHINE.md)).
 
 **D33's staleness bound.** Six late syncs kept for the next close, five applied (staleness 1, weight 0.5743, cosine 0.0003 to 0.1366 against where the others went), one refused (cosine -0.004, node-c's group, right after the 0.12.8 restart).
