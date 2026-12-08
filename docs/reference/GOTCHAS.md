@@ -769,5 +769,5 @@ A SmolLM2-1.7B pipeline with 19 of 24 layers on node-b took 39.3 s a step in flo
 
 Until 2026-12-08 the `test` stage copied no `uv.lock`, so each build resolved afresh and the suite ran FastAPI 0.165.2 while releases ran the locked 0.136.1.
 It is `--frozen` now; after a lock change, `docker compose build test test-torch`.
-A FastAPI from about 0.150 keeps an included router whole in `app.routes` (an `_IncludedRouter`), so a test that walks `create_app().routes` for `APIRoute`s finds only the app's own: read the routers' `routes` instead, as `tests/integration/test_route_owners.py` does.
+FastAPI 0.165.2 (and perhaps earlier; 0.136.1 does not) keeps an included router whole in `app.routes` (an `_IncludedRouter`), so a test that walks `create_app().routes` for `APIRoute`s finds only the app's own: read the routers' `routes` instead, as `tests/integration/test_route_owners.py` does.
 
