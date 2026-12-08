@@ -407,6 +407,61 @@ def test_a_job_with_no_outer_sync_falls_back_to_restarting_everything(tmp_path):
     assert job.state in (JobState.RUNNING, JobState.PLANNED, JobState.FAILED)
 
 
+def _two_groups_one_training(tmp_path):
+    """A G>1 job before any checkpoint or outer sync, one group stepping and
+    the rest never started: 6a96f0b0b5ee on 2026-11-09, where node-b's group
+    could not load its weights (D113) while node-a's had run 7 steps."""
+    reg, ids = pool(8)
+    q = JobQueue(reg, Store(tmp_path / "o.db"))
+    job = q.plan(q.submit("m", model()), now=300.0)
+    if job.plan.num_groups < 2:
+        pytest.skip("this pool planned one group")
+    groups = group_nodes(q, job)
+    training, *others = sorted(groups)
+    for node in groups[training]:
+        q.record_progress(job, node, [
+            {"event": "ready", "microbatches": 1, "tokens_per_step": 512},
+            {"event": "step", "step": 7, "loss": 2.0},
+        ])
+    assert q.checkpoint_step(job) < 0 and q.sync_step(job) == 0
+    return q, job, groups, training, others
+
+
+def test_a_group_that_never_started_is_dropped_and_the_job_goes_on(tmp_path):
+    """D114 (D43): its failure used to fail the job, the healthy group's seven
+    steps with it."""
+    q, job, groups, training, others = _two_groups_one_training(tmp_path)
+    broken = others[0]
+    victim = sorted(groups[broken])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "no weights in models/m"}])
+
+    assert job.state is JobState.RUNNING, job.reason
+    assert broken not in group_nodes(q, job), "the group that never started is still in the plan"
+    assert group_nodes(q, job)[training] == groups[training], "the healthy group was disturbed"
+    assert victim not in job.progress.stages
+
+
+def test_a_group_that_had_trained_is_not_dropped_this_way(tmp_path):
+    """Only a group that never stepped: one that trained and then broke is a
+    group failure, which recovery or the job's own failure answers."""
+    q, job, groups, training, _ = _two_groups_one_training(tmp_path)
+    victim = sorted(groups[training])[0]
+    q.record_progress(job, victim, [{"event": "error", "error": "CUDA OOM"}])
+    assert training in group_nodes(q, job)
+    assert job.state is JobState.FAILED
+
+
+def test_when_no_group_is_training_the_job_still_fails(tmp_path):
+    reg, ids = pool(8)
+    q = JobQueue(reg, Store(tmp_path / "o.db"))
+    job = q.plan(q.submit("m", model()), now=300.0)
+    if job.plan.num_groups < 2:
+        pytest.skip("this pool planned one group")
+    q.record_progress(job, sorted(job.progress.stages)[0], [{"event": "ready", "microbatches": 1}])
+    q.record_progress(job, sorted(job.progress.stages)[-1], [{"event": "error", "error": "no weights"}])
+    assert job.state is JobState.FAILED
+
+
 def test_a_single_group_job_is_not_a_group_failure(tmp_path):
     """Replacing the only group is a whole-job restart wearing a different name,
     and the whole-job path already does that correctly - including freezing a

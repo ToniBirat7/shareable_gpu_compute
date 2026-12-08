@@ -66,7 +66,7 @@ from daemon.net.endpoints import DialCandidate, dial_candidates, dial_spec
 from daemon.node.workers import LinkPath, WorkerRegistry, WorkerReport
 from daemon.scheduler import peer_sync, rates
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.progress import JobProgress, clean_event
+from daemon.scheduler.progress import JobProgress, StageProgress, clean_event
 from daemon.scheduler.topology import (
     TIER_LAB,
     ModelProfile,
@@ -1869,6 +1869,11 @@ class JobQueue:
         if job.state in TERMINAL:
             return applied
         was = job.state
+        if job.progress.failed and not job.serves and self.checkpoint_step(job) < 0:
+            # Before there is anything to resume from, a group that never
+            # stepped is dropped and the groups training go on (D114, D43);
+            # its failure used to fail them too.
+            self._drop_unstarted_groups(job)
         if job.progress.failed and (
             job.serves or self.checkpoint_step(job) >= 0
             or (job.progress.machines_at_fault and not job.progress.trained)
@@ -1926,6 +1931,35 @@ class JobQueue:
             self._persist(job, progress=bool(applied),
                           nodes=None if job.state is not was else (node_id,))
         return applied
+
+    @guarded
+    def _drop_unstarted_groups(self, job: Job) -> bool:
+        """Drop every errored group that never reported a step, while another
+        group has trained (D114, D43). Returns whether any was dropped.
+
+        A group that never started has lost nothing and holds nothing the
+        others need, so it leaves as a group that misses its outer syncs
+        does (`drop_group`), its machines are told they hold no stage, and the
+        job goes on. One that has trained and then broke is a group failure,
+        answered by recovery or by the job's own failure as before.
+        """
+        if job.plan is None or len(job.plan.groups) < 2:
+            return False
+        by_group: dict[int, list[StageProgress]] = {}
+        for stage in job.progress.stages.values():
+            by_group.setdefault(stage.group_id, []).append(stage)
+        errored = {g for g, stages in by_group.items() if any(s.state == "error" for s in stages)}
+        unstarted = {g for g in errored if all(s.step < 0 for s in by_group[g])}
+        training = [
+            g for g, stages in by_group.items()
+            if g not in errored and any(s.step >= 0 for s in stages)
+        ]
+        if not unstarted or unstarted != errored or not training:
+            return False
+        for g in sorted(unstarted):
+            why = next((s.error for s in by_group[g] if s.state == "error"), "")
+            self.drop_group(job, g, why=f"it failed before its first step: {why}"[:300])
+        return True
 
     @guarded
     def _disk_shortfall(self, job: Job, plan: Plan) -> tuple[str, dict[str, str]]:
