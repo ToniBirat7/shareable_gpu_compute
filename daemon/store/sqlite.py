@@ -508,6 +508,19 @@ CREATE TABLE IF NOT EXISTS links (
     PRIMARY KEY (src, dst)
 );
 
+-- Each machine's measured compute per layer and token, for one model, dtype
+-- and mode (D100): a finished stage's account over its layers, steps and
+-- tokens. What the planner splits a pipeline by, kept as a restart outlasts it.
+CREATE TABLE IF NOT EXISTS speeds (
+    node_id TEXT NOT NULL,
+    model   TEXT NOT NULL,
+    dtype   TEXT NOT NULL,
+    mode    TEXT NOT NULL,
+    s_per_layer_token REAL NOT NULL,
+    at      REAL NOT NULL,
+    PRIMARY KEY (node_id, model, dtype, mode)
+);
+
 -- Each change of a job's state, and who made it (F2). The audit channel says
 -- the same, but it is a log file, rotated, that nothing can ask a question
 -- of: a run that slept, woke, was recovered and revived read on every page
@@ -989,6 +1002,27 @@ class Store:
                 (src, dst, mb_s, addr, kind, port, at),
             )
             self._db.commit()
+
+    def save_speed(
+        self, node_id: str, model: str, dtype: str, mode: str, rate: float, at: float,
+    ) -> None:
+        """A machine's latest measured seconds per layer and token (D100)."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO speeds (node_id, model, dtype, mode, "
+                "s_per_layer_token, at) VALUES (?,?,?,?,?,?)",
+                (node_id, model, dtype, mode, rate, at),
+            )
+            self._db.commit()
+
+    def speeds(self) -> dict[tuple[str, str, str, str], float]:
+        """Every measured speed, by (node, model, dtype, mode)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT node_id, model, dtype, mode, s_per_layer_token FROM speeds"
+            ).fetchall()
+        return {(r["node_id"], r["model"], r["dtype"], r["mode"]): float(r["s_per_layer_token"])
+                for r in rows}
 
     def links(self, since: float) -> list[dict[str, Any]]:
         """Links measured at or after `since`, wall time."""

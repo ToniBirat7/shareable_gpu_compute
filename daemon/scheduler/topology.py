@@ -26,6 +26,7 @@ See `docs/spikes/SPIKE1_RESULTS.md` and `docs/DECISIONS.md`.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 from daemon.models.generate import PREFILL_CHUNK
@@ -425,6 +426,58 @@ def _load(layers: int, capacity: float) -> float:
     return layers / capacity if capacity > 0 else math.inf
 
 
+def _split_by_speed(
+    n: int,
+    rates: list[float],
+    fits: Callable[[int, int, int], bool],
+    pinned_first_k: int = 0,
+) -> list[int] | None:
+    """The contiguous split of `n` layers whose slowest stage is fastest, each
+    stage within its memory, or None when none fits (D100).
+
+    Stage `i` takes `rates[i]` seconds a layer, so its time is that times its
+    layers; a pipeline steps at its slowest stage's pace. The linear partition
+    problem, solved as PipeDream's planner does in spirit, by searching the
+    bound: for each candidate time, from the smallest, each stage in order
+    takes as many layers as the time and its memory allow, leaving one for
+    each stage after it. At a few dozen layers and a handful of stages that is
+    microseconds, so no heuristic stands in for it.
+    """
+    stages = len(rates)
+    if stages == 0 or n < stages:
+        return None
+
+    def within(bound: float) -> list[int] | None:
+        shares, cursor = [], 0
+        for i, rate in enumerate(rates):
+            after = stages - i - 1
+            if i == 0 and pinned_first_k > 0:
+                most = least = pinned_first_k
+            elif after == 0:
+                most = least = n - cursor
+            else:
+                most, least = n - cursor - after, 1
+            most = min(most, int(bound / rate + 1e-9))
+            take = next((k for k in range(most, least - 1, -1)
+                         if fits(i, cursor, cursor + k)), 0)
+            if take < max(least, 1):
+                return None
+            shares.append(take)
+            cursor += take
+        return shares if cursor == n else None
+
+    bounds = sorted({rate * k for rate in rates for k in range(1, n + 1)})
+    lo, hi, best = 0, len(bounds) - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        got = within(bounds[mid])
+        if got is not None:
+            best, hi = got, mid - 1
+        else:
+            lo = mid + 1
+    return best
+
+
 def _assign_layers(
     model: ModelProfile,
     members: list[Peer],
@@ -436,8 +489,16 @@ def _assign_layers(
     train_per_param: float = 0.0,
     generate: bool = False,
     logit_rows: int = 0,
+    speeds: dict[str, float] | None = None,
 ) -> tuple[Stage, ...]:
-    """Memory-weighted layer assignment across one group's stages.
+    """Layer assignment across one group's stages: by speed where every member's
+    is measured, by memory otherwise.
+
+    `speeds` is each machine's measured seconds per layer for this job's model
+    (`JobQueue.speeds`, D100). With one for every member the split is the
+    contiguous one whose slowest stage is fastest within each stage's memory
+    (`_split_by_speed`); a member never measured leaves the group weighted by
+    memory, as before.
 
     Weighted by the VRAM each peer has left *for layers*, then checked so no
     stage exceeds its capacity. `pinned_first_k` forces layers [0, k) onto the
@@ -595,8 +656,18 @@ def _assign_layers(
     # stage. A stage over its card hands a layer to the one with the most room,
     # until none is over or none can take one - moving a layer is cheaper than
     # refusing a job the pool can hold. A pinned first stage keeps its layers.
+    rates = [speeds.get(p.node_id, 0.0) for p in members] if speeds else []
+    by_speed = (
+        _split_by_speed(
+            n, rates, lambda i, lo, hi: need_of(i, lo, hi) / 1e9 <= members[i].usable_gb,
+            pinned_first_k,
+        )
+        if rates and all(r > 0 for r in rates) else None
+    )
+    if by_speed is not None:
+        shares = by_speed
     free_to_move = range(1 if pinned_first_k > 0 else 0, len(shares))
-    for _ in range(n * len(shares)):
+    for _ in range(0 if by_speed is not None else n * len(shares)):
         got = needs(shares)
         over = [i for i in free_to_move
                 if got[i] / 1e9 > members[i].usable_gb and shares[i] > 1]
@@ -821,6 +892,7 @@ def _build_groups(
     train_per_param: float = 0.0,
     generate: bool = False,
     logit_rows: int = 0,
+    speeds: dict[str, float] | None = None,
 ) -> tuple[list[Group], int, list[str], str | None]:
     """One candidate arrangement at a fixed pipeline depth, or a refusal.
 
@@ -873,7 +945,7 @@ def _build_groups(
             # the submitter, in group 1, held none pinned (review, 2026-11-08).
             stages = _assign_layers(
                 model, ordered, pinned_first_k if sub is not None else 0, tokens, microbatches,
-                recompute, loss_chunk, train_per_param, generate, logit_rows,
+                recompute, loss_chunk, train_per_param, generate, logit_rows, speeds,
             )
             hops = [
                 links.get((a.node_id, b.node_id), 0.0)
@@ -956,6 +1028,23 @@ def _fill(
     return buckets
 
 
+def _tokens_rate(groups: list[Group], speeds: dict[str, float], microbatches: int) -> float:
+    """Steps a second the groups make together, on measured speeds (D111).
+
+    A group of one stage steps in its compute; a pipeline at its slowest
+    stage's, stretched by 1F1B's fill and drain, `(m + P - 1) / m` at `m`
+    micro-batches. Groups add: outer sync lets each go at its own rate (D35).
+    Compute only: the links are another estimate (`slowest_boundary_seconds`),
+    and leaving them out favours a pipeline, never a machine alone.
+    """
+    m = max(microbatches, 1)
+    rate = 0.0
+    for g in groups:
+        slowest = max(speeds[s.node_id] * s.num_layers for s in g.stages)
+        rate += 1.0 / (slowest * (m + len(g.stages) - 1) / m)
+    return rate
+
+
 def solve(
     peers: list[Peer],
     links: dict[tuple[str, str], float],
@@ -973,8 +1062,16 @@ def solve(
     tier1_only: bool = False,
     mode: str = "lora",
     optimizer: str = "adamw",
+    speeds: dict[str, float] | None = None,
 ) -> Plan:
     """Produce a G x P assignment, or raise. Never returns a guessed plan.
+
+    `speeds` is each machine's measured seconds of compute per layer for one
+    step of this job (D100, D111). It splits a group's layers by speed
+    (`_assign_layers`), and where every machine offered has one, a depth at
+    which the full count of groups does not fit is tried with fewer, and the
+    arrangement estimated fastest wins (`_tokens_rate`), leaving out a machine
+    the plan is faster without.
 
     `links` maps (src, dst) to measured throughput in MB/s and is directional:
     Spike 1 showed the two directions differ by 2.7x between identical-looking
@@ -1076,66 +1173,103 @@ def solve(
     # with more than it can carry, at a stage count that would have been fine
     # for an even split. So the minimum is a starting point and the loop tries
     # deeper pipelines rather than giving up on the first refusal.
+    known = bool(speeds) and all((speeds or {}).get(p.node_id, 0.0) > 0 for p in peers)
+
+    def build(depth: int, groups_at_most: int | None) -> tuple[list[Group], int, list[str], str | None]:
+        return _build_groups(
+            peers, links, model, lab,
+            ports=ports,
+            stages_per_group=depth,
+            max_groups=groups_at_most,
+            tokens=tokens,
+            microbatches=microbatches,
+            recompute=recompute,
+            loss_chunk=loss_chunk,
+            train_per_param=train_per_param,
+            generate=mode == "generate",
+            logit_rows=logit_rows,
+            submitter_id=submitter_id,
+            pinned_first_k=pinned_first_k,
+            speeds=speeds,
+        )
+
+    errors: dict[int, TopologyError] = {}
     last_error: TopologyError | None = None
     too_large = None if mode == "generate" else _frame_too_large(model, seq_len, batch)
-    for stages_per_group in range(p_min, len(peers) + 1):
-        if stages_per_group > 1 and too_large is not None:
+    # Each a depth and what was built there. The first that holds every group
+    # it can is today's plan; before it, with every machine's speed measured, a
+    # shallower depth holding fewer groups (D111).
+    options: list[tuple[int, tuple[list[Group], int, list[str], str | None]]] = []
+    for depth in range(p_min, len(peers) + 1):
+        if depth > 1 and too_large is not None:
             # Deeper is the same frame: what refuses this depth refuses them all.
-            raise too_large
+            if not options:
+                raise too_large
+            break
         try:
-            groups, n_groups, group_notes, tier1_group_limit_warning = _build_groups(
-                peers, links, model, lab,
-                ports=ports,
-                stages_per_group=stages_per_group,
-                max_groups=max_groups,
-                tokens=tokens,
-                microbatches=microbatches,
-                recompute=recompute,
-                loss_chunk=loss_chunk,
-                train_per_param=train_per_param,
-                generate=mode == "generate",
-                logit_rows=logit_rows,
-                submitter_id=submitter_id,
-                pinned_first_k=pinned_first_k,
-            )
+            options.append((depth, build(depth, max_groups)))
         except TopologyError as exc:
-            last_error = exc
+            errors[depth] = last_error = exc
+            if known:
+                full = len(peers) // depth if max_groups is None else min(len(peers) // depth, max_groups)
+                for fewer in range(full - 1, 0, -1):
+                    try:
+                        options.append((depth, build(depth, fewer)))
+                        break
+                    except TopologyError:
+                        continue
             continue
-        warnings.extend(group_notes)
-        if stages_per_group > p_min:
-            # Say what actually refused the shallower arrangement, which is
-            # sitting in `last_error` and used to be discarded. The old wording
-            # blamed pinning unconditionally - "because pinning 0 layers to the
-            # submitter does not fit any shallower arrangement" - which is not a
-            # sentence about anything, and it sent an operator looking at a
-            # feature that was not in use while the real answer was 50 MB of
-            # per-card memory.
-            #
-            # That 50 MB matters more than it sounds: a job that needs one extra
-            # stage gets one *fewer group*, and below two groups there is no
-            # outer sync at all. The difference between `batch: 3` and
-            # `batch: 4` on this pool is the difference between DiLoCo running
-            # and not, so the reason has to be legible from the plan.
-            because = (
-                f"pinning {pinned_first_k} layers to the submitter leaves no "
-                f"shallower arrangement that fits"
-                if pinned_first_k > 0
-                else f"no shallower arrangement fits: {last_error}"
-            )
-            warnings.append(
-                f"{stages_per_group} stages rather than the {p_min} the model "
-                f"needs, because {because}. Fewer stages per group means more "
-                f"groups, and below two groups there is no outer sync"
-            )
-        if stages_per_group > PREFERRED_STAGES_MAX:
-            warnings.append(
-                f"{stages_per_group} stages needed to fit {model.name}, above the "
-                f"D6 preference of {PREFERRED_STAGES_MAX}; each extra hop costs "
-                f"transfer time that no longer hides behind compute"
-            )
         break
-    else:
+    if not options:
         raise last_error or TopologyError("no arrangement of these peers fits")
+    stages_per_group, (groups, n_groups, group_notes, tier1_group_limit_warning) = options[-1]
+    if known and len(options) > 1:
+        rate = {d: _tokens_rate(built[0], speeds or {}, microbatches) for d, built in options}
+        best = max(rate, key=lambda d: (rate[d], -d))
+        if best != stages_per_group:
+            usual = rate[stages_per_group]
+            stages_per_group, (groups, n_groups, group_notes, tier1_group_limit_warning) = next(
+                o for o in options if o[0] == best)
+            used = {s.node_id for grp in groups for s in grp.stages}
+            out = [p.node_id for p in peers if p.node_id not in used]
+            warnings.append(
+                f"{counted(n_groups, 'group')} of {counted(stages_per_group, 'stage')}"
+                + (f", leaving out {', '.join(out)}" if out else "")
+                + f": on measured speeds about {rate[best] * 60:.3g} steps a minute "
+                f"against {usual * 60:.3g} for the plan that uses every machine (D111)"
+            )
+    warnings.extend(group_notes)
+    if stages_per_group > p_min:
+        # Say what actually refused the shallower arrangement, which is
+        # sitting in `errors` and used to be discarded. The old wording
+        # blamed pinning unconditionally - "because pinning 0 layers to the
+        # submitter does not fit any shallower arrangement" - which is not a
+        # sentence about anything, and it sent an operator looking at a
+        # feature that was not in use while the real answer was 50 MB of
+        # per-card memory.
+        #
+        # That 50 MB matters more than it sounds: a job that needs one extra
+        # stage gets one *fewer group*, and below two groups there is no
+        # outer sync at all. The difference between `batch: 3` and
+        # `batch: 4` on this pool is the difference between DiLoCo running
+        # and not, so the reason has to be legible from the plan.
+        because = (
+            f"pinning {pinned_first_k} layers to the submitter leaves no "
+            f"shallower arrangement that fits"
+            if pinned_first_k > 0
+            else f"no shallower arrangement fits: {errors.get(stages_per_group - 1, last_error)}"
+        )
+        warnings.append(
+            f"{stages_per_group} stages rather than the {p_min} the model "
+            f"needs, because {because}. Fewer stages per group means more "
+            f"groups, and below two groups there is no outer sync"
+        )
+    if stages_per_group > PREFERRED_STAGES_MAX:
+        warnings.append(
+            f"{stages_per_group} stages needed to fit {model.name}, above the "
+            f"D6 preference of {PREFERRED_STAGES_MAX}; each extra hop costs "
+            f"transfer time that no longer hides behind compute"
+        )
 
     assigned = {s.node_id for grp in groups for s in grp.stages}
     unassigned = tuple(p.node_id for p in peers if p.node_id not in assigned)

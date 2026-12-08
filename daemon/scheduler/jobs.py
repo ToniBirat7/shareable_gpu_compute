@@ -766,8 +766,13 @@ class JobQueue:
         # The step each job caught up to that way. Its global weights are the
         # copy's older ones until that step closes, so they are no step's base.
         self._caught_up: dict[str, int] = {}
+        # Each machine's measured seconds of compute per layer and token, by
+        # (node, model, dtype, mode), from its stages' accounts (D100). In
+        # memory like the credits, the store for surviving a restart.
+        self._speeds: dict[tuple[str, str, str, str], float] = {}
         if store is not None:
             self._restore(store)
+            self._speeds = store.speeds()
 
     @guarded
     def started_from_copy(self) -> None:
@@ -1107,6 +1112,42 @@ class JobQueue:
         return job
 
     @guarded
+    def _note_speed(self, job: Job, node_id: str) -> None:
+        """Keep what a finished stage measured: its compute seconds per layer
+        and token, for this model, dtype and mode (D100).
+
+        From the account (D38), so it is the stage's own arithmetic and not the
+        links or the waits; per layer because the planner hands out layers, and
+        per token so a run at another batch or length reads the same machine
+        the same. A first or last stage's ends are charged to its layers.
+        """
+        sp = job.progress.stages.get(node_id)
+        if sp is None or job.plan is None:
+            return
+        stage = next((st for g in job.plan.groups for st in g.stages if st.node_id == node_id), None)
+        compute = sp.account.get("compute_s", 0.0)
+        if stage is None or compute <= 0 or not sp.steps or sp.tokens_per_step <= 0:
+            return
+        rate = compute / (stage.num_layers * sp.steps * sp.tokens_per_step)
+        key = (node_id, job.model_name, job.dtype, job.mode)
+        self._speeds[key] = rate
+        if self.store is not None:
+            self.store.save_speed(*key, rate, time.time())
+        log.info("speed measured", job_id=job.job_id, node_id=node_id, model=job.model_name,
+                 dtype=job.dtype, mode=job.mode, s_per_layer_step=round(
+                     rate * sp.tokens_per_step, 4), layers=stage.num_layers, steps=sp.steps)
+
+    @guarded
+    def speeds(self, job: Job) -> dict[str, float]:
+        """Each machine's measured seconds of compute per layer for one step of
+        `job`, where it has run this model at this dtype and mode (D100)."""
+        tokens = max(job.microbatches, 1) * max(job.batch, 1) * max(job.seq_len, 1)
+        return {
+            node: rate * tokens for (node, model, dtype, mode), rate in self._speeds.items()
+            if (model, dtype, mode) == (job.model_name, job.dtype, job.mode)
+        }
+
+    @guarded
     def _solve(self, job: Job, peers: list[Peer]) -> Plan:
         """The planner on `peers`, with everything about the job it sizes by.
 
@@ -1135,6 +1176,7 @@ class JobQueue:
             # state; a LoRA stage does not.
             mode=job.mode,
             optimizer=job.optimizer,
+            speeds=self.speeds(job),
         )
 
     @guarded
@@ -1868,6 +1910,8 @@ class JobQueue:
         if applied:
             job.last_report_at = time.monotonic() if at is None else at
             job.progress.stages[node_id].heard_at = time.time()
+            if any(e.get("event") == "done" for e in events):
+                self._note_speed(job, node_id)
         if job.state in TERMINAL:
             return applied
         was = job.state
