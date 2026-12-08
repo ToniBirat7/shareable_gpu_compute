@@ -1471,7 +1471,8 @@ def run_scenario_13_unstarted_group(run_dir: Path) -> dict[str, bool]:
             "config": json.loads((DATA / "dscp/models" / model / "config.json").read_text()),
         })
         jid = job["job_id"]
-        groups = len(job.get("plan", {}).get("groups", []))
+        shape = (job.get("plan") or {}).get("groups", 0)
+        groups = shape if isinstance(shape, int) else len(shape)
         cluster.log(f"job {jid}: {groups} groups, node-a's weights withheld")
 
         failed_unstarted = False

@@ -451,14 +451,31 @@ def test_a_group_that_had_trained_is_not_dropped_this_way(tmp_path):
     assert job.state is JobState.FAILED
 
 
-def test_when_no_group_is_training_the_job_still_fails(tmp_path):
+def test_a_group_that_fails_while_the_other_is_still_loading_is_dropped(tmp_path):
+    """Chaos scenario 13: a broken copy of the weights fails in seconds, before
+    the healthy group's first step, and that failed the job whole."""
     reg, ids = pool(8)
     q = JobQueue(reg, Store(tmp_path / "o.db"))
     job = q.plan(q.submit("m", model()), now=300.0)
     if job.plan.num_groups < 2:
         pytest.skip("this pool planned one group")
-    q.record_progress(job, sorted(job.progress.stages)[0], [{"event": "ready", "microbatches": 1}])
-    q.record_progress(job, sorted(job.progress.stages)[-1], [{"event": "error", "error": "no weights"}])
+    groups = group_nodes(q, job)
+    healthy, broken, *_ = sorted(groups)
+    for node in groups[healthy]:
+        q.record_progress(job, node, [{"event": "ready", "microbatches": 1}])
+    q.record_progress(job, sorted(groups[broken])[0], [{"event": "error", "error": "no weights"}])
+    assert job.state is not JobState.FAILED
+    assert not set(groups[broken]) & set(job.progress.stages)
+
+
+def test_when_every_group_has_failed_the_job_still_fails(tmp_path):
+    reg, ids = pool(8)
+    q = JobQueue(reg, Store(tmp_path / "o.db"))
+    job = q.plan(q.submit("m", model()), now=300.0)
+    if job.plan.num_groups < 2:
+        pytest.skip("this pool planned one group")
+    for nodes in group_nodes(q, job).values():
+        q.record_progress(job, sorted(nodes)[0], [{"event": "error", "error": "no weights"}])
     assert job.state is JobState.FAILED
 
 

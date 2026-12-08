@@ -1981,7 +1981,8 @@ class JobQueue:
     @guarded
     def _drop_unstarted_groups(self, job: Job) -> bool:
         """Drop every errored group that never reported a step, while another
-        group has trained (D114, D43). Returns whether any was dropped.
+        group is still in the run, stepping or still loading (D114, D43).
+        Returns whether any was dropped.
 
         A group that never started has lost nothing and holds nothing the
         others need, so it leaves as a group that misses its outer syncs
@@ -1996,11 +1997,11 @@ class JobQueue:
             by_group.setdefault(stage.group_id, []).append(stage)
         errored = {g for g, stages in by_group.items() if any(s.state == "error" for s in stages)}
         unstarted = {g for g in errored if all(s.step < 0 for s in by_group[g])}
-        training = [
-            g for g, stages in by_group.items()
-            if g not in errored and any(s.step >= 0 for s in stages)
-        ]
-        if not unstarted or unstarted != errored or not training:
+        # Not only one that has stepped: on one machine a broken copy of the
+        # weights fails in seconds, before the healthy group's first step, and
+        # the job failed whole (chaos scenario 13, 2026-12-08).
+        left = [g for g in by_group if g not in errored]
+        if not unstarted or unstarted != errored or not left:
             return False
         for g in sorted(unstarted):
             why = next((s.error for s in by_group[g] if s.state == "error"), "")
