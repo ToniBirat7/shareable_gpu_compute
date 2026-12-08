@@ -205,6 +205,7 @@ def routes() -> dict[tuple[str, str], Any]:
     from daemon.api import (
         artefact,
         corpus,
+        datasets,
         devices,
         handover,
         mirror,
@@ -220,7 +221,7 @@ def routes() -> dict[tuple[str, str], Any]:
     for prefix, held in ((V1, orchestrator.router.routes), (V1, corpus.router.routes),
                          (V1, replica.router.routes), (V1, handover.router.routes),
                          (V1, devices.router.routes), (V1, sync.router.routes),
-                         (V1, artefact.router.routes),
+                         (V1, artefact.router.routes), (V1, datasets.router.routes),
                          ("", openai.router.routes),
                          ("/mirror", mirror.mirror_router.routes), ("", app.routes)):
         for route in held:

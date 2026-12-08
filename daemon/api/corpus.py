@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
 from daemon.accounting.commit import MAX_WINDOWS as MAX_CLAIM_WINDOWS
-from daemon.api import auth, transfer
+from daemon.api import auth, datasets, transfer
 from daemon.api import orchestrator as orch
 from daemon.data import prepare as corpora
 from daemon.data import spans
@@ -83,7 +83,7 @@ def _corpus_path(name: str) -> Path:
     which is also what keeps a name from being a path."""
     if not _CORPUS_NAME.fullmatch(name):
         raise HTTPException(status_code=404, detail=f"no corpus {name}")
-    return orch._dataset_dir() / "corpora" / name
+    return datasets._dataset_dir() / "corpora" / name
 
 
 @router.get("/corpora/{name}")
@@ -272,7 +272,7 @@ def _corpus_builder(job: Job, scratch: Path) -> list[str] | None:
     return [
         python, "-m", "daemon.data.build",
         "--spec", job.dataset, "--model-dir", str(model_dir),
-        "--uploads", str(orch._dataset_dir()), "--into", str(scratch),
+        "--uploads", str(datasets._dataset_dir()), "--into", str(scratch),
         "--width", str(job.seq_len + 1),
     ]
 
@@ -281,7 +281,7 @@ def _build_corpus_here(job: Job) -> bool:
     """Start building this job's corpus on this machine, if it can be built here."""
     global _corpus_pending
     # Beside `corpora/`, so the finished file is renamed into it on one filesystem.
-    scratch = orch._dataset_dir() / "corpora-building" / job.job_id
+    scratch = datasets._dataset_dir() / "corpora-building" / job.job_id
     try:
         command = _corpus_builder(job, scratch)
     except (OSError, ValueError):
@@ -414,10 +414,10 @@ async def share_corpus(
         with os.fdopen(fd, "wb") as handle:
             async for chunk in request.stream():
                 size += len(chunk)
-                if size > orch.MAX_DATASET_BYTES:
+                if size > datasets.MAX_DATASET_BYTES:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"over the {orch.MAX_DATASET_BYTES} byte limit; a corpus "
+                        detail=f"over the {datasets.MAX_DATASET_BYTES} byte limit; a corpus "
                                f"this large is built by each machine that reads it",
                     )
                 digest.update(chunk)

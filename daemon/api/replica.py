@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 
-from daemon.api import auth, transfer
+from daemon.api import auth, datasets, transfer
 from daemon.api import orchestrator as orch
 from daemon.models import pool as pools
 from daemon.models import succession
@@ -235,7 +235,7 @@ def _uploaded_datasets(private: bool = True) -> list[Path]:
     capped at `MAX_DATASET_BYTES` when it is uploaded. `private=False` leaves
     out any a private job reads (D12)."""
     out: dict[str, Path] = {}
-    directory = orch._dataset_dir()
+    directory = datasets._dataset_dir()
     for job in orch._jobs.all():
         if job.state in TERMINAL or not job.dataset:
             continue

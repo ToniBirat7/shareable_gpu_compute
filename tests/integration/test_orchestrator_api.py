@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from daemon.api import transfer
+from daemon.api import datasets, transfer
 
 CONFIGS = Path(__file__).resolve().parents[1] / "fixtures" / "configs"
 
@@ -2126,14 +2126,13 @@ async def test_a_corpus_is_uploaded_and_named_by_its_content(client, tmp_path):
 async def test_an_oversized_corpus_stops_being_read_rather_than_filling_a_disk(
     client, tmp_path, monkeypatch
 ):
-    from daemon.api import orchestrator
     from daemon.api.orchestrator import reset_state
 
     # The cap, not its size, is what is under test. At the real 2 GiB this
     # wrote 2 GiB to the test's disk on every run, and failed with ENOSPC on a
     # machine with less than that free (2026-10-08).
     MAX_DATASET_BYTES = 64 << 20
-    monkeypatch.setattr(orchestrator, "MAX_DATASET_BYTES", MAX_DATASET_BYTES)
+    monkeypatch.setattr(datasets, "MAX_DATASET_BYTES", MAX_DATASET_BYTES)
     reset_state(str(tmp_path / "orchestrator.db"))
     sent = 0
 

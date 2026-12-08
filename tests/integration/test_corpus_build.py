@@ -22,6 +22,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from daemon.api import datasets
+
 KEY = "0123456789abcdef0123456789abcdef"
 URL = f"/api/v1/corpora/{KEY}.bin"
 BODY = b"ids!" * 1000
@@ -83,9 +85,8 @@ async def asked(client, node: str) -> httpx.Response:
 
 def release() -> None:
     """Let the builder go on. Until this it has said its name and nothing else."""
-    from daemon.api import orchestrator as api
 
-    scratch = api._dataset_dir() / "corpora-building" / "job1"
+    scratch = datasets._dataset_dir() / "corpora-building" / "job1"
     scratch.mkdir(parents=True, exist_ok=True)
     (scratch / "go").touch()
 
@@ -103,7 +104,6 @@ async def settled(client, node: str) -> httpx.Response:
 
 async def test_a_machine_that_asks_during_the_build_waits_and_then_fetches(client, monkeypatch):
     from daemon.api import corpus
-    from daemon.api import orchestrator as api
 
     start(monkeypatch, "builds")
     # At once, before the builder has even said the name: wait, never build.
@@ -115,10 +115,10 @@ async def test_a_machine_that_asks_during_the_build_waits_and_then_fetches(clien
     assert r.headers["x-dscp-sha256"] == hashlib.sha256(BODY).hexdigest()
     # Nothing is left of the build, and nothing is left claimed.
     for _ in range(100):
-        if not (api._dataset_dir() / "corpora-building" / "job1").exists():
+        if not (datasets._dataset_dir() / "corpora-building" / "job1").exists():
             break
         await asyncio.sleep(0.05)
-    assert not (api._dataset_dir() / "corpora-building" / "job1").exists()
+    assert not (datasets._dataset_dir() / "corpora-building" / "job1").exists()
     assert corpus._corpus_claims == {} and corpus._corpus_pending == 0
 
 
