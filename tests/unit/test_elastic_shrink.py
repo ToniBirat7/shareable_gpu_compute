@@ -22,10 +22,8 @@ from daemon.models.adapter import Tensor, read, write
 from daemon.models.diloco import from_floats, to_floats
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
-from daemon.scheduler.jobs import (
-    DEFAULT_SYNC_EVERY,
-    JobQueue,
-    JobState,
+from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY, JobQueue, JobState
+from daemon.scheduler.outer import (
     _finish_outer_step,
     accept_sync,
     close_stalled_sync,

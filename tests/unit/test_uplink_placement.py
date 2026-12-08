@@ -21,7 +21,8 @@ from daemon.data.leases import Ledger
 from daemon.models.adapter import Tensor, write
 from daemon.models.diloco import from_floats
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.jobs import JobQueue, JobState, accept_sync
+from daemon.scheduler.jobs import JobQueue, JobState
+from daemon.scheduler.outer import accept_sync
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
 
@@ -232,7 +233,7 @@ def test_a_slow_group_is_kept_when_the_only_fast_one_leaves_at_the_same_close(tm
     accept_sync(q, job, "lab0", weights(range(lab0.layer_start, lab0.layer_end)), 0,
                 at=CLOCK + 120.0)
     # Past the step's deadline: the close goes over whoever arrived.
-    from daemon.scheduler.jobs import close_stalled_sync
+    from daemon.scheduler.outer import close_stalled_sync
 
     closed = close_stalled_sync(q, job, 0, at=CLOCK + 100_000.0)
 

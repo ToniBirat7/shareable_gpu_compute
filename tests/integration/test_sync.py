@@ -973,7 +973,7 @@ async def test_a_frozen_checkpoint_lands_on_disk_not_in_the_database(client, tmp
         )
         assert r.status_code == 200, r.text
 
-    from daemon.scheduler.jobs import settle_freezes
+    from daemon.scheduler.outer import settle_freezes
 
     assert q.freeze_checkpoint(live, at=5.0) == 21
     store = q.store
@@ -1025,7 +1025,7 @@ async def test_a_stage_resumes_from_its_own_part_of_the_checkpoint(client, tmp_p
 
     from daemon.api.orchestrator import get_queue
     from daemon.models.merger import read_header
-    from daemon.scheduler.jobs import settle_freezes
+    from daemon.scheduler.outer import settle_freezes
 
     job = await planned_job(client, tmp_path)
     groups = stages_by_group(job)
@@ -1089,7 +1089,7 @@ async def test_a_frozen_checkpoint_holds_the_weights_of_the_step_it_is_labelled(
     from daemon.api.orchestrator import get_queue
     from daemon.models.adapter import read
     from daemon.models.diloco import to_floats
-    from daemon.scheduler.jobs import settle_freezes
+    from daemon.scheduler.outer import settle_freezes
 
     job = await planned_job(client, tmp_path)
     groups = stages_by_group(job)
@@ -1163,7 +1163,7 @@ async def test_a_freeze_merges_with_the_lock_free_and_survives_its_shards_going(
     import threading
 
     from daemon.api.orchestrator import get_queue
-    from daemon.scheduler import jobs as jobs_mod
+    from daemon.scheduler import outer as jobs_mod
 
     job = await planned_job(client, tmp_path)
     groups = stages_by_group(job)

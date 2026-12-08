@@ -21,12 +21,8 @@ from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Ledger
 from daemon.models.adapter import Tensor, write
 from daemon.models.diloco import from_floats
 from daemon.node.workers import WorkerRegistry, WorkerReport
-from daemon.scheduler.jobs import (
-    DEFAULT_SYNC_EVERY,
-    JobQueue,
-    JobState,
-    accept_sync,
-)
+from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY, JobQueue, JobState
+from daemon.scheduler.outer import accept_sync
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
 

@@ -27,8 +27,8 @@ from daemon.api import orchestrator as orch
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.diloco import SyncError, stage_part_to
 from daemon.models.merger import MergeError
-from daemon.scheduler.jobs import (
-    Job,
+from daemon.scheduler.jobs import Job
+from daemon.scheduler.outer import (
     accept_sync,
     close_peer_step,
     close_stalled_sync,

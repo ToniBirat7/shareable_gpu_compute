@@ -24,12 +24,8 @@ import pytest
 
 from daemon.node.workers import WorkerRegistry, WorkerReport
 from daemon.scheduler.dispatch import Dispatcher
-from daemon.scheduler.jobs import (
-    DEFAULT_SYNC_EVERY,
-    JobQueue,
-    JobState,
-    accept_sync,
-)
+from daemon.scheduler.jobs import DEFAULT_SYNC_EVERY, JobQueue, JobState
+from daemon.scheduler.outer import accept_sync
 from daemon.scheduler.topology import ModelProfile
 from daemon.store.sqlite import Store
 
@@ -688,7 +684,7 @@ def test_a_quiet_machine_the_step_is_waiting_for_is_let_go_after_three_heartbeat
     Nothing averages until it arrives, so after 90 s of silence its group is
     excused and the step closes over the groups that are there."""
     from daemon.scheduler.dispatch import BARRIER_QUIET_S
-    from daemon.scheduler.jobs import close_stalled_sync
+    from daemon.scheduler.outer import close_stalled_sync
 
     d, q, job, reg, ids, _ = running
     _no_spares(reg, ids, job)
@@ -724,7 +720,7 @@ def test_a_machine_that_never_came_back_to_a_new_coordinator_is_let_go(running):
     it gone, and outer steps 4 and 5 each waited on its group until the
     trainers gave up and trained on alone."""
     from daemon.scheduler.dispatch import ABSENT_AFTER_START_S
-    from daemon.scheduler.jobs import close_stalled_sync
+    from daemon.scheduler.outer import close_stalled_sync
 
     _, q, job, reg, ids, _ = running
     _no_spares(reg, ids, job)

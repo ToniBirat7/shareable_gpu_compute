@@ -60,13 +60,8 @@ from typing import Any
 from daemon.node.workers import WorkerRegistry
 from daemon.scheduler.assignments import assignments_for_plan
 from daemon.scheduler.failure import NodeHealth
-from daemon.scheduler.jobs import (
-    SYNC_DEADLINE_S,
-    Job,
-    JobQueue,
-    JobState,
-    settle_freezes,
-)
+from daemon.scheduler.jobs import SYNC_DEADLINE_S, Job, JobQueue, JobState
+from daemon.scheduler.outer import settle_freezes
 from daemon.utils.locking import guarded
 from daemon.utils.logging import audit, get_logger
 from daemon.utils.plural import counted, listed

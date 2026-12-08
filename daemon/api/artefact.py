@@ -27,7 +27,8 @@ from daemon.api import auth, transfer
 from daemon.api import orchestrator as orch
 from daemon.models.adapter import MAX_ADAPTER_BYTES, AdapterError
 from daemon.models.merger import MergeError
-from daemon.scheduler.jobs import Job, JobState, _NotOnDisk, merge_artefact_to
+from daemon.scheduler.jobs import Job, JobState, _NotOnDisk
+from daemon.scheduler.outer import merge_artefact_to
 from daemon.utils.logging import get_logger
 
 log = get_logger(__name__)
