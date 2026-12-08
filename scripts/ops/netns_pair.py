@@ -427,6 +427,12 @@ def linger(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -
             api(f"/jobs/{job_id}", method="DELETE")
         ns(pids["B"], "ip", "link", "set", "wire0", "up")
         wait("both trainers gone", lambda: not any(trainers_of(NODES[x][1]) for x in NODES), 180, 2)
+        # D119: a cancelled job keeps nothing on the coordinator.
+        shards = run_dir / "shards" / job_id
+        result["state"] = job["state"]
+        result["held_after_cancel"] = sum(
+            f.stat().st_size for f in shards.rglob("*") if f.is_file()) if shards.exists() else 0
+        print(f"    {result['held_after_cancel']} bytes of it left on the coordinator", flush=True)
         wait("B's cable back", lambda: any(
             e["kind"] == "wired" for w in api("/workers")["workers"] if w["node_id"] == "wire-b"
             for e in w["endpoints"]), 120, 5)
@@ -434,6 +440,10 @@ def linger(run_dir: Path, args: argparse.Namespace, summary: dict, pids: dict) -
     summary["checks"]["a trainer that reported its error was gone within the linger window"] = all(
         not r["aborted"] for r in rounds
     )
+    # The 2026-11-18 hunt's eighth round was refused for disk the seven before held.
+    summary["checks"]["every round was admitted (D119)"] = all(r["state"] != "rejected" for r in rounds)
+    summary["checks"]["a cancelled round left no files on the coordinator (D119)"] = all(
+        r["held_after_cancel"] == 0 for r in rounds)
 
 
 def firewall(pid: int, closed: bool) -> None:
