@@ -30,7 +30,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ring = "0.17"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 signal-hook = { version = "0.3", default-features = false }
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 netdev = { version = "0.46", default-features = false, features = ["gateway", "apple-system-configuration-extra"] }
 socket2 = "0.6"
 sha2 = "0.10"
