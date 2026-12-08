@@ -35,6 +35,7 @@ mod login;
 mod netif;
 mod probe;
 
+mod assignment;
 mod client;
 mod coordinator;
 mod discovery;
@@ -3078,7 +3079,7 @@ fn agent() -> Result<(), String> {
             continue;
         }
         match poller.assignment() {
-            Ok(Some(client::WorkAssignment::Stage(a))) => {
+            Ok(Some(assignment::WorkAssignment::Stage(a))) => {
                 println!(
                     "\n  assigned {} layers [{}:{}] of {} ({}) as stage {} of {}",
                     a.job_id, a.layer_start, a.layer_end, a.model_name, a.dtype, a.stage_index, a.total_stages
@@ -3143,7 +3144,7 @@ fn agent() -> Result<(), String> {
                     }
                 }
             }
-            Ok(Some(client::WorkAssignment::Eval(e))) => {
+            Ok(Some(assignment::WorkAssignment::Eval(e))) => {
                 println!("\n  assigned evaluation of {} ({})", e.job_id, e.model_name);
                 let job = e.job_id.clone();
                 guards.commit();
@@ -3790,7 +3791,7 @@ fn sweep_ended(dir: &Path, state_of: impl Fn(&str) -> Option<String>) -> Vec<Str
 /// Fetches the assembled adapter from the coordinator via the device-authenticated
 /// route, launches `trainer.py --eval`, and posts the resulting metrics.
 fn launch_eval(
-    e: &client::EvalAssignment,
+    e: &assignment::EvalAssignment,
     base: &str,
     node_id: &str,
     tier: u8,
@@ -3962,7 +3963,7 @@ fn hand_link_keys(cmd: &mut Command, up: &str, down: &str) {
 /// served one is left its requests. Fetches the model and the checkpoint it
 /// resumes from on the way, which is most of what can go wrong before it runs.
 fn trainer_command(
-    a: &client::Assignment,
+    a: &assignment::Assignment,
     base: &str,
     node_id: &str,
     tier: u8,
@@ -4230,7 +4231,7 @@ fn trainer_command(
 /// start budget to fail as "no stage reported". Reported as the stage's error,
 /// the dispatcher plans the job without this machine, and the reason is on the
 /// page; and on this machine's own, with what to do about it.
-fn not_started(a: &client::Assignment, base: &str, node_id: &str, tier: u8, why: &str) {
+fn not_started(a: &assignment::Assignment, base: &str, node_id: &str, tier: u8, why: &str) {
     status::raise(problems::say("job-start-failed", &[("job", &a.job_id), ("why", why)]));
     let event = serde_json::json!({
         "event": "error", "job_id": a.job_id, "stage": a.stage_index,
@@ -4244,7 +4245,7 @@ fn not_started(a: &client::Assignment, base: &str, node_id: &str, tier: u8, why:
 }
 
 fn launch_trainer(
-    a: &client::Assignment,
+    a: &assignment::Assignment,
     base: &str,
     node_id: &str,
     tier: u8,
@@ -4583,7 +4584,7 @@ fn carry_corpus(
         // What it is built from, if that is an upload the pool holds.
         if let (Some(id), Some(dir)) = (
             // A name, never a path: it is joined to this machine's folder.
-            v["source"].as_str().and_then(|s| s.strip_prefix("file:")).filter(|id| client::one_part(id)),
+            v["source"].as_str().and_then(|s| s.strip_prefix("file:")).filter(|id| assignment::one_part(id)),
             v["dataset_dir"].as_str(),
         ) {
             match client::Client::new(base, node_id, tier, data_port())
@@ -5192,7 +5193,7 @@ fn upload(base: &str, node_id: &str, tier: u8, job_id: &str, v: &serde_json::Val
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
         .unwrap_or_else(|| "q_proj,v_proj".to_string());
     let step = v["step"].as_i64().unwrap_or(-1);
-    let shard = |kind| client::Shard {
+    let shard = |kind| assignment::Shard {
         rank: v["rank"].as_u64().unwrap_or(8) as u32,
         alpha: v["alpha"].as_u64().unwrap_or(16) as u32,
         targets: targets.clone(),
@@ -5455,7 +5456,7 @@ fn spawn_reporter(
                 // Stopping is the whole action: the agent loop then asks for an
                 // assignment, which carries the rewound resume step and the
                 // windows to skip. Nothing here decides either.
-                if reply.restart_at > client::NO_RESTART && !stopping {
+                if reply.restart_at > assignment::NO_RESTART && !stopping {
                     stopping = true;
                     status::told("rewound");
                     stop_trainer(
@@ -5565,11 +5566,11 @@ fn put_away(state: &str) -> bool {
     matches!(state, "hibernating" | "rejected")
 }
 
-fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
-    if reply.state == client::PLACED_AGAIN {
+fn went_on_without(reply: &assignment::Reply, seen: &mut u32) -> bool {
+    if reply.state == assignment::PLACED_AGAIN {
         return true;
     }
-    if reply.state == client::NOT_A_STAGE {
+    if reply.state == assignment::NOT_A_STAGE {
         *seen += 1;
     } else if !reply.state.is_empty() {
         *seen = 0;
@@ -5577,7 +5578,7 @@ fn went_on_without(reply: &client::Reply, seen: &mut u32) -> bool {
     *seen >= 2
 }
 
-fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> client::Reply {
+fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -> assignment::Reply {
     match c.report_progress(job_id, batch) {
         Ok(reply) => {
             batch.clear();
@@ -5586,7 +5587,7 @@ fn flush(c: &client::Client, job_id: &str, batch: &mut Vec<serde_json::Value>) -
         Err(e) => {
             warn!("  progress: {e}");
             trim_kept(batch, PROGRESS_CARRY);
-            client::Reply::default()
+            assignment::Reply::default()
         }
     }
 }
@@ -5753,7 +5754,7 @@ fn generate_file(job_id: &str) -> PathBuf {
 /// Translate one link into the trainer's flags. A link that is neither answered
 /// nor dialled is a planning bug, and saying so here beats a stage that quietly
 /// waits forever.
-fn add_link(cmd: &mut Command, side: &str, link: Option<&client::Link>) -> Result<(), String> {
+fn add_link(cmd: &mut Command, side: &str, link: Option<&assignment::Link>) -> Result<(), String> {
     let Some(link) = link else { return Ok(()) };
     match (&link.listen_port, &link.dial) {
         (Some(port), None) => {
@@ -5989,20 +5990,20 @@ mod unfinished_tests {
 
     #[test]
     fn a_stage_is_let_go_only_when_the_pool_says_so_twice_running() {
-        let said = |state: &str| client::Reply { state: state.into(), ..Default::default() };
+        let said = |state: &str| assignment::Reply { state: state.into(), ..Default::default() };
         let mut seen = 0;
-        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        assert!(!went_on_without(&said(assignment::NOT_A_STAGE), &mut seen));
         // A report that did not arrive says nothing either way.
         assert!(!went_on_without(&said(""), &mut seen));
-        assert!(went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        assert!(went_on_without(&said(assignment::NOT_A_STAGE), &mut seen));
         let mut seen = 0;
-        went_on_without(&said(client::NOT_A_STAGE), &mut seen);
+        went_on_without(&said(assignment::NOT_A_STAGE), &mut seen);
         assert!(!went_on_without(&said("running"), &mut seen), "the pool knows it again");
-        assert!(!went_on_without(&said(client::NOT_A_STAGE), &mut seen));
+        assert!(!went_on_without(&said(assignment::NOT_A_STAGE), &mut seen));
         // Placed again (D102) is said only by a coordinator that holds the new
         // plan, never by one mid-restart: once is enough (D104).
         let mut seen = 0;
-        assert!(went_on_without(&said(client::PLACED_AGAIN), &mut seen));
+        assert!(went_on_without(&said(assignment::PLACED_AGAIN), &mut seen));
     }
 
     /// BACKLOG D28: a job put to sleep or rejected has no stage running, so a
@@ -6012,7 +6013,7 @@ mod unfinished_tests {
     fn a_trainer_of_a_job_put_away_is_stopped() {
         assert!(put_away("hibernating"));
         assert!(put_away("rejected"));
-        for live in ["planned", "running", "draining", "", client::NOT_A_STAGE] {
+        for live in ["planned", "running", "draining", "", assignment::NOT_A_STAGE] {
             assert!(!put_away(live), "{live}");
         }
     }
@@ -6931,14 +6932,17 @@ mod tests {
         // this pool - so one dropped report told the supervisor to rewind to
         // step 0. Live, node-b threw away 99 steps mid-run and started again
         // from a random initialisation, with no spike recorded anywhere.
-        let absent = client::Reply::default();
-        assert_eq!(absent.restart_at, client::NO_RESTART);
-        assert!(!(absent.restart_at > client::NO_RESTART), "an absent reply must not look like a rollback to step 0");
+        let absent = assignment::Reply::default();
+        assert_eq!(absent.restart_at, assignment::NO_RESTART);
+        assert!(
+            !(absent.restart_at > assignment::NO_RESTART),
+            "an absent reply must not look like a rollback to step 0"
+        );
 
         // Zero is a real rewind target and must still be honoured when the
         // orchestrator actually sends it.
-        let rewound = client::Reply { state: String::new(), restart_at: 0, dropped: Vec::new() };
-        assert!(rewound.restart_at > client::NO_RESTART);
+        let rewound = assignment::Reply { state: String::new(), restart_at: 0, dropped: Vec::new() };
+        assert!(rewound.restart_at > assignment::NO_RESTART);
     }
 
     #[test]

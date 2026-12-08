@@ -461,7 +461,7 @@ fn receive(
     let h: Hello = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     // The name goes into a file name here, and the plan's members are the
     // coordinator's word: `..\\x` or `C:x` would put the file elsewhere.
-    let known = crate::client::one_part(&h.from)
+    let known = crate::assignment::one_part(&h.from)
         && plan.members.iter().enumerate().any(|(i, m)| i != plan.me && m.node == h.from);
     if h.proof != h.proof_with(&plan.token)
         || h.job != job
