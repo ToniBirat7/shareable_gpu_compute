@@ -765,3 +765,9 @@ A GTX 1650 Ti (TU117, sm_75) has no tensor cores, and torch's float16 matmul run
 "Turing has no bfloat16, so submit float16" is wrong for these cards: torch reports bfloat16 supported and it is four times faster at the same memory.
 A SmolLM2-1.7B pipeline with 19 of 24 layers on node-b took 39.3 s a step in float16 and 11.0 s in bfloat16, same machines, same cable.
 
+## The test image and the lockfile
+
+Until 2026-12-08 the `test` stage copied no `uv.lock`, so each build resolved afresh and the suite ran FastAPI 0.165.2 while releases ran the locked 0.136.1.
+It is `--frozen` now; after a lock change, `docker compose build test test-torch`.
+A FastAPI from about 0.150 keeps an included router whole in `app.routes` (an `_IncludedRouter`), so a test that walks `create_app().routes` for `APIRoute`s finds only the app's own: read the routers' `routes` instead, as `tests/integration/test_route_owners.py` does.
+
