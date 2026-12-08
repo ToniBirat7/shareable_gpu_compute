@@ -603,7 +603,7 @@ pub(crate) fn hostname() -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "unnamed-worker".to_string());
-    match crate::client::card_index() {
+    match crate::host::card_index() {
         0 => host,
         k => format!("{host}-gpu{k}"),
     }
@@ -929,7 +929,7 @@ pub fn join(args: &[String]) -> Result<(), String> {
     let (base, pool_name, first) = found.ok_or_else(|| unanswered(&tried))?;
 
     let me = identity::Identity::load_or_create(&home)?;
-    let facts = crate::client::probe_host();
+    let facts = crate::host::probe_host();
     let print = identity::fingerprint(&identity::probe_hardware(facts.gpu_uuid.clone()));
     let wanted = name.unwrap_or_else(hostname);
     // A second machine with the same hostname is ordinary in a lab imaged from

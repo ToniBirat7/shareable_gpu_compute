@@ -43,6 +43,7 @@ mod election;
 mod embedded;
 mod guard;
 mod hashid;
+mod host;
 mod identity;
 mod peer;
 mod pin;
@@ -78,7 +79,7 @@ fn default_home() -> PathBuf {
     // The cards after the first (O15) each keep a home of their own, since a
     // home holds one machine's key, one pool.json and one status: two workers
     // sharing it would be one worker twice.
-    match client::card_index() {
+    match host::card_index() {
         0 => home.join(".dscp"),
         k => home.join(format!(".dscp-gpu{k}")),
     }
@@ -107,7 +108,7 @@ const PROBE_PORT: u16 = DATA_PORT - 1;
 const CARD_STRIDE: u16 = 30;
 
 fn port_shift() -> u16 {
-    client::card_index().saturating_mul(CARD_STRIDE)
+    host::card_index().saturating_mul(CARD_STRIDE)
 }
 
 /// Where this worker's peers reach it (card 0: 47600).
@@ -202,11 +203,11 @@ pub(crate) fn python_in(dir: &Path) -> PathBuf {
 
 /// The NVIDIA driver version, as reported by the kernel module.
 fn driver_version() -> Option<(u32, u32)> {
-    let out = client::smi().args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
+    let out = host::smi().args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    client::parse_driver(String::from_utf8_lossy(&out.stdout).lines().next()?)
+    host::parse_driver(String::from_utf8_lossy(&out.stdout).lines().next()?)
 }
 
 /// Which PyTorch wheel index this machine can actually use.
@@ -218,7 +219,7 @@ fn driver_version() -> Option<(u32, u32)> {
 /// kernels keep the numerical tolerance in D14 tight.
 /// The card's compute capability as a number: 8.6 for Ampere, 12.0 for Blackwell.
 fn compute_capability() -> Option<f64> {
-    let out = client::smi().args(["--query-gpu=compute_cap", "--format=csv,noheader"]).output().ok()?;
+    let out = host::smi().args(["--query-gpu=compute_cap", "--format=csv,noheader"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -256,7 +257,7 @@ const CU130_WINDOWS_DRIVER: (u32, u32) = (580, 88);
 
 /// `torch_index` for a machine running `os` with this card and driver.
 fn index_for(os: &str, cc: Option<f64>, driver: Option<(u32, u32)>) -> (String, String) {
-    let shown = driver.map(client::driver_words).unwrap_or_default();
+    let shown = driver.map(host::driver_words).unwrap_or_default();
     match (cc, driver) {
         // Blackwell on Windows: cu129 publishes no Windows wheel of the pinned
         // torch (2.13.0 is there for Linux only), so pip found nothing to
@@ -284,7 +285,7 @@ fn index_for(os: &str, cc: Option<f64>, driver: Option<(u32, u32)>) -> (String, 
             format!("sm_{} needs cu129 for this torch version (driver {shown})", (cc * 10.0).round() as u32),
         ),
         // Everything from Turing through Hopper.
-        (Some(cc), Some(v)) if v >= client::MIN_DRIVER => (
+        (Some(cc), Some(v)) if v >= host::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
             format!("sm_{} on driver {shown} supports CUDA 12.x", (cc * 10.0).round() as u32),
         ),
@@ -295,7 +296,7 @@ fn index_for(os: &str, cc: Option<f64>, driver: Option<(u32, u32)>) -> (String, 
         // A driver but no readable capability. Refusing to guess would strand a
         // machine that is probably fine, so take the conservative build and say
         // the reasoning was incomplete.
-        (None, Some(v)) if v >= client::MIN_DRIVER => (
+        (None, Some(v)) if v >= host::MIN_DRIVER => (
             "https://download.pytorch.org/whl/cu126".into(),
             format!("driver {shown} supports CUDA 12.x; compute capability unreadable"),
         ),
@@ -327,7 +328,7 @@ struct Diagnosis {
 /// because somebody looked at it.
 fn show_identity() -> Result<(), String> {
     let h = home();
-    let facts = client::probe_host();
+    let facts = host::probe_host();
     let hw = identity::probe_hardware(facts.gpu_uuid.clone());
 
     println!("=== dscp identity ===");
@@ -757,24 +758,24 @@ fn doctor() -> Diagnosis {
 
     // 4. GPU. Absence is not fatal: CPU is a valid, if slow, contribution, and
     //    per D4 the kernel driver cannot be auto-installed by anyone.
-    match client::smi().args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"]).output() {
+    match host::smi().args(["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader"]).output() {
         Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout);
             println!("  gpu              : {}", s.trim());
             if let Some(v) = driver_version() {
-                println!("  nvidia driver    : {}", client::driver_words(v));
+                println!("  nvidia driver    : {}", host::driver_words(v));
             }
             let (idx, why) = torch_index();
             println!("  wheel index      : {idx}\n\x20                     ({why})");
         }
-        _ => match client::card_missing() {
+        _ => match host::card_missing() {
             Some(why) => {
                 println!("  gpu              : BLOCKED: {why}");
                 ok = false;
             }
             None => {
                 lends = false;
-                match client::why_no_card() {
+                match host::why_no_card() {
                     Some(p) => {
                         println!("  gpu              : none a pool can use");
                         for line in p.lines().lines() {
@@ -2747,7 +2748,7 @@ fn agent() -> Result<(), String> {
     storage::ensure(&home())?;
     // On Windows, whatever this agent starts ends with it (`lifetime.rs`).
     lifetime::hold_children();
-    if let Some(why) = client::card_missing() {
+    if let Some(why) = host::card_missing() {
         return Err(why);
     }
     // A Mac has no NVIDIA card to lend (D40): it holds a pool or chats, and an
@@ -2780,7 +2781,7 @@ fn agent() -> Result<(), String> {
         .or_else(|| joined.as_ref().map(|j| j.tier))
         .unwrap_or(2);
 
-    let facts = client::probe_host();
+    let facts = host::probe_host();
     println!("=== dscp-worker agent ===");
     println!("  orchestrator     : {base}");
     println!("  node_id          : {node_id}");
@@ -5814,7 +5815,7 @@ fn log_to_file_if_asked() {
 
 fn main() {
     log_to_file_if_asked();
-    client::confine_to_card();
+    host::confine_to_card();
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
         // A doctor that prints BLOCKED and exits zero is worse than no doctor:

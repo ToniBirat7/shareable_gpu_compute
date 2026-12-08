@@ -750,7 +750,7 @@ impl Gpu {
 fn gpu() -> Option<Gpu> {
     // This worker's card only: another worker's training on the card beside
     // it is not load this one should step aside for.
-    let mut cmd = crate::client::smi();
+    let mut cmd = crate::host::smi();
     cmd.args([
         "--query-gpu=temperature.gpu,utilization.gpu,\
          clocks_throttle_reasons.sw_thermal_slowdown,\
@@ -758,7 +758,7 @@ fn gpu() -> Option<Gpu> {
          clocks_throttle_reasons.sw_power_cap",
         "--format=csv,noheader,nounits",
     ]);
-    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
+    let out = crate::host::output_within(cmd, crate::host::PROBE_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -770,9 +770,9 @@ fn gpu() -> Option<Gpu> {
 /// `None` when it cannot say: no `nvidia-smi`, a driver older than the field
 /// (it refuses the whole query), or a card that does not support it.
 fn recovery_needed() -> Option<bool> {
-    let mut cmd = crate::client::smi();
+    let mut cmd = crate::host::smi();
     cmd.args(["--query-gpu=gpu_recovery_action", "--format=csv,noheader"]);
-    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
+    let out = crate::host::output_within(cmd, crate::host::PROBE_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -936,7 +936,7 @@ pub fn fullscreen_windows(state: i32) -> bool {
 fn run(bin: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
-    let out = crate::client::output_within(cmd, crate::client::PROBE_TIMEOUT).ok()?;
+    let out = crate::host::output_within(cmd, crate::host::PROBE_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
     }
