@@ -7,6 +7,10 @@ The highest-impact entries stay inline in CLAUDE.md.
 
 CLAUDE.md keeps a one-line form of the ones every session needs; these are the full entries.
 
+- **A lockfile that changed elsewhere is not what a checkout runs.** `dashboard/package-lock.json` moved to Next 16.4.6 on 2026-11-18 in another worktree, and the main checkout's `node_modules` stayed at 16.4.1 for three weeks; its page tests passed against an old export, and only Next's own build refused it (2026-12-08).
+  After a pull or merge that touches a `package-lock.json`, run `npm ci` in that folder before building; `scripts/ops/audit.sh` audits the npm trees with `--omit=dev`, so a full `npm audit` is what sees the build tooling.
+- **Splitting a module: a test reaches a moved name five ways.** `orch.X = ...`, `setattr(orch, "X")`, `setattr("daemon.api.orchestrator.X")`, `patch("daemon.api.orchestrator.X")` and `from daemon.api.orchestrator import X`, and the same for a name the moved code imports (`accept_sync`, `merge_artefact_to`): patched where it no longer is, the test either raises or patches nothing and passes for the wrong reason.
+  And one in Rust: `worker/src/client.rs` reads `MAX_DATASET_BYTES` from the Python source by path, so `cargo test` is part of checking a Python split.
 - **Adding a `SUPPORTED_MODEL_TYPES` entry means adding it to
   `tests/unit/test_architectures.py`**, which builds it tiny and requires the split path to
   reproduce the model's own forward. An entry the harness does not cover is a claim nothing

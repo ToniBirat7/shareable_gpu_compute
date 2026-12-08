@@ -4,6 +4,17 @@ Moved out of [`../RESUME.md`](../RESUME.md) on 2026-12-08, unchanged, so that RE
 These are dated working notes: a figure or a plan here is as of its date, and [`../DECISIONS.md`](../DECISIONS.md) wins over anything in them.
 Incidents with their lessons are in [`INCIDENTS.md`](INCIDENTS.md); open defects in [`../BACKLOG.md`](../BACKLOG.md).
 
+## 2026-12-08, back after three weeks
+
+node-b, the Mac and the external Toshiba drive were away; node-a and node-c were here.
+Antigravity reconstructed the state and cleaned the workspace first (`.convo/antigravity.md`, 2026-12-08 19:42): stale worktrees and merged local branches removed, about 4 GB of old run files deleted, nothing of the pilot touched.
+
+- **Docs.** RESUME.md went from 792 lines to under 100 (where things stand, the plan, what is parked); its dated logs moved here unchanged; `research/OWNER_DECISIONS_2026-12.md` puts every decision the backlog waits on with its evidence and a recommendation.
+- **W25, the orchestrator half.** `claude/split` and `claude/split-2` merged: `daemon/api/orchestrator.py` from 5,492 to 2,736 lines, ten modules, the full suite green after each slice (2,570 passed at the end).
+  The split found D120 (two digest caches, one forgetting everything past 64 files, so a standby re-read every shard at every heartbeat), fixed red-first.
+- **Advisories published during the pause.** `cargo audit` was red on eight: curve25519-dalek (ed25519-dalek 2 to 3, curve25519-dalek 5.1), serde_json, url, cookie, a yanked pin-project-lite, quinn-udp in the fuzz tree. The dashboard's build tooling had four more (cross-spawn critical among them), development-only.
+- **A stale checkout.** The main checkout's `node_modules` still held Next 16.4.1 against a lockfile at 16.4.6; Next's build refused it, and its page tests had been passing against an older export (GOTCHAS, first entry).
+
 ## 2026-11-18, after a pause: what ran on node-a and node-c
 
 

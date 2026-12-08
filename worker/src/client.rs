@@ -4445,14 +4445,13 @@ mod corpus_tests {
 
     #[test]
     fn the_size_refused_here_is_the_size_the_orchestrator_refuses() {
-        let src = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/api/orchestrator.py"),
-        )
-        .expect("daemon/api/orchestrator.py");
+        let src =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daemon/api/datasets.py"))
+                .expect("daemon/api/datasets.py");
         let theirs: u64 = src
             .lines()
             .find_map(|l| l.strip_prefix("MAX_DATASET_BYTES = "))
-            .expect("orchestrator.py no longer states MAX_DATASET_BYTES")
+            .expect("datasets.py no longer states MAX_DATASET_BYTES")
             .split('*')
             .map(|f| f.trim().parse::<u64>().expect("a product of integers"))
             .product();
