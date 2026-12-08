@@ -1340,6 +1340,18 @@ Why: a fine-tune remembers its data, so prompting it is a way to read the data, 
 An explicit list of keys per adapter was the other option; it waits until somebody needs to share one.
 D41 is held for the heterogeneous-compute proposal, which is not decided.
 
+## D43. Speed shares the layers, the cable is dialled first, a group that never started is dropped, and an ended job keeps only what it can still use
+
+**Decided 2026-12-08**, by the owner, each as recommended in `research/OWNER_DECISIONS_2026-12.md` (sections 2 to 5).
+
+**What is decided:**
+- **A pipeline is split by speed as well as memory (D100, D111).** Each machine's measured seconds per layer, for that model and dtype (a stage's `account.compute_s` over its layers and steps), choose the contiguous split whose slowest stage is fastest, within each stage's memory. A machine never measured is weighted by memory, as before. At a depth where the full count of groups does not fit, fewer groups are tried too, and where speeds are known arrangements are compared by estimated step time; a machine is left out when the plan without it is faster, and the plan says so.
+- **The cable is dialled first, a tunnel last (D101, D103; amends D28's order).** Wired candidates, then direct addresses of the peer's other network kinds with a short connect deadline, then the measured path if it is neither, then the registered host when it is a tunnel. A measurement reorders candidates only within one kind, so a path measured while the cable was down never outranks the cable once it is back.
+- **A group that fails before its first step is dropped, not the job (D114).** It leaves as a group that does not arrive at an outer close leaves (D33, D35), its machines are freed, and the job fails only when no group is left training; the job's report names the dropped group and why.
+- **An ended job keeps only what its state can still use (D119).** `done`: the final stage shards the artefact is merged from, nothing else. `cancelled`: nothing, deleted at settle. `rejected` and `failed`: the resume point, for 7 days, so Revive works (`REVIVABLE`), then nothing. The owner can delete one job's files at once, and a coordinator refused for disk says how much ended jobs hold.
+
+Why: the measurements behind each are in BACKLOG's rows; on two laptops the memory split ran 3.3 times slower than the fast card alone, the cable sat unused beside a 47 Mbps tunnel, a healthy group's work was thrown away with its sibling's, and seven cancelled test runs filled a coordinator's disk.
+
 ---
 
 ## Spikes that can still invalidate the above

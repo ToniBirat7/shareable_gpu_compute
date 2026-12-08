@@ -6,6 +6,8 @@ Each one names the evidence, the options, a recommendation with its cost, and ho
 A "yes" to a recommendation becomes a sentence in [`../DECISIONS.md`](../DECISIONS.md) and a row fixed in [`../BACKLOG.md`](../BACKLOG.md).
 Nothing here is decided until the owner says so.
 
+**2026-12-08: the owner approved sections 2 to 5 as recommended (D119, D100/D111, D101/D103, D114), recorded as D43 in `../DECISIONS.md`.** Sections 6 to 8 are still open.
+
 ## 1. Ordered by what each would unblock
 
 | # | Rows | Question | Recommendation | Cost |
