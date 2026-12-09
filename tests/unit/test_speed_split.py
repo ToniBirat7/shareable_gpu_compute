@@ -106,3 +106,39 @@ def test_a_finished_stage_leaves_its_speed_for_the_next_plan(tmp_path):
     # And by model: another model's plan has none.
     other = q.submit("another", smollm(), mode="lora", batch=1, seq_len=128)
     assert q.speeds(other) == {}
+
+
+def test_a_stage_still_training_leaves_its_speed_after_three_settled_steps(tmp_path):
+    """A pool's first run of a model, cancelled before its end, still teaches
+    the next plan: settled steps carry the account (D38) one step in ten."""
+    store = Store(tmp_path / "o.db")
+    reg = WorkerRegistry()
+    for node, tier, vram in (("node-a", 1, 6.0), ("node-b", 1, 4.0)):
+        reg.register(WorkerReport(node_id=node, tier=tier, vram_free_gb=vram, tflops=0.0), at=0.0)
+        for i in range(10):
+            reg.heartbeat(node, at=30.0 * (i + 1))
+    q = JobQueue(reg, store)
+    job = q.plan(q.submit("smollm2-1.7b", smollm(), mode="lora", batch=1, seq_len=128), now=300.0)
+    assert job.plan is not None and job.plan.stages_per_group == 2, job.reason
+    tokens = 128
+    stages = [s for g in job.plan.groups for s in g.stages]
+    for stage in stages:
+        q.record_progress(job, stage.node_id, [{"event": "ready", "tokens_per_step": tokens}])
+
+    def steps(at: list[int]) -> None:
+        for stage in stages:
+            ms = (FAST if stage.node_id == "node-a" else SLOW) * stage.num_layers * 1000
+            q.record_progress(job, stage.node_id, [
+                # Only the settled step says where its time went.
+                {"event": "step", "step": s, "ms": ms * 1.5,
+                 **({"account": {"compute": ms, "wait": ms / 2}} if s % 10 == 1 else {})}
+                for s in at
+            ])
+
+    steps(list(range(0, 20)))
+    assert q.speeds(job) == {}                   # two settled steps: not yet
+    steps(list(range(20, 25)))
+    got = q.speeds(job)
+    assert abs(got["node-a"] - FAST) < 1e-9 and abs(got["node-b"] - SLOW) < 1e-9
+    q.cancel(job)
+    assert JobQueue(reg, store).speeds(job) == got

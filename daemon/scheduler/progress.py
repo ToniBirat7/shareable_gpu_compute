@@ -58,6 +58,9 @@ SPIKES_KEPT = 32
 UPDATE_MS_KEPT = 9
 # Recent completed steps used for each pipeline's displayed throughput.
 THROUGHPUT_STEPS_KEPT = 9
+# Settled steps of compute a stage keeps for its speed (D100): a median over this
+# many, the last eighty steps at one settled in ten.
+STEP_COMPUTE_KEPT = 8
 # A sync failure's message comes from a worker and is kept; bounded like any field that is.
 SYNC_ERROR_MAX = 500
 
@@ -201,6 +204,11 @@ class StageProgress:
     # not the plan's.
     microbatches: int = 1
     tokens_per_step: int = 0
+    # Seconds of compute per update on this stage's settled steps (D38's
+    # `account`, one step in ten), newest last: the machine's speed while it
+    # trains, so a run cancelled before its end still leaves one (D100). Not
+    # stored with the stage; the speed it gives is, in the `speeds` table.
+    step_compute_s: list[float] = field(default_factory=list)
     # The artefact. A stage that trained perfectly and failed to save is a
     # different outcome from one that failed to train, and the two must not
     # look alike: the loss curve from the first one is real.
@@ -469,6 +477,10 @@ class JobProgress:
             sp.ms = float(event.get("ms", 0.0))
             updates = max(1, int(event.get("updates", 1) or 1))
             sp.updates_extra += updates - 1
+            compute_ms = _account(event.get("account")).get("compute", 0.0)
+            if compute_ms > 0:
+                sp.step_compute_s.append(compute_ms / 1000 / updates)
+                del sp.step_compute_s[:-STEP_COMPUTE_KEPT]
             if math.isfinite(sp.ms) and sp.ms > 0:
                 sp.update_ms.append(sp.ms / updates)
                 del sp.update_ms[:-UPDATE_MS_KEPT]

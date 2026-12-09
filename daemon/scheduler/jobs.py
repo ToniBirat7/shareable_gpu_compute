@@ -31,6 +31,7 @@ import random
 import re
 import secrets
 import shutil
+import statistics
 import time
 import uuid
 from collections.abc import Callable, Collection
@@ -555,6 +556,8 @@ class Job:
 DISK_HEADROOM = 0.8
 # How long a rejected or failed job keeps its files, and so can be revived (D43).
 KEEP_REVIVABLE_S = 7 * 86400.0
+# Settled steps (one in ten) a running stage reports before its speed is kept (D100).
+SPEED_FROM_STEPS = 3
 
 SPIKE_SKIP_STEPS = 200
 
@@ -1110,30 +1113,46 @@ class JobQueue:
         return job
 
     @guarded
-    def _note_speed(self, job: Job, node_id: str) -> None:
-        """Keep what a finished stage measured: its compute seconds per layer
-        and token, for this model, dtype and mode (D100).
+    def _note_speed(self, job: Job, node_id: str, running: bool = False) -> None:
+        """Keep what a stage measured: its compute seconds per layer and token,
+        for this model, dtype and mode (D100).
 
         From the account (D38), so it is the stage's own arithmetic and not the
         links or the waits; per layer because the planner hands out layers, and
         per token so a run at another batch or length reads the same machine
         the same. A first or last stage's ends are charged to its layers.
+
+        `running`: from the settled steps of a stage still training, once it has
+        `SPEED_FROM_STEPS` of them, their median per update. Only a finished
+        stage counted before, so a pool's first run of a model, or any run
+        cancelled before its end, left the next plan split by memory alone. A
+        finished stage's whole account replaces it.
         """
         sp = job.progress.stages.get(node_id)
-        if sp is None or job.plan is None:
+        if sp is None or job.plan is None or sp.tokens_per_step <= 0:
             return
         stage = next((st for g in job.plan.groups for st in g.stages if st.node_id == node_id), None)
-        compute = sp.account.get("compute_s", 0.0)
-        if stage is None or compute <= 0 or not sp.steps or sp.tokens_per_step <= 0:
+        if stage is None:
             return
-        rate = compute / (stage.num_layers * sp.steps * sp.tokens_per_step)
+        if running:
+            if len(sp.step_compute_s) < SPEED_FROM_STEPS:
+                return
+            per_update = statistics.median(sp.step_compute_s)
+        else:
+            compute = sp.account.get("compute_s", 0.0)
+            if compute <= 0 or not sp.steps:
+                return
+            per_update = compute / sp.steps
+        rate = per_update / (stage.num_layers * sp.tokens_per_step)
         key = (node_id, job.model_name, job.dtype, job.mode)
         self._speeds[key] = rate
         if self.store is not None:
             self.store.save_speed(*key, rate, time.time())
-        log.info("speed measured", job_id=job.job_id, node_id=node_id, model=job.model_name,
-                 dtype=job.dtype, mode=job.mode, s_per_layer_step=round(
-                     rate * sp.tokens_per_step, 4), layers=stage.num_layers, steps=sp.steps)
+        if not running or len(sp.step_compute_s) == SPEED_FROM_STEPS:
+            log.info("speed measured", job_id=job.job_id, node_id=node_id, model=job.model_name,
+                     dtype=job.dtype, mode=job.mode, s_per_layer_step=round(
+                         rate * sp.tokens_per_step, 4), layers=stage.num_layers,
+                     steps=sp.steps if not running else None, running=running)
 
     @guarded
     def speeds(self, job: Job) -> dict[str, float]:
@@ -1910,6 +1929,8 @@ class JobQueue:
             job.progress.stages[node_id].heard_at = time.time()
             if any(e.get("event") == "done" for e in events):
                 self._note_speed(job, node_id)
+            elif any(e.get("event") == "step" and e.get("account") for e in events):
+                self._note_speed(job, node_id, running=True)
         if job.state in TERMINAL:
             return applied
         was = job.state
