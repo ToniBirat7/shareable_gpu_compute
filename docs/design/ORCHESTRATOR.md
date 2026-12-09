@@ -10,6 +10,7 @@ whoever is actually online.
 | `daemon/node/workers.py` | who is online, and which peers the solver may use |
 | `daemon/scheduler/jobs.py` | submit, admit against Tier 1 (D16), plan |
 | `daemon/scheduler/assignments.py` | what each worker runs, derived from a plan, with its dial order (D28, D43) |
+| `daemon/scheduler/{checkpoints,sync_rounds,spotchecks,rollback,job_data,regroup,job_evals}.py` | `JobQueue`'s sections as functions of the queue (`q: JobQueue`): checkpoints, resume and the artefact; the outer step's rounds; spot checks; spike rollback; corpus leases; regrouping; evaluation. A method on the queue holds the lock and calls them (W25) |
 | `daemon/scheduler/outer.py` | outer sync and frozen checkpoints: the merging and averaging done with the queue's lock released (W25) |
 | `daemon/api/orchestrator.py` | the HTTP surface: workers, jobs, credits, spot-checks, live state, health, and the state every router below reads |
 | `daemon/api/{corpus,datasets,artefact,sync,replica,handover,devices,release}.py` | one router each: built corpora, uploaded datasets, the artefact, outer sync, the standby's replica, handing the pool back, devices and joining, the pool's release (W25) |

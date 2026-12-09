@@ -42,7 +42,7 @@ The coordinator is the only part of the system with no installer at all.
 | Step today | Evidence | Hassle |
 |---|---|---|
 | `curl ... install.sh \| sh` | `scripts/install.sh` | returns 404 while the repository is private; Linux x86_64 only |
-| `dscp-worker provision` | `worker/src/main.rs` | needs a Python 3.10-3.14 already on the machine; several GB; a separate command a person can skip |
+| `dscp-worker provision` | `worker/src/provision.rs` | needs a Python 3.10-3.14 already on the machine; several GB; a separate command a person can skip |
 | Set `DSCP_ORCHESTRATOR=http://<address>:<port>` | `agent()` defaults to `127.0.0.1:8000` | the address has to be learned from someone and typed |
 | Set `DSCP_TIER` | "Tier is declared, not detected" | the person has to know what a tier is |
 | Set `DSCP_ENROLMENT_SECRET` | `desktop.json`, unit files | a secret passed around by hand |
