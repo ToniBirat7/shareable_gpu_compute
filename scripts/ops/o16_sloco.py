@@ -146,8 +146,8 @@ def inside(args: argparse.Namespace) -> int:
             out.write_text(json.dumps(results, indent=1) + "\n")
             print(json.dumps(rows[-1] if rows else {}, indent=1), flush=True)
             if not args.keep_runs:
-                for d in run.glob("home-*/adapters"):
-                    subprocess.call(["rm", "-rf", str(d)])
+                # Everything a row needs has been read; a run is 250 MB or more.
+                subprocess.call(["rm", "-rf", str(run)])
     return 0
 
 
