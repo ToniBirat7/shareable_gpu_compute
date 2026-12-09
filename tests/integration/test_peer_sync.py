@@ -217,7 +217,7 @@ async def test_a_failed_exchange_sends_every_member_to_the_hub(client, tmp_path)
 
 
 async def test_a_group_that_never_arrives_sends_the_step_to_the_hub(client, tmp_path, monkeypatch):
-    from daemon.scheduler import jobs
+    from daemon.scheduler import sync_rounds
 
     job, groups = await peer_job(client, tmp_path)
     jid = job["job_id"]
@@ -230,7 +230,7 @@ async def test_a_group_that_never_arrives_sends_the_step_to_the_hub(client, tmp_
     r = await client.get(f"/api/v1/jobs/{jid}/sync/1/plan", params={"node_id": node})
     assert r.status_code == 202 and r.json()["waiting_for"] == [list(own)[-1]]
 
-    monkeypatch.setattr(jobs, "SYNC_DEADLINE_S", -1.0)
+    monkeypatch.setattr(sync_rounds, "SYNC_DEADLINE_S", -1.0)
     r = await client.get(f"/api/v1/jobs/{jid}/sync/1/plan", params={"node_id": node})
     assert r.status_code == 200 and r.json()["path"] == "hub"
     assert "did not arrive" in r.json()["reason"]
