@@ -2554,7 +2554,7 @@ def _recode(path: Path, *, int8: bool) -> int:
 # sign and one of two magnitudes per chunk, the means of its chunk's selected
 # values below and above their median.
 SLOCO_CHUNK = 4096
-SLOCO_BETA = 0.95
+SLOCO_BETA = float(os.environ.get("DSCP_SIM_SPARSELOCO_BETA", "0.95") or 0.95)
 _sloco: dict[str, dict[str, torch.Tensor]] = {"base": {}, "err": {}}
 
 

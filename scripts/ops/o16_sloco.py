@@ -43,7 +43,7 @@ import netns_switch as sw  # noqa: E402
 CORPORA = sw.DATA / "o1-a" / "datasets" / "corpora"
 
 
-def pool(run: Path, pids: dict[str, int], worker: Path, sim: str, vram: str):
+def pool(run: Path, pids: dict[str, int], worker: Path, sim: str, vram: str, beta: float):
     """An orchestrator in `hub` and an agent in each other namespace."""
     procs: list[subprocess.Popen] = []
     run.mkdir(parents=True)
@@ -68,6 +68,7 @@ def pool(run: Path, pids: dict[str, int], worker: Path, sim: str, vram: str):
                 "DSCP_WIRED_IFACES": f"n{n}", "DSCP_VRAM_LIMIT_GB": vram}
         if sim:
             wenv["DSCP_SIM_SPARSELOCO"] = sim
+            wenv["DSCP_SIM_SPARSELOCO_BETA"] = str(beta)
         log = open(run / f"worker-{n}.log", "w")  # noqa: SIM115
         procs.append(subprocess.Popen(
             ["nsenter", "-t", str(pids[n]), "-n", str(worker), "agent"],
@@ -110,7 +111,7 @@ def inside(args: argparse.Namespace) -> int:
         for arm in args.arms:
             run = sw.DATA / "dscp" / "tmp" / f"o16-{stamp}-{arm}-{rep}"
             sim = f"{args.density}" if arm == "sloco" else ""
-            procs = pool(run, pids, Path(args.worker), sim, args.vram)
+            procs = pool(run, pids, Path(args.worker), sim, args.vram, args.beta)
             one = run / "o1.json"
             try:
                 cmd = [sys.executable, str(REPO / "scripts/ops/o1_momentum.py"),
@@ -131,6 +132,7 @@ def inside(args: argparse.Namespace) -> int:
                 if arm == "sloco":
                     pairs = sim_bytes(run)
                     r["density"] = args.density
+                    r["beta"] = args.beta
                     r["syncs_logged"] = len(pairs)
                     r["sloco_bytes_per_sync"] = round(sum(a for a, _ in pairs) / max(len(pairs), 1))
                     r["upload_bytes_per_sync"] = round(sum(b for _, b in pairs) / max(len(pairs), 1))
@@ -148,6 +150,7 @@ def main() -> int:
     ap.add_argument("--arms", nargs="+", default=["int8", "sloco"], choices=("int8", "sloco"))
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--density", type=float, default=0.0312)
+    ap.add_argument("--beta", type=float, default=0.95, help="the error buffer's decay")
     ap.add_argument("--steps", type=int, default=500)
     ap.add_argument("--sync-every", type=int, default=50)
     ap.add_argument("--rate", default="1gbit")
