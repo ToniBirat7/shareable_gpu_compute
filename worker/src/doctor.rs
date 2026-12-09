@@ -10,9 +10,6 @@ pub(crate) struct Diagnosis {
     pub(crate) ok: bool,
     /// The runtime is absent or cannot run a job: what `provision` rebuilds.
     pub(crate) runtime: bool,
-    /// It has an NVIDIA card a pool can use. Without one it lends nothing
-    /// (D40), whatever else is ready.
-    pub(crate) lends: bool,
 }
 
 /// What this machine is, and what it hashed to get there (D24, O5).
@@ -574,7 +571,7 @@ pub(crate) fn doctor() -> Diagnosis {
         (true, false) => "LENDS NO GPU (it can hold a pool, chat with the pool's models and submit jobs)",
     };
     println!("  verdict          : {verdict}");
-    Diagnosis { ok, runtime, lends }
+    Diagnosis { ok, runtime }
 }
 
 /// `doctor --fix`: every remedy that needs nobody's judgement, then what is left.

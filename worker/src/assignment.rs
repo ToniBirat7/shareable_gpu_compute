@@ -91,9 +91,6 @@ pub struct EvalAssignment {
     pub dataset: Option<serde_json::Value>,
     #[serde(default)]
     pub loss_chunk: u32,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub adapter_url: String,
     #[serde(default = "default_eval_dtype")]
     pub dtype: String,
     #[serde(default = "default_eval_lora_rank")]
@@ -133,10 +130,6 @@ pub enum WorkAssignment {
     Eval(EvalAssignment),
 }
 
-fn default_stage_kind() -> String {
-    "stage".to_string()
-}
-
 /// One part of a path on every platform, for a name from the network that is
 /// joined onto a folder here: no separator, no drive or stream (`:`), not
 /// empty, `.` or `..`. Checking for `/` alone is the Linux rule; on Windows
@@ -172,11 +165,6 @@ pub fn local_names(job_id: &str, model_name: &str) -> Result<(), String> {
 /// What the orchestrator says this worker should run.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Assignment {
-    #[allow(dead_code)]
-    pub assigned: bool,
-    #[serde(default = "default_stage_kind")]
-    #[allow(dead_code)]
-    pub kind: String,
     #[serde(default)]
     pub job_id: String,
     #[serde(default)]

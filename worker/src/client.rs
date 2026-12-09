@@ -3690,7 +3690,6 @@ mod corpus_tests {
         match res2 {
             Some(WorkAssignment::Eval(e)) => {
                 assert_eq!(e.job_id, "job-eval");
-                assert_eq!(e.adapter_url, "/api/v1/jobs/job-eval/eval/adapter");
                 assert_eq!(e.dtype, "bfloat16");
                 assert_eq!(e.lora_rank, 16);
                 assert_eq!(e.lora_alpha, 32);

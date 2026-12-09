@@ -81,37 +81,16 @@ def stage_schedule(stage: int, num_stages: int, num_microbatches: int) -> tuple[
     return tuple(ops)
 
 
-def peak_in_flight(ops: tuple[Op, ...]) -> int:
-    """Most activations alive at once, which is what the stage must hold.
-
-    An activation is created by a forward and released by the matching backward,
-    so the peak is the largest excess of forwards over backwards at any prefix.
-    This is the number that decides whether raising `m` fits in VRAM.
-    """
-    peak = live = 0
-    for op in ops:
-        live += 1 if op.kind is OpKind.FORWARD else -1
-        peak = max(peak, live)
-    return peak
-
-
 def bubble_fraction(num_stages: int, num_microbatches: int) -> float:
     """Idle share of the makespan, assuming equal per-stage cost.
 
     Identical for GPipe and 1F1B. Quoting this as a 1F1B benefit is a mistake;
-    the benefit is `peak_in_flight`.
+    the benefit is the activations a stage holds at once, at most the stage
+    count rather than every micro-batch.
     """
     if num_stages < 1 or num_microbatches < 1:
         raise ScheduleError("stages and microbatches must both be positive")
     return (num_stages - 1) / (num_microbatches + num_stages - 1)
-
-
-def activation_bytes_in_flight(
-    stage: int, num_stages: int, num_microbatches: int, bytes_per_microbatch: int
-) -> int:
-    """VRAM this stage must reserve for in-flight activations."""
-    ops = stage_schedule(stage, num_stages, num_microbatches)
-    return peak_in_flight(ops) * bytes_per_microbatch
 
 
 def simulate(num_stages: int, num_microbatches: int) -> list[tuple[int, Op]]:

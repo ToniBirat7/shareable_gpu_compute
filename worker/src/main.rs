@@ -2,7 +2,7 @@
 //!
 //! Validates the half of the architecture that is not PyTorch: a single native
 //! binary that provisions an isolated Python runtime, launches the trainer as a
-//! child process, talks to it over a local socket, and supervises its lifetime.
+//! child process, reads the events it prints, and supervises its lifetime.
 //!
 //! The split exists because D1 chose PyTorch (llama.cpp cannot train) while D10
 //! wants a one-click install. Rust owns everything facing the network and the
@@ -12,7 +12,6 @@
 //!
 //!   dscp doctor        what is on this machine, and can we run (`--fix` mends what it can)
 //!   dscp provision     ensure the embedded runtime exists
-//!   dscp run           provision, launch the trainer, run one step
 //!   dscp agent         join an orchestrator: register, heartbeat, take work
 //!   dscp coordinator   be the pool's orchestrator, and serve its web page
 //!   dscp service       units that keep a coordinator running
@@ -70,7 +69,7 @@ use doctor::*;
 use launch::*;
 use provision::*;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,12 +96,13 @@ fn default_home() -> PathBuf {
         k => home.join(format!(".dscp-gpu{k}")),
     }
 }
+/// Reserved in each card's block: the loopback socket `dscp run` once spoke to
+/// its trainer on. Nothing listens there now, and the block keeps its shape.
 const IPC_PORT: u16 = 47610;
 
-/// Where *peers* reach this worker, which is not IPC_PORT.
+/// Where *peers* reach this worker.
 ///
-/// IPC_PORT is the loopback socket between this supervisor and the Python child
-/// it supervises. The data plane is 47600, which is the port Spike 1's scoped
+/// The data plane is 47600, which is the port Spike 1's scoped
 /// firewall rules actually open. Registering the wrong one advertises an
 /// address no peer can reach, and the failure surfaces as a connection timeout
 /// at the far end of a job rather than here.
@@ -134,10 +134,6 @@ fn probe_port() -> u16 {
     PROBE_PORT + port_shift()
 }
 
-/// The loopback socket between this supervisor and its trainer.
-fn ipc_port() -> u16 {
-    IPC_PORT + port_shift()
-}
 /// How often an idle worker asks whether any link is due a measurement. The
 /// orchestrator decides which; this only bounds how often it is asked.
 const PROBE_EVERY: Duration = Duration::from_secs(60);
@@ -882,135 +878,6 @@ fn default_repo_root(home: &Path) -> PathBuf {
     home.join("repo")
 }
 
-// ─────────────────── supervised trainer ───────────────────
-
-/// Length-prefixed framing, identical in shape to the peer wire format in
-/// spike2b. Every read is bounded, so a malformed or hostile length cannot make
-/// the supervisor allocate without limit.
-const MAX_FRAME: u64 = 256 * 1024 * 1024;
-
-fn send_frame(s: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
-    s.write_all(&(payload.len() as u64).to_be_bytes())?;
-    s.write_all(payload)?;
-    s.flush()
-}
-
-fn recv_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
-    let mut len = [0u8; 8];
-    s.read_exact(&mut len)?;
-    let n = u64::from_be_bytes(len);
-    if n > MAX_FRAME {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame of {n} bytes exceeds the {MAX_FRAME} limit"),
-        ));
-    }
-    let mut buf = vec![0u8; n as usize];
-    s.read_exact(&mut buf)?;
-    Ok(buf)
-}
-
-struct Trainer {
-    child: Child,
-}
-
-impl Trainer {
-    fn spawn(script: &Path) -> Result<Self, String> {
-        let child = Command::new(python_path())
-            .arg("-u")
-            .arg(script)
-            .arg(ipc_port().to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not start trainer: {e}"))?;
-        Ok(Trainer { child })
-    }
-}
-
-impl Drop for Trainer {
-    /// The supervisor owns the child's lifetime. If we exit for any reason the
-    /// trainer must not be left holding VRAM.
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn run() -> Result<(), String> {
-    let d = doctor();
-    if !d.ok || !d.lends {
-        return Err("machine is not ready; see doctor output above".into());
-    }
-    println!();
-    provision()?;
-    println!();
-
-    let script = std::env::current_dir().map_err(|e| e.to_string())?.join("worker/trainer.py");
-    if !script.exists() {
-        return Err(format!("trainer not found at {}", script.display()));
-    }
-
-    // Listen before spawning, so the child never races a missing socket.
-    let listener = TcpListener::bind(("127.0.0.1", ipc_port()))
-        .map_err(|e| format!("could not bind IPC port {}: {e}", ipc_port()))?;
-    listener.set_nonblocking(false).map_err(|e| e.to_string())?;
-
-    println!("=== supervising trainer ===");
-    let t0 = Instant::now();
-    let mut trainer = Trainer::spawn(&script)?;
-
-    // Drain the child's stderr on a thread so a full pipe can never deadlock it.
-    if let Some(err) = trainer.child.stderr.take() {
-        std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if !line.contains("UserWarning") && !line.contains("_conversion_method") {
-                    eprintln!("  [trainer] {line}");
-                }
-            }
-        });
-    }
-    if let Some(out) = trainer.child.stdout.take() {
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                println!("  [trainer] {line}");
-            }
-        });
-    }
-
-    let (mut sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
-    sock.set_read_timeout(Some(Duration::from_secs(180))).map_err(|e| e.to_string())?;
-    println!("  trainer connected in {:?}", t0.elapsed());
-
-    // One training step, requested by the supervisor and executed by Python.
-    let req = serde_json::json!({ "op": "train_step", "layers": 4, "hidden": 256 });
-    send_frame(&mut sock, req.to_string().as_bytes()).map_err(|e| format!("send: {e}"))?;
-
-    let raw = recv_frame(&mut sock).map_err(|e| format!("recv: {e}"))?;
-    let resp: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("bad response: {e}"))?;
-
-    println!();
-    println!("=== result ===");
-    println!("  loss           : {}", resp["loss"]);
-    println!("  grad_norm      : {}", resp["grad_norm"]);
-    println!("  params         : {}", resp["params"]);
-    println!("  torch          : {}", resp["torch"]);
-    println!("  device         : {}", resp["device"]);
-    println!("  step wall time : {} ms", resp["step_ms"]);
-
-    send_frame(&mut sock, b"{\"op\":\"shutdown\"}").ok();
-    let code = trainer.child.wait().map_err(|e| e.to_string())?;
-    println!("  trainer exited : {code}");
-    println!("  total elapsed  : {:?}", t0.elapsed());
-
-    let ok =
-        resp["loss"].as_f64().is_some_and(|v| v.is_finite()) && resp["grad_norm"].as_f64().is_some_and(|v| v > 0.0);
-    if !ok {
-        return Err("trainer returned a non-finite loss or a zero gradient".into());
-    }
-    Ok(())
-}
-
 // ─────────────────────── orchestrator agent ───────────────────────
 
 /// Join an orchestrator and stay joined.
@@ -1190,7 +1057,6 @@ fn main() {
         // a cable would be reached through.
         "net" => show_network(),
         "provision" => provision(),
-        "run" => run(),
         // `--detach`: start it again with no window, and return (what a
         // Windows login starts, `login.rs`).
         "agent" if std::env::args().nth(2).as_deref() == Some("--detach") => {
@@ -1224,7 +1090,7 @@ fn main() {
         "upgrade" => release::upgrade(std::env::args().nth(2).as_deref()),
         _ => {
             eprintln!(
-                "usage: dscp <version|doctor [--fix]|identity|net|provision|run|join <link>|discover [--json]|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status [--json]|storage [--json]|upgrade [version]>"
+                "usage: dscp <version|doctor [--fix]|identity|net|provision|join <link>|discover [--json]|follow <machine>|off|agent|coordinator [invite|key|link|secrets|backup|snapshot|takeover|upgrade]|service <install|uninstall> [--coordinator]|pause|resume|status [--json]|storage [--json]|upgrade [version]>"
             );
             std::process::exit(2);
         }
@@ -2466,7 +2332,7 @@ mod tests {
             }
         }
         // With no card chosen nothing moves: the first card keeps its ports.
-        assert_eq!((data_port(), probe_port(), ipc_port()), (47600, 47599, 47610));
+        assert_eq!((data_port(), probe_port()), (47600, 47599));
         assert_eq!(CARD_STRIDE as usize, 47620 - 47599 + 1 + 8, "the guard band is eight ports");
     }
 }

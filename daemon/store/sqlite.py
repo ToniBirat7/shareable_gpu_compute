@@ -2500,11 +2500,6 @@ class Store:
                 return b""
         return bytes(row[field])
 
-    def clear_sync(self, job_id: str) -> None:
-        with self._lock:
-            self._db.execute("DELETE FROM sync WHERE job_id = ?", (job_id,))
-            self._db.commit()
-
     def drop_adapter(self, job_id: str, node_id: str, kind: str | None = None) -> None:
         """Drop one machine's shards, of every kind or of `kind`, leaving the rest alone.
 

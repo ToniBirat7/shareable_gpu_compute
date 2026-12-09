@@ -385,15 +385,15 @@ Severity: **P0** crash, data loss or a hole that destroys data; **P1** wrong beh
 
 ## Dead code to remove
 
-Checked for callers in `daemon/`, `worker/`, `dashboard/`, `desktop/`, `scripts/` and `tests/`.
+Checked for callers in `daemon/`, `worker/`, `dashboard/`, `desktop/`, `scripts/` and `tests/`; re-checked 2026-12-09.
 Remove each with the test that only it kept alive, or wire it if a row above says it should work.
 
-- `daemon/models/mirror.py` `is_warming`; `daemon/pipeline/schedule.py` `activation_bytes_in_flight`; `daemon/store/sqlite.py` `leave_session_job`, `clear_sync`.
-- `daemon/models/identity.py` `RateLimit.sweep` (should be called, D15); `daemon/api/orchestrator.py` `_read_capped`; `WorkerRegistry.drop(said_goodbye=False)`, which no caller passes.
-- Test-only: `daemon/data/schedule.py` `exhausted`, `advance_epoch`; `daemon/node/failure.py` `interval_stats`; `peer_tracker.py` `sorted_peers`; `daemon/models/pool.py` `is_invite_code`; `JobQueue._schedules` and the `_skip_windows` bookkeeping; `Window.scored` (should filter, T7).
+- Removed 2026-12-09: `dscp run` in the worker (`send_frame`, `recv_frame`, `Trainer`, `run`, `ipc_port`, and `Diagnosis.lends`, read only by it; it could not work, and blocked forever on `accept`); `IPC_PORT` stays reserved in each card's port block. `Assignment.assigned`, `Assignment.kind` and `EvalAssignment.adapter_url` (the client reads both from the raw JSON before parsing). `daemon/pipeline/schedule.py` `activation_bytes_in_flight` and `peak_in_flight`, which only it called; `daemon/store/sqlite.py` `clear_sync`.
+- Found in use on 2026-12-09, so off the list: `daemon/models/mirror.py` `is_warming` (`daemon/api/mirror.py`), `_read_capped` (`daemon/api/transfer.py` and `sync.py`), `RateLimit.sweep` (called by `allow` once a window, D15), and `leave_session_job` (a fixture of `test_pages.py`).
+- `WorkerRegistry.drop(said_goodbye=False)`, which no caller passes.
+- Test-only: `daemon/data/schedule.py` `exhausted`, `advance_epoch` (a corpus is never passed over twice; wire or remove with the epoch question); `daemon/node/failure.py` `interval_stats`; `peer_tracker.py` `sorted_peers`; `daemon/models/pool.py` `is_invite_code`; `JobQueue._schedules` and the `_skip_windows` bookkeeping; `Window.scored` (should filter, T7).
 - `POST /jobs/{id}/commitments`, `record_commitment`, and the trainer's `commit_activation` (D20: wire or remove).
-- `dscp run` in the worker (`main.rs` `send_frame`, `recv_frame`, `Trainer`, `run`, `IPC_PORT`): it cannot work, and blocks forever on `accept`.
-- `client.rs` `Assignment.assigned`, `Assignment.kind`, `EvalAssignment.adapter_url`; `HostFacts.runtime`, never set (S5).
+- `HostFacts.runtime`, never set (S5).
 - The inference-era app: `daemon/api/server.py`, `daemon/scheduler/dispatcher.py`, `daemon/main.py` and their Docker service (D9, M1, M2). Needs the owner's word, since COMMANDS.md documents it.
 
 ## Decisions worth revisiting
