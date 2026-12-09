@@ -1,0 +1,232 @@
+[
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "66b12b3b4858",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.436607,
+   "1": 6.424433
+  },
+  "wall_s": 780.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "int8",
+  "repeat": 0
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "24e89a230622",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.614894,
+   "1": 6.607214
+  },
+  "wall_s": 840.2,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "density": 0.0312,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 7499604,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "816ec2b1bd61",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.438228,
+   "1": 6.438735
+  },
+  "wall_s": 800.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "int8",
+  "repeat": 1
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "e13e763b3518",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.627675,
+   "1": 6.616301
+  },
+  "wall_s": 820.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 1,
+  "density": 0.0312,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 7499604,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "11bf5c451fc5",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.557562,
+   "1": 6.533998
+  },
+  "wall_s": 860.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "density": 0.0625,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 14867636,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "34762f8861ca",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.566186,
+   "1": 6.532836
+  },
+  "wall_s": 860.4,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "density": 0.125,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 29603700,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "14618c72888d",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.462821,
+   "1": 6.474224
+  },
+  "wall_s": 900.4,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "density": 0.25,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 59075828,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "524087125c60",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.528346,
+   "1": 6.515435
+  },
+  "wall_s": 920.4,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "2961576, 638 MiB",
+  "density": 1.0,
+  "beta": 0.95,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 235908596,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "467fd6209cc8",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.491309,
+   "1": 6.478277
+  },
+  "wall_s": 880.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 0.125,
+  "beta": 1.0,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 29603700,
+  "upload_bytes_per_sync": 269060680
+ }
+]

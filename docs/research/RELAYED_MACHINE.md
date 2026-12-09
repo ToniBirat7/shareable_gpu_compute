@@ -100,7 +100,33 @@ It is not adopted on that, for three reasons that are this project's own:
 - **Error feedback approximates outer momentum** (the paper's own reading), and O1 measured momentum making this pool's pre-training worse. Whether the sparse form behaves like momentum here is a measurement, not an inference.
 - **The download is not sparse at G groups**: the union of G sparse uploads is up to G times denser. At this pool's two to four groups that is still small.
 
-**The experiment** (O16): O1's harness, SmolLM2-360M from scratch on FineWeb-Edu, two groups, `sync_every 50`: int8 (D34) against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor (0.0186), bytes per sync from the orchestrator's account, on namespaces with node-a's side shaped like the relay. About three hours of node-a's card in a claimed night.
+**The experiment as planned** (O16): O1's harness, SmolLM2-360M from scratch on FineWeb-Edu, two groups, `sync_every 50`: int8 (D34) against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor (0.0186), bytes per sync from the orchestrator's account, on namespaces with node-a's side shaped like the relay. About three hours of node-a's card in a claimed night.
+
+**Measured 2026-12-09** (`scripts/ops/o16_sloco.py`, results in [`o16-results.json`](o16-results.json)).
+Not the 360M harness above but O1's own (SmolLM2-135M from random init, FineWeb-Edu, two groups, 500 steps, a sync every 50, `mu = 0`, moments kept), so the control is O1's regime and its noise floor (0.0186) applies; two machines in namespaces on node-a's card, unshaped, a fresh pool per run, no run excused a group or restarted.
+SparseLoCo was simulated in the trainer (`DSCP_SIM_SPARSELOCO`): each group's change since the last sync, with error feedback, compressed as SparseLoCo compresses it and uploaded as the base weights minus that, so the coordinator's mean is SparseLoCo's outer step at momentum 0 and outer learning rate 1; the bytes are what its own wire would carry (2-bit values, 12-bit positions, two 16-bit magnitudes per 4,096). The paper does not give its 2-bit quantiser; this one keeps a value's sign and one of two magnitudes per chunk. The first sync goes whole.
+
+| Arm | Density | Error decay | Held-out (two groups) | Against int8 | Bytes a sync |
+|---|---|---|---|---|---|
+| int8 (D34), two runs | | | 6.4366, 6.4244; 6.4382, 6.4387 | | about 143 MB |
+| SparseLoCo, two runs | 3.12% | 0.95 | 6.6149, 6.6072; 6.6277, 6.6163 | +0.182 | 7.5 MB |
+| SparseLoCo | 6.25% | 0.95 | 6.5576, 6.5340 | +0.111 | 14.9 MB |
+| SparseLoCo | 12.5% | 0.95 | 6.5662, 6.5328 | +0.115 | 29.6 MB |
+| SparseLoCo | 25% | 0.95 | 6.4628, 6.4742 | +0.034 | 59.1 MB |
+| every value at 2 bits | 100% | 0.95 | 6.5283, 6.5154 | +0.087 | |
+| SparseLoCo | 12.5% | 1.0 | 6.4913, 6.4783 | +0.050 | 29.6 MB |
+
+The two runs of each repeated arm agree to 0.014, inside the noise floor; the other rows are one run each, and the last two shared the card with an idle server (recorded in the results).
+
+**Read.** At this pool's regime SparseLoCo is not free: at the paper's 3.12% it costs ten times the noise floor, and no setting tried stays inside it. Two parts of the simulation carry most of the cost, and neither is top-k itself:
+
+- **The quantiser.** Every value sent at 2 bits, nothing dropped, costs +0.087; top-k at 25% costs less (+0.034), because the values a chunk keeps are of more even size and two magnitudes fit them better. A better 2-bit scheme is the first thing to try.
+- **The error decay.** At 12.5%, decay 1.0 instead of 0.95 halves the cost (+0.050 against +0.115): a decay throws away the change the buffer exists to hold back, and at 50 steps an interval that is a lot of change. The paper searched 0.9 to 0.999.
+
+What this does not say: whether SparseLoCo's advantage appears on longer runs (the paper's are thousands of outer steps; these are nine, so a buffer's lag is a large share of the run), at its H=15, or with its own quantiser.
+On the bytes: 25% is 59 MB a sync against int8's 143 MB, so over the relay (0.5 MB/s) a 135M sync is about 2 minutes each way instead of about 5, and a 1B sync about 15 minutes instead of 35, for 0.034 of held-out loss.
+**Decision for now: int8 stays the sync (D34).** A machine behind the relay is handled by placement (3.2), and a direct path (3.1) removes the cost outright.
+**Next, if pursued:** decay 1.0 with a four-level quantiser, at 12.5% and 25%, on a run of 2,000 steps, two repeats each; and the error buffer's memory (four bytes a parameter on the host) priced against the laptops it would run on.
 
 ## 4. Order
 
