@@ -121,7 +121,9 @@ async def upload_adapter(
         if orch._store is not None:
             await run_in_threadpool(orch._store.discard_unrecorded, str(dest))
         raise HTTPException(
-            status_code=409, detail=f"{node_id} holds no stage of job {job_id}"
+            status_code=409,
+            detail=f"job {job_id} was cancelled" if _cancelled(job)
+            else f"{node_id} holds no stage of job {job_id}",
         ) from exc
     except AdapterError as exc:
         # Its tensors say another rank or other modules than the upload did.

@@ -194,3 +194,17 @@ def test_a_freeze_that_lands_after_the_cancel_is_given_back(tmp_path):
     q._commit_freeze(jid, 3, time.time(), {"adapter": (out, 1)}, None, None, {})  # noqa: SLF001
     assert store.resume_step(jid) is None
     assert files(store, jid) == set()
+
+
+def test_a_shard_recorded_after_the_cancel_is_refused(tmp_path):
+    """The route looks before and after the body, and the cancel can land in
+    between: the queue refuses it under the lock the cancel takes."""
+    import pytest
+
+    q, store = queue(tmp_path)
+    job = q.plan(q.submit("m", profile(), mode="lora"), now=NOW)
+    node = next(iter(job.progress.stages))
+    q.cancel(job)
+    path = blob(store, job.job_id, f"adapter-{node}@3.safetensors")
+    with pytest.raises(KeyError, match="cancelled"):
+        q.record_adapter(job, node, rank=8, alpha=16, targets="q", step=3, path=path, size=1000)

@@ -2759,6 +2759,11 @@ class JobQueue:
         """
         if node_id not in job.progress.stages:
             raise KeyError(f"{node_id} holds no stage of this job")
+        if job.state is JobState.CANCELLED:
+            # Under the lock the cancel takes: an upload that passed the
+            # route's look was stored after the cancel gave the folder back
+            # (the linger repeat, 2026-12-08). It keeps nothing (D119).
+            raise KeyError(f"job {job.job_id} was cancelled")
         if self.store is None:
             # Nowhere durable to put it. Better to refuse than to accept an
             # upload that vanishes and leave a student waiting for a download.
