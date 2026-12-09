@@ -194,8 +194,8 @@ def main() -> int:
     # at the default of 2 it is dropped before it can arrive.
     ap.add_argument("--max-missed-syncs", type=int, default=0,
                     help="0 leaves the job's default")
-    ap.add_argument("--sync-codec", default="none", choices=("none", "int8"),
-                    help="what an outer sync sends (D34)")
+    ap.add_argument("--sync-codec", default="", choices=("", "none", "int8"),
+                    help="what an outer sync sends (D34); empty leaves the job's default, int8")
     ap.add_argument("--steps", type=int, default=500)
     ap.add_argument("--sync-every", type=int, default=50)
     ap.add_argument("--eval-every", type=int, default=50)
@@ -255,7 +255,7 @@ def main() -> int:
     }
     if args.max_missed_syncs:
         submit["max_missed_syncs"] = args.max_missed_syncs
-    if args.sync_codec != "none":
+    if args.sync_codec:
         submit["sync_codec"] = args.sync_codec
 
     print(f"O1: outer momentum on {args.model}, {args.steps} steps, "

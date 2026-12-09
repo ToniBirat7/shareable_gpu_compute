@@ -2540,6 +2540,94 @@ def _recode(path: Path, *, int8: bool) -> int:
     return path.stat().st_size
 
 
+# O16 (3.3), an experiment and not a codec: SparseLoCo's sync simulated on the
+# wire this pool already has. A pre-training group's change over an interval is
+# compressed as SparseLoCo compresses it (arXiv:2508.15706: error feedback
+# e = beta * e + delta, the top k of each 4,096 values of e at 2 bits, and what
+# was sent taken back out of e), then uploaded as the weights it started from
+# minus that change. The coordinator's mean of the uploads is then SparseLoCo's
+# outer step at momentum 0, which is this pool's (O1), so its effect on the loss
+# is measured with nothing else changed; the bytes it would have sent are
+# counted, not sent. On only with `DSCP_SIM_SPARSELOCO=<density>`, and only for
+# a job synced without int8, the control arm. The first sync has no base yet and
+# goes whole. The paper does not give its 2-bit quantiser: here a value keeps its
+# sign and one of two magnitudes per chunk, the means of its chunk's selected
+# values below and above their median.
+SLOCO_CHUNK = 4096
+SLOCO_BETA = 0.95
+_sloco: dict[str, dict[str, torch.Tensor]] = {"base": {}, "err": {}}
+
+
+def _sloco_density() -> float:
+    try:
+        return float(os.environ.get("DSCP_SIM_SPARSELOCO", "0") or 0)
+    except ValueError:
+        return 0.0
+
+
+def _sloco_compress(e: torch.Tensor, k: int) -> torch.Tensor:
+    """What SparseLoCo sends of `e` (float32, flat): its top `k` of each chunk at 2 bits."""
+    n = e.numel()
+    pad = (-n) % SLOCO_CHUNK
+    chunks = torch.nn.functional.pad(e, (0, pad)).view(-1, SLOCO_CHUNK)
+    idx = chunks.abs().topk(k, dim=1).indices
+    vals = chunks.gather(1, idx)
+    mag = vals.abs()
+    split = mag.median(dim=1, keepdim=True).values
+    high = mag >= split
+    def mean_where(m: torch.Tensor) -> torch.Tensor:
+        return (mag * m).sum(1, keepdim=True) / m.sum(1, keepdim=True).clamp(min=1)
+    level = torch.where(high, mean_where(high), mean_where(~high))
+    out = torch.zeros_like(chunks)
+    out.scatter_(1, idx, torch.sign(vals) * level)
+    return out.view(-1)[:n]
+
+
+def _sloco_upload(path: Path) -> int | None:
+    """Rewrite this group's upload as SparseLoCo would have sent it. Returns the
+    bytes SparseLoCo's own wire would have carried: per chunk, k values at 2
+    bits, k 12-bit positions, and two 16-bit magnitudes. None when it was left
+    whole, with no base to compress against yet."""
+    from safetensors import safe_open
+    from safetensors.torch import load_file, save_file
+
+    density = _sloco_density()
+    base, err = _sloco["base"], _sloco["err"]
+    with safe_open(str(path), framework="pt") as f:
+        meta = f.metadata()
+    tensors = load_file(str(path))
+    if not base or set(base) != set(tensors):
+        return None
+    k = max(1, round(density * SLOCO_CHUNK))
+    wire = 0
+    out: dict[str, torch.Tensor] = {}
+    for name, local in tensors.items():
+        b = base[name]
+        e = err.get(name)
+        delta = (b - local.float()).view(-1)
+        e = delta if e is None else SLOCO_BETA * e + delta
+        sent = _sloco_compress(e, k)
+        up = (b.view(-1) - sent).to(local.dtype)
+        # What the coordinator really reads, its rounding included, is what
+        # leaves the buffer.
+        err[name] = e - (b.view(-1) - up.float())
+        out[name] = up.view(local.shape).contiguous()
+        chunks = -(-local.numel() // SLOCO_CHUNK)
+        wire += chunks * (k * 14 // 8 + 4)
+    with whole(path) as tmp:
+        save_file(out, str(tmp), metadata=meta)
+    return wire
+
+
+def _sloco_base(theirs: Path, reseed: bool) -> None:
+    """The weights the next interval starts from, as the coordinator served them."""
+    from safetensors.torch import load_file
+
+    _sloco["base"] = {k: v.float() for k, v in load_file(str(theirs)).items()}
+    if reseed:
+        _sloco["err"] = {}
+
+
 def _read_served(theirs: Path) -> dict[str, Any]:
     """What the supervisor wrote beside the weights: their outer step, and
     whether they re-seed this group. Consumed: `{}` when absent or unreadable,
@@ -2604,6 +2692,12 @@ def outer_sync(
             count, size = save_adapter(model, mine, args.model_dir)
         if getattr(args, "sync_codec", "none") == "int8":
             size = _recode(mine, int8=True)
+        elif pretrain and _sloco_density() > 0:
+            sim_bytes = _sloco_upload(mine)
+            if sim_bytes is None:
+                note(f"  outer sync {outer_step}: SparseLoCo has no base yet; sent whole")
+            else:
+                note(f"  outer sync {outer_step}: SparseLoCo would send {sim_bytes} bytes of {size}")
     except Exception as exc:  # noqa: BLE001 - a failed sync must not fail the run
         emit(event="sync_failed", job_id=args.job_id, stage=args.stage_idx,
              outer_step=outer_step, error=f"{type(exc).__name__}: {exc}")
@@ -2644,6 +2738,8 @@ def outer_sync(
     # kept as O4's control arm - O4 is what measures which is better.
     served = _read_served(theirs)
     reseed = bool(served.get("reseed"))
+    if pretrain and _sloco_density() > 0:
+        _sloco_base(theirs, reseed)
     # D35. The group's updates per step for the interval these weights start,
     # set at the close that produced them.
     if "rate" in served:
