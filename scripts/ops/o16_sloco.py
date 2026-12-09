@@ -121,6 +121,8 @@ def inside(args: argparse.Namespace) -> int:
                 # Said either way: int8 is the job's default, and the simulation
                 # runs only on a sync that is not int8.
                 cmd += ["--sync-codec", "int8" if arm == "int8" else "none"]
+                if args.force:
+                    cmd.append("--force")
                 print(f"o16: {arm}, repeat {rep + 1} of {args.repeats}", flush=True)
                 code = subprocess.call(cmd, cwd=REPO)
             finally:
@@ -129,6 +131,10 @@ def inside(args: argparse.Namespace) -> int:
             for r in rows:
                 r["arm"] = arm
                 r["repeat"] = rep
+                if args.force:
+                    # Recorded beside the number, as O1 records comparability.
+                    r["shared_card"] = sw.sh("nvidia-smi", "--query-compute-apps=pid,used_memory",
+                                             "--format=csv,noheader").strip()
                 if arm == "sloco":
                     pairs = sim_bytes(run)
                     r["density"] = args.density
@@ -159,6 +165,8 @@ def main() -> int:
         sw.DATA / "dscp/target/x86_64-unknown-linux-gnu/release/dscp-worker"))
     ap.add_argument("--out", default=str(REPO / "docs/research/o16-results.json"))
     ap.add_argument("--keep-runs", action="store_true")
+    ap.add_argument("--force", action="store_true",
+                    help="share the card with what is already on it; recorded with each run")
     args = ap.parse_args()
     if os.environ.get("DSCP_O16_INSIDE") == "1":
         return inside(args)
