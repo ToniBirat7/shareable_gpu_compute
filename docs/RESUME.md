@@ -35,7 +35,7 @@ Claude's last session was 2026-11-18; Antigravity reconstructed the state and cl
    Left: `JobQueue` (above), and `main.rs`'s agent loop and trainer supervision (about 3,500 lines), the next cut there.
 2. **Build D43** (approved 2026-12-08). Done: D101/D103 dial order (all 12 `netns_pair.py --scenario pipeline` checks pass with it) and D114 (unit-tested; its `netns_chaos.py` scenario, one group's weights withheld, is still to write). D119 retention (`a9144e06`, unit-tested; the live linger repeat is still to run). D100/D111 speed-aware split (`e5a999b2`, unit-tested; a live two-machine run is on the owner's word).
    Still open with the owner: D20 (bfloat16 verification) and the smaller calls in [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) sections 6 to 8.
-3. **Cut 0.12.12** from master once 1 and the approved items of 2 are in, Windows and macOS CI green; publishing is the owner's step. 0.12.11 is not published: it predates the hickory 0.26 advisory fix.
+3. **0.12.12**: versions bumped (`c4dd16d2`, worker 0.12.12, desktop 0.4.12) and notes drafted in `.convo/release-0.12.12-notes.md` (untracked). Left: Windows and macOS CI green on master, then `release-build.yml` and `DSCP_RELEASE_RUN=<id> ./scripts/ops/release.sh v0.12.12` (commit nothing between the dispatch and the final pass); publishing is the owner's step. 0.12.11 is not published: it predates the hickory 0.26 advisory fix.
 4. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
 5. Everything parked below, when node-b or the Mac is back.
 
