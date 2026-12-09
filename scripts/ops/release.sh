@@ -168,6 +168,24 @@ fi
 # The desktop package (D31) rides the same signature when it has been built.
 # It embeds this worker, so build it after this script, copy the .deb into
 # dist/ as dscp-desktop_<v>_amd64.deb, and run this script again.
+#
+# Its worker must be this pass's to the byte. A desktop agent that takes its
+# pool over runs that binary as the coordinator, and a coordinator serves its
+# release to the pool (`release::mirror`) only when SHA256SUMS names it. The
+# dashboard export is reproducible (its build id is the commit), so a rebuild
+# at the same commit is the same binary; a .deb from another commit is not.
+for deb in "$DIST"/dscp-desktop_*.deb; do
+  [ -f "$deb" ] || continue
+  member=$(ar t "$deb" | grep '^data\.tar')
+  case "$member" in
+    *.gz) unpack=(gzip -dc) ;; *.xz) unpack=(xz -dc) ;; *.zst) unpack=(zstd -dc) ;; *) unpack=(cat) ;;
+  esac
+  inner=$(ar p "$deb" "$member" | "${unpack[@]}" | tar -xOf - usr/bin/dscp-worker | sha256sum | cut -d' ' -f1)
+  [ "$inner" = "$(sha256sum "$DIST/$ASSET" | cut -d' ' -f1)" ] || {
+    echo "$(basename "$deb") carries a worker that is not this pass's $ASSET." >&2
+    echo "Rebuild it from this commit: desktop/scripts/sidecar.sh --no-build, then npx tauri build --bundles deb." >&2
+    exit 1; }
+done
 (cd "$DIST" && sha256sum "$ASSET" ${OTHERS[@]+"${OTHERS[@]}"} install.sh install.ps1 $(ls dscp-desktop_* 2>/dev/null) > SHA256SUMS)
 
 # ── sign ─────────────────────────────────────────────────────────────────────

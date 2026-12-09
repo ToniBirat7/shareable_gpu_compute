@@ -1,5 +1,7 @@
 /** @type {import('next').NextConfig} */
 
+import { execFileSync } from "node:child_process";
+
 // Two builds of the same pages.
 //
 // `DSCP_EXPORT=1 next build` writes static files to `out/`, which the
@@ -11,9 +13,23 @@
 // the Dockerfile, proxying `/api/daemon` on to an orchestrator elsewhere.
 const exporting = process.env.DSCP_EXPORT === "1";
 
+// The export's build id is the commit, not Next's random one: the release packs
+// these files into the worker, and `release.sh` exports once per pass, so a
+// random id made the desktop package's worker a different binary from the one
+// SHA256SUMS names, and a desktop agent that took its pool over served no
+// release mirror (4.7). The chunks are already named by their content.
+function commitId() {
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
+}
+
 const nextConfig = exporting
   ? {
       output: "export",
+      generateBuildId: commitId,
       trailingSlash: true,
       env: { NEXT_PUBLIC_DSCP_SAME_ORIGIN: "1" },
     }
