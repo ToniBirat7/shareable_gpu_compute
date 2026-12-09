@@ -50,9 +50,9 @@ from daemon.accounting.credits import (
     estimate_credits,
     meter,
 )
-from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, LeaseError, Ledger
-from daemon.data.schedule import Schedule, Span
-from daemon.evals.evaluator import MicroEvalReport, evaluate_problem
+from daemon.data.leases import DEFAULT_LEASE_TIMEOUT_S, Lease, Ledger
+from daemon.data.schedule import Schedule
+from daemon.evals.evaluator import MicroEvalReport
 from daemon.models import diloco
 from daemon.models.adapter import AdapterError, peft_config
 from daemon.models.diloco import OUTER_MOMENTUM
@@ -64,7 +64,6 @@ from daemon.scheduler.assignments import (
     Assignment,
     assignments_for_plan,
 )
-from daemon.scheduler.failure import NodeHealth
 from daemon.scheduler.progress import JobProgress, StageProgress, clean_event
 from daemon.scheduler.topology import (
     TIER_LAB,
@@ -2135,212 +2134,36 @@ class JobQueue:
         micro_eval: MicroEvalReport | None = None,
         diverged: bool = False,
     ) -> Job:
-        """Record post-training evaluation metrics from a participant worker."""
-        job = self._jobs.get(job_id)
-        if job is None:
-            raise KeyError(f"no job {job_id}")
-        if not job.is_member(node_id):
-            raise NotJobMemberError(f"{node_id} was not a member of job {job_id}")
-        if job.state is not JobState.DONE:
-            raise JobNotDoneError(f"job {job_id} is in state {job.state}, must be done to record eval")
-        if job.evaluator != node_id:
-            # As `report_eval_failure`: any member wrote the job's evaluation,
-            # and could again after the real one (input review, 2026-11-09).
-            raise NotJobMemberError(f"{node_id} is not the designated evaluator for job {job_id}")
-
-        benchmarks = benchmarks or {}
-        accuracy: float | None = None
-        if "micro_eval" in benchmarks and isinstance(benchmarks["micro_eval"], dict):
-            accuracy = benchmarks["micro_eval"].get("accuracy")
-        elif "accuracy" in benchmarks and isinstance(benchmarks["accuracy"], (int, float)):
-            accuracy = float(benchmarks["accuracy"])
-
-        job.eval_loss = eval_loss
-        job.eval_perplexity = perplexity
-        job.eval_accuracy = accuracy
-        job.eval_benchmarks = benchmarks
-        job.evaluator = None
-        job.eval_candidates = []
-
-        prob = evaluate_problem(
-            eval_loss=eval_loss,
-            perplexity=perplexity,
-            micro_eval=micro_eval,
-            diverged=diverged,
-        )
-        if prob:
-            job.problem = {"reason": job.reason, **prob}
-            if prob["code"] not in job.warnings:
-                job.warnings = (*job.warnings, prob["code"])
-
-        self._persist(job)
-        return job
-
-    # ───────────────────────── evaluation runner ─────────────────────────
+        return job_evals.record_eval(self, job_id, node_id, eval_loss=eval_loss, perplexity=perplexity, benchmarks=benchmarks, micro_eval=micro_eval, diverged=diverged)
 
     @guarded
     def evaluators(self) -> set[str]:
-        """Nodes currently acting as post-training evaluators for finished jobs."""
-        out: set[str] = set()
-        for job in self._jobs.values():
-            if job.state is JobState.DONE:
-                self._check_evaluator_health(job)
-                if job.evaluator and not job.eval_benchmarks and not job.eval_unavailable:
-                    out.add(job.evaluator)
-        return out
-
-    @guarded
-    def _select_eval_candidates(self, job: Job) -> list[str]:
-        """Candidate nodes among job members, sorted Tier 1 first, fitting forward memory."""
-        member_nodes = sorted(list(job.progress.stages.keys()))
-        if not member_nodes:
-            return []
-
-        total_eval_bytes = eval_bytes(job)
-
-        eligible: list[tuple[int, str]] = []
-        for nid in member_nodes:
-            rep = self.registry.report(nid)
-            if rep is None:
-                continue
-            if (job.tier1_only or job.dataset_privacy != "public") and rep.tier != 1:
-                continue
-            # Fit by total VRAM: free VRAM right after a job is still the trainer's.
-            total_vram = rep.vram_total_gb if (rep.vram_total_gb and rep.vram_total_gb > 0) else rep.vram_free_gb
-            if total_vram * 1e9 < total_eval_bytes:
-                continue
-            eligible.append((rep.tier, nid))
-
-        eligible.sort(key=lambda x: (x[0], x[1]))
-        return [nid for _, nid in eligible[:2]]
+        return job_evals.evaluators(self)
 
     @guarded
     def _eval_deadline_seconds(self, job: Job, node_id: str) -> float:
-        """Deadline computed from work (items x choices + held-out windows at measured rate with floor)."""
-        from daemon.evals.evaluator import load_micro_eval_questions
-
-        questions = load_micro_eval_questions()
-        benchmark_forwards = sum(len(q.get("choices", ())) for q in questions)
-        work_items = benchmark_forwards + max(1, job.eval_batches)
-        sp = job.progress.stages.get(node_id)
-        step_s = (sp.ms / 1000.0) if (sp is not None and sp.ms > 0) else 0.1
-        forward_s = max(0.01, step_s / 3.0)
-        compute_s = work_items * forward_s * 3.0
-        load_budget_s = 120.0
-        return max(180.0, compute_s + load_budget_s)
+        return job_evals._eval_deadline_seconds(self, job, node_id)
 
     @guarded
     def _init_job_eval(self, job: Job, now: float | None = None) -> None:
-        """Select up to two candidates for post-training evaluation and assign the first."""
-        if job.eval_benchmarks or job.eval_unavailable:
-            return
-        t = time.time() if now is None else now
-        candidates = self._select_eval_candidates(job)
-        if not candidates:
-            job.eval_unavailable = "no machine could finish the evaluation"
-            job.evaluator = None
-            job.eval_candidates = []
-            self._persist(job)
-            return
-
-        job.eval_candidates = candidates
-        job.evaluator = candidates[0]
-        job.evaluator_assigned_at = t
-        job.eval_deadline = t + self._eval_deadline_seconds(job, candidates[0])
-        log.info(
-            "evaluator assigned",
-            job_id=job.job_id,
-            evaluator=job.evaluator,
-            candidates=job.eval_candidates,
-            deadline_s=round(job.eval_deadline - t, 1),
-        )
-        self._persist(job)
+        job_evals._init_job_eval(self, job, now)
 
     @guarded
     def _check_evaluator_health(self, job: Job) -> None:
-        """Check evidence of evaluator failure and advance to the next candidate."""
-        if job.state is not JobState.DONE or not job.evaluator or job.eval_benchmarks or job.eval_unavailable:
-            return
-        t = time.time()
-
-        failed = False
-        reason = ""
-
-        rep = self.registry.report(job.evaluator)
-        if rep is None:
-            failed = True
-            reason = f"{job.evaluator} departed registry"
-        elif self.registry.detector.status(job.evaluator) is NodeHealth.DRAINING:
-            failed = True
-            reason = f"{job.evaluator} heartbeat draining"
-        elif job.eval_deadline > 0 and t > job.eval_deadline:
-            failed = True
-            reason = f"{job.evaluator} exceeded deadline"
-
-        if failed:
-            log.warning("evaluator failed", job_id=job.job_id, node_id=job.evaluator, reason=reason)
-            remaining = [c for c in job.eval_candidates if c != job.evaluator]
-            if remaining:
-                job.eval_candidates = remaining
-                job.evaluator = remaining[0]
-                job.evaluator_assigned_at = t
-                job.eval_deadline = t + self._eval_deadline_seconds(job, remaining[0])
-                log.info("advanced to fallback evaluator", job_id=job.job_id, evaluator=job.evaluator)
-                self._persist(job)
-            else:
-                job.evaluator = None
-                job.eval_candidates = []
-                job.eval_unavailable = "no machine could finish the evaluation"
-                log.warning("all eval candidates failed", job_id=job.job_id)
-                self._persist(job)
+        job_evals._check_evaluator_health(self, job)
 
     @guarded
     def report_eval_failure(self, job_id: str, node_id: str, reason: str) -> Job:
-        """Worker reported an evaluation failure; advance to next candidate or mark unavailable."""
-        job = self._jobs.get(job_id)
-        if job is None:
-            raise KeyError(job_id)
-        if job.state is not JobState.DONE:
-            raise JobNotDoneError(f"job {job_id} is in state {job.state.value}, not done")
-        if job.evaluator != node_id:
-            raise NotJobMemberError(f"{node_id} is not the designated evaluator for job {job_id}")
-
-        log.warning("evaluator reported failure", job_id=job.job_id, node_id=node_id, reason=reason)
-        remaining = [c for c in job.eval_candidates if c != node_id]
-        t = time.time()
-        if remaining:
-            job.eval_candidates = remaining
-            job.evaluator = remaining[0]
-            job.evaluator_assigned_at = t
-            job.eval_deadline = t + self._eval_deadline_seconds(job, remaining[0])
-            log.info("advanced to fallback evaluator", job_id=job.job_id, evaluator=job.evaluator)
-            self._persist(job)
-        else:
-            job.evaluator = None
-            job.eval_candidates = []
-            job.eval_unavailable = "no machine could finish the evaluation"
-            log.warning("all eval candidates failed", job_id=job.job_id)
-            self._persist(job)
-        return job
+        return job_evals.report_eval_failure(self, job_id, node_id, reason)
 
     @guarded
     def eval_unavailable(self, job: Job, why: str) -> None:
-        """No machine can evaluate `job`, and `why`. Under the lock and through
-        `_persist`, which the route that found out did by hand outside it (D19)."""
-        job.evaluator = None
-        job.eval_candidates = []
-        job.eval_unavailable = why
-        self._persist(job)
+        job_evals.eval_unavailable(self, job, why)
 
     @guarded
     def eval_assignment_for(self, node_id: str) -> Job | None:
-        """The job for which node_id is currently the designated evaluator."""
-        for job in reversed(list(self._jobs.values())):
-            if job.state is JobState.DONE:
-                self._check_evaluator_health(job)
-                if job.evaluator == node_id and not job.eval_benchmarks and not job.eval_unavailable:
-                    return job
-        return None
+        return job_evals.eval_assignment_for(self, node_id)
+
 
     # ───────────────────────── lookup ─────────────────────────
 
@@ -2829,540 +2652,64 @@ class JobQueue:
         self, job: Job, *, skip_steps: int = SPIKE_SKIP_STEPS,
         max_rollbacks: int = MAX_ROLLBACKS,
     ) -> list[dict[str, Any]]:
-        """Rewind any group that reported a spike. Returns what was done.
-
-        This is PaLM's mitigation, which is the only one with a published
-        rationale: rewind to a checkpoint from before the spike and skip the
-        batches around it. The rationale is the part worth keeping - they found
-        that **re-running the same batches from a different, earlier checkpoint
-        did not spike**, so a spike is a property of *(this data, this parameter
-        state)* rather than of the data. The rewind is what fixes it; the skip is
-        insurance against the same pair recurring immediately.
-
-        Per group, because one group diverging is not a reason to rewind groups
-        that are converging. Groups meet only at the outer sync, so a rolled-back
-        group rejoins the others there.
-
-        **Refuses without a checkpoint.** Rewinding to step -1 is not a rollback,
-        it is restarting the run, and doing that silently under the name
-        "rollback" would throw away every step a healthy job had taken. A job
-        that spikes before its first checkpoint gets an unresolved spike and the
-        dispatcher's ordinary failure path, which is the honest answer.
-        """
-        done: list[dict[str, Any]] = []
-        for group_id in sorted({s.group_id for s in job.progress.stages.values()}):
-            spikes = job.progress.unhandled_spikes(group_id)
-            if not spikes:
-                continue
-            seen = job.group_rollbacks.get(group_id, 0)
-            if seen >= max_rollbacks:
-                # Not silently: a group that has rewound this many times is
-                # diverging, and pretending otherwise burns the whole budget on
-                # the same step.
-                log.error(
-                    "group has rolled back too often; leaving it to fail",
-                    job_id=job.job_id, group=group_id, rollbacks=seen,
-                    at_step=spikes[-1].step,
-                )
-                continue
-            # **Before the spike, and this is the whole of the mitigation.**
-            # `checkpoint_step(job)` alone returns the *latest* checkpoint, and
-            # checkpoints land on their own schedule - so the newest one is
-            # routinely *after* the step that spiked. Rewinding to it puts the
-            # group back into the weights that spiked, which it then re-detects
-            # immediately, and the loop runs until `max_rollbacks` is spent
-            # going nowhere.
-            #
-            # Measured: `group 0 rewound to step 119 after a loss spike at 101`.
-            # It rewound forwards. PaLM's rationale - that re-running the same
-            # batches from an **earlier** checkpoint does not spike - is exactly
-            # the part that stops being true.
-            # Before the *first* spike seen, not the newest: a checkpoint
-            # between them holds weights that already took a bad update.
-            #
-            # And this group's own: the best over every group was another's
-            # further on, which this one's shards cannot make, and the rewind
-            # was refused on every pass (review, 2026-11-08).
-            first = min(s.step for s in spikes)
-            checkpoint = self._group_resume_point(job, group_id, before=first)
-            if checkpoint < 0:
-                log.error(
-                    "loss spike with no checkpoint before it to rewind to",
-                    job_id=job.job_id, group=group_id, at_step=spikes[-1].step,
-                    reason=spikes[-1].reason,
-                    latest=self.checkpoint_step(job),
-                )
-                continue
-
-            # The weights at `checkpoint` have to be what a rewound stage is
-            # served; recording the step alone rewound nothing (2026-09-28).
-            if not self.freeze_for_rollback(job, group_id, checkpoint):
-                log.error(
-                    "loss spike: cannot serve the checkpoint before it",
-                    job_id=job.job_id, group=group_id, at_step=spikes[-1].step,
-                    checkpoint=checkpoint,
-                )
-                continue
-
-            job.group_resume[group_id] = checkpoint
-            job.group_spiked_at[group_id] = spikes[-1].step
-            job.progress.handle_spikes(group_id)
-            # The shards from the rewind on are the future it abandons. Left,
-            # a later freeze made a model of the spiked weights, or of one
-            # stage's replay beside another's old run (review, 2026-11-08).
-            if self.store is not None:
-                for n in self.groups(job).get(group_id) or []:
-                    self.store.drop_shards_from(job.job_id, n, checkpoint)
-            job.group_rollbacks[group_id] = seen + 1
-            job.group_skip[group_id] = job.group_skip.get(group_id, 0) + skip_steps
-            record = {
-                "group": group_id, "rewound_to": checkpoint,
-                "spike_step": spikes[-1].step, "reason": spikes[-1].reason,
-                "skip_steps": skip_steps, "rollbacks": seen + 1,
-            }
-            done.append(record)
-            log.warning("rolling back a spiked group", job_id=job.job_id, **record)
-            audit().warning(
-                "loss spike rollback", job_id=job.job_id, **record,
-            )
-            # The whole skip the trainer is told, not this rollback's part of
-            # it: a second rollback recorded half of what was stepped past
-            # (review, 2026-11-08).
-            self._skip_windows(job, group_id, checkpoint, job.group_skip[group_id])
-        if done:
-            self._persist(job)
-        return done
-
-    @guarded
-    def _skip_windows(
-        self, job: Job, group_id: int, resume_step: int, skip_steps: int
-    ) -> None:
-        """Retire the positions the rewound group will step past.
-
-        Bookkeeping, not control: the worker skips because its assignment says
-        `skip_steps`, and this records *which windows* that was so the run stays
-        replayable. Without it the corpus accounting quietly disagrees with what
-        was trained, and D14's whole point is that "verified" means the
-        arithmetic was checked rather than assumed.
-
-        Silent when the corpus is unknown - a stage-0 worker reports its size in
-        the `corpus` event, and a spike before that event has nothing to record
-        against.
-        """
-        if job.corpus_windows <= 0:
-            return
-        sched = self._schedules.get(job.job_id)
-        if sched is None:
-            sched = Schedule(count=job.corpus_windows, seed=job.corpus_seed)
-            self._schedules[job.job_id] = sched
-        per_step = max(1, job.microbatches * job.batch)
-        led = self.ledger_for(job)
-        held = [x for x in led.outstanding.values() if x.group_id == group_id] if led else []
-        if held:
-            # Leased (D25), the trainer reads its lease from where the resume
-            # falls in it and skips no further than its end (T6b).
-            into = (
-                rates.updates_before(max(0, resume_step) % job.sync_every,
-                                     job.group_rates.get(group_id, 1.0)) * per_step
-                if job.sync_every > 0 else max(0, resume_step) * per_step
-            )
-            lo = min(held[0].end, held[0].read_from + into)
-            hi = min(held[0].end, lo + skip_steps * per_step)
-        else:
-            lo = max(0, resume_step) * per_step
-            hi = min(job.corpus_windows, lo + skip_steps * per_step)
-        if hi <= lo:
-            return
-        sched.skip(Span(lo, hi))
-        log.info(
-            "retired windows after a rollback",
-            job_id=job.job_id, group=group_id, positions=[lo, hi],
-            retired=sched.done(),
-        )
+        return rollback.rollback_spiked_groups(self, job, skip_steps=skip_steps, max_rollbacks=max_rollbacks)
 
     @guarded
     def _serve_rewind(self, job: Job, a: Assignment) -> None:
-        """A rewound stage asking again is the restart `restart_at` asked for.
-
-        `restart_at` reads "past the resume point" from the stage's last step,
-        and nothing moved that step back: the relaunched trainer's first report
-        still found the pre-rollback step, was told to restart, and was stopped
-        before it trained. The pilot's job did that seven times a spike
-        (2026-11-03), and its steps from the resume point up to the old one were
-        dropped as resends. So the stage's step goes back to just before the
-        resume point here, and once every stage of the group has been handed the
-        rewound start the group's resume point is spent: left in place, the
-        stage would be told to restart again as soon as it trained past it, and
-        a later death would rejoin at the rewind instead of what it can fetch.
-        """
-        resume = job.group_resume.get(a.group_id, -1)
-        if resume < 0 or a.group_id not in job.group_spiked_at or a.resume_step != resume:
-            return
-        sp = job.progress.stages.get(a.node_id)
-        if sp is not None and sp.step >= resume:
-            sp.step = resume - 1
-            sp.state = "assigned"
-        # Anything its old trainer sent between the rollback and now is the
-        # abandoned run too; from here what it sends is the replay.
-        if self.store is not None:
-            self.store.drop_shards_from(job.job_id, a.node_id, resume)
-        group = [s for s in job.progress.stages.values() if s.group_id == a.group_id]
-        if all(s.step < resume for s in group):
-            job.group_resume.pop(a.group_id, None)
-        self._persist(job, progress=True)
+        rollback._serve_rewind(self, job, a)
 
     @guarded
     def restart_at(self, job: Job, node_id: str) -> int:
-        """The step this node's group must restart from, or -1.
+        return rollback.restart_at(self, job, node_id)
 
-        Derived rather than stored, and self-clearing. A group is waiting to
-        restart when it has been rewound and is still reporting steps past the
-        point it was rewound to; once it comes back and reports from there, the
-        condition is false on its own. A stored flag would need clearing, and the
-        clear would be the thing that goes wrong.
-
-        This travels back on the progress response, which is the channel `cancel`
-        already uses and for the same reason: a stage that is training is not
-        polling for assignments - its supervisor is blocked reading the trainer's
-        stdout - so there is nowhere to push to. It *is* posting progress every
-        couple of seconds.
-        """
-        sp = job.progress.stages.get(node_id)
-        if sp is None or sp.group_id not in job.group_spiked_at:
-            return -1
-        resume = job.group_resume.get(sp.group_id, -1)
-        if resume < 0 or sp.step <= resume:
-            return -1
-        return resume
 
     @guarded
     def name_corpus(self, job_id: str, name: str) -> None:
-        """The corpus file a job reads, from whatever learnt it first: a stage's
-        report, a machine sending it, this coordinator building it. What a
-        private job's corpus is refused to a Tier 2 machine by (D12)."""
-        job = self._jobs.get(job_id)
-        if job is not None:
-            self._name_corpus(job, name)
-
-    @guarded
-    def _name_corpus(self, job: Job, name: str) -> None:
-        if name and not job.corpus_name:
-            job.corpus_name = name
-            self._persist(job)
-
-    @guarded
-    def _pin_dataset(self, job: Job, revision: str) -> None:
-        """Pin a Hub dataset that names no commit to the first one a stage built
-        from, so a group that builds later builds the same windows (T27). A
-        submitter's own revision is never rewritten, and a second commit, from a
-        build that raced the first, does not move the pin."""
-        if not revision or not job.dataset:
-            return
-        spec = json.loads(job.dataset)
-        if not str(spec.get("source", "")).startswith("hf:"):
-            return
-        if spec.get("revision"):
-            if spec["revision"] != revision:
-                log.error("a stage built the corpus from another commit",
-                          job_id=job.job_id, pinned=spec["revision"], got=revision)
-            return
-        spec["revision"] = revision
-        job.dataset = json.dumps(spec)
-        log.info("dataset pinned to the commit its corpus was built from",
-                 job_id=job.job_id, source=spec["source"], revision=revision)
-        self._persist(job)
+        job_data.name_corpus(self, job_id, name)
 
     @guarded
     def note_corpus(self, job: Job, event: dict[str, Any]) -> None:
-        """Record what a stage-0 worker said the corpus is.
-
-        The orchestrator cannot compute this: the window count depends on the
-        tokeniser, which lives in the runtime. Taking it from the worker is the
-        same shape as taking free VRAM from a heartbeat.
-        """
-        self._name_corpus(job, str(event.get("corpus") or ""))
-        self._pin_dataset(job, str(event.get("revision") or ""))
-        windows = int(event.get("windows", 0) or 0)
-        if windows <= 0:
-            return
-        if job.corpus_windows and job.corpus_windows != windows:
-            # Two stage-0 workers disagreeing means two different corpora, which
-            # makes every position mean two things. Loud, and the first one wins.
-            log.error(
-                "stages disagree about the corpus size",
-                job_id=job.job_id, had=job.corpus_windows, got=windows,
-            )
-            return
-        job.corpus_windows = windows
-        job.corpus_seed = int(event.get("seed", 0) or 0)
+        job_data.note_corpus(self, job, event)
 
     @guarded
     def _carve_unleased(self, job: Job, node_id: str, event: dict[str, Any]) -> None:
-        """Keep the ledger off what a group is reading with no lease (T28).
-
-        The group that builds the corpus starts before its size is known and
-        reads one interval from where `groups` puts it; its `corpus` event
-        says where. Without this the ledger handed that interval to a group
-        again later in the pass.
-        """
-        span = event.get("span")
-        gid = self.group_of(job, node_id)
-        led = self.ledger_for(job)
-        if event.get("leased", True) or gid is None or led is None:
-            return
-        try:
-            lo, hi = int(span[0]), int(span[1])  # type: ignore[index]
-            epoch = int(event.get("span_epoch", 0) or 0)
-            offset = int(event.get("resume_offset", 0) or 0)
-        except (TypeError, ValueError, IndexError):
-            return
-        if not 0 <= lo < hi <= led.total:
-            return
-        start = lo + offset % (hi - lo)
-        end = min(hi, start + self.interval_windows(job, gid))
-        led.carve(epoch, start, end)
-        self._save_ledger(job, led)
-        log.info("corpus positions read with no lease kept off the ledger",
-                 job_id=job.job_id, group_id=gid, span=[start, end], epoch=epoch)
+        job_data._carve_unleased(self, job, node_id, event)
 
     @guarded
     def interval_windows(self, job: Job, group_id: int | None = None) -> int:
-        """How many positions a group is leased at a time.
-
-        One outer-sync interval, because that is exactly when membership is
-        allowed to change (D17) and therefore the only moment a span can be
-        replaced without restarting a trainer. A job with no outer sync has no
-        such moment, so it leases the whole run at once and behaves as it always
-        did.
-
-        **Exactly what an interval consumes, never more.** This was generous by
-        25% at first, to absorb the held-out windows a stage steps over. That
-        was harmless while a lease was only ever issued, and became a silent gap
-        the moment renewal started marking the outgoing lease `complete`: the
-        surplus is positions the ledger records as trained that nobody read, and
-        a hole is the one thing this ledger exists to prevent. A duplicate costs
-        compute and shows up in a number; a hole is silent and permanent.
-
-        Running short is the safe direction. A stage that reaches the end of its
-        span wraps inside it, so held-out windows cost it a few re-read
-        positions rather than leaving anything unread - which is the same trade
-        D25 already makes on a range reclaimed from a departure.
-        """
-        per_step = max(1, job.microbatches * job.batch)
-        if job.sync_every > 0:
-            # D35: a group at rate `r` reads `r` steps' worth of batches a step.
-            rate = job.group_rates.get(group_id, 1.0) if group_id is not None else 1.0
-            steps = rates.updates_in_interval(job.sync_every, rate)
-        else:
-            steps = job.steps
-        return max(per_step, per_step * max(1, steps))
+        return job_data.interval_windows(self, job, group_id)
 
     @guarded
     def ledger_for(self, job: Job) -> Ledger | None:
-        """This job's ledger, or None while the corpus size is still unknown.
-
-        None is the ordinary state until a stage-0 worker reports its `corpus`
-        event: the window count depends on the tokeniser and only a worker has
-        one. Every caller treats it as "no lease yet", and a trainer with no
-        lease derives its span from `groups` exactly as it always did.
-        """
-        if job.corpus_windows <= 0:
-            return None
-        led = self._ledgers.get(job.job_id)
-        if led is None:
-            if job.ledger:
-                try:
-                    led = Ledger.from_json(json.loads(job.ledger))
-                except (KeyError, ValueError, TypeError) as exc:
-                    log.error(
-                        "stored ledger could not be read; starting a new one",
-                        job_id=job.job_id, why=f"{type(exc).__name__}: {exc}",
-                    )
-                    led = None
-            if led is None:
-                led = Ledger(total=job.corpus_windows)
-            self._ledgers[job.job_id] = led
-        return led
+        return job_data.ledger_for(self, job)
 
     @guarded
     def _forget_skip(self, job: Job, group_id: int) -> None:
-        """Drop a group's rollback skip as its lease goes (T6b).
-
-        Leased, the skip is an offset into the lease it was set in, and it was
-        never cleared: every later resume of the group, a morning's wake or a
-        recovery hours on, stepped past the head of whatever lease it then
-        held. Unleased, positions are the run's own and the skip stays.
-        """
-        if job.group_skip.pop(group_id, None) is not None:
-            self._persist(job)
+        job_data._forget_skip(self, job, group_id)
 
     @guarded
     def lease_for(
         self, job: Job, group_id: int, node_id: str, at: float | None = None,
         start_step: int = -1,
     ) -> Lease | None:
-        """This group's current range of positions, issuing one if it has none.
-
-        Idempotent on purpose: every stage of a group asks, and they must all be
-        told the same span. `Ledger.issue` refuses a second live lease per
-        group, so the check has to be here rather than being left to fail.
-        """
-        led = self.ledger_for(job)
-        if led is None:
-            return None
-        held = [x for x in led.outstanding.values() if x.group_id == group_id]
-        if held:
-            return held[0]
-        # Issued mid-interval, at a resume: the trainer reads its lease from
-        # the resume's offset in (`into_lease`), so it holds only what the
-        # interval has left and is handed out as starting that far earlier.
-        # Issued whole, its head was marked trained and nobody read it
-        # (review, 2026-11-08).
-        lead = 0
-        if job.sync_every > 0 and start_step > 0 and start_step % job.sync_every:
-            lead = rates.updates_before(
-                start_step % job.sync_every, job.group_rates.get(group_id, 1.0),
-            ) * max(1, job.microbatches * job.batch)
-        try:
-            lease = led.issue(
-                job.job_id, group_id, node_id, self.interval_windows(job, group_id),
-                time.time() if at is None else at, lead=lead,
-            )
-        except LeaseError as exc:
-            log.error(
-                "could not lease corpus positions",
-                job_id=job.job_id, group_id=group_id, why=str(exc),
-            )
-            return None
-        self._save_ledger(job, led)
-        log.info(
-            "corpus positions leased",
-            job_id=job.job_id, group_id=group_id, node_id=node_id,
-            span=[lease.start, lease.end], epoch=lease.epoch,
-            of=led.total, issued=led.issued_positions(),
-        )
-        return lease
+        return job_data.lease_for(self, job, group_id, node_id, at, start_step)
 
     @guarded
     def release_lease(self, job: Job, group_id: int) -> list[Lease]:
-        """Give a departing group's positions back, whole.
-
-        Whole because tracking progress inside a lease needs the holder to
-        report it, and the holder is the thing that stopped reporting. Duplicate
-        over gap, which is D25's trade.
-        """
-        led = self.ledger_for(job)
-        if led is None:
-            return []
-        released = led.release_group(group_id)
-        if released:
-            self._forget_skip(job, group_id)
-            self._save_ledger(job, led)
-            log.info(
-                "corpus positions returned",
-                job_id=job.job_id, group_id=group_id,
-                spans=[[x.start, x.end] for x in released],
-            )
-        return released
+        return job_data.release_lease(self, job, group_id)
 
     @guarded
     def reclaim_leases(
         self, job: Job, at: float | None = None, timeout: float = DEFAULT_LEASE_TIMEOUT_S
     ) -> list[Lease]:
-        """Take back every lease whose holder has been silent too long (D25).
-
-        Reclaimed positions are returned to the free list and will be re-issued
-        before the cursor advances, preventing gaps in corpus coverage.
-
-        Two kinds, on the wall clock the leases are stamped on (T11: the
-        dispatcher passed its monotonic one, and nothing was ever taken back):
-
-        - a lease of a group no stage of this plan belongs to. A wake to fewer
-          groups left the vanished group's span out for good, a hole of one
-          interval in the corpus at every such morning;
-        - a lease older than `timeout` whose every stage has been silent that
-          long. Of the silence, not of the lease's age, as the ledger says: an
-          interval longer than fifteen minutes is ordinary for a 1B model, and
-          its span taken back mid-interval is read twice.
-        """
-        led = self.ledger_for(job)
-        if led is None:
-            return []
-        now = at if at is not None else time.time()
-        heard: dict[int, float] = {}
-        for s in job.progress.stages.values():
-            heard[s.group_id] = max(heard.get(s.group_id, 0.0), s.heard_at)
-        reclaimed = [
-            lease for lease in list(led.outstanding.values())
-            if lease.group_id not in heard
-            or (now - lease.issued_at > timeout and now - heard[lease.group_id] > timeout)
-        ]
-        for lease in reclaimed:
-            led.release(lease)
-            self._forget_skip(job, lease.group_id)
-        if not reclaimed:
-            return []
-        self._save_ledger(job, led)
-        log.warning(
-            "reclaimed expired corpus leases",
-            job_id=job.job_id, count=len(reclaimed),
-            reclaimed=[
-                {"group": ls.group_id, "span": [ls.start, ls.end], "epoch": ls.epoch}
-                for ls in reclaimed
-            ],
-        )
-        return reclaimed
+        return job_data.reclaim_leases(self, job, at, timeout)
 
     @guarded
     def renew_leases_for_completed_groups(
         self, job: Job, completed_groups: list[int], at: float | None = None,
     ) -> list[Lease]:
-        """Complete expired interval leases and issue fresh contiguous spans (D25)."""
-        led = self.ledger_for(job)
-        if led is None:
-            return []
-        now = time.time() if at is None else at
+        return job_data.renew_leases_for_completed_groups(self, job, completed_groups, at)
 
-        new_leases = []
-        for gid in completed_groups:
-            interval = self.interval_windows(job, gid)
-            held = [ls for ls in led.outstanding.values() if ls.group_id == gid]
-            # A group that missed a boundary had its lease released, so it holds
-            # nothing to copy a holder from. Ask the plan instead: `""` reads in
-            # the ledger and in every log line as a lease nobody holds, which is
-            # the one thing a ledger exists to make impossible to believe.
-            node_id = held[0].node_id if held else self._stage_node(job, gid)
-            # A rollback's skip is counted in the lease it was set in (T6b): in
-            # the next one it would step past windows nobody spiked on.
-            self._forget_skip(job, gid)
-            for old_lease in held:
-                try:
-                    led.complete(old_lease)
-                except LeaseError as exc:
-                    log.warning(
-                        "failed to complete lease",
-                        job_id=job.job_id, group_id=gid, why=str(exc),
-                    )
-            try:
-                lease = led.issue(job.job_id, gid, node_id, interval, at=now)
-                new_leases.append(lease)
-            except LeaseError as exc:
-                log.error(
-                    "failed to renew corpus lease",
-                    job_id=job.job_id, group_id=gid, why=str(exc),
-                )
-
-        if new_leases:
-            self._save_ledger(job, led)
-            log.info(
-                "renewed corpus leases at outer-sync boundary",
-                job_id=job.job_id, count=len(new_leases),
-                renewed=[
-                    {"group": ls.group_id, "span": [ls.start, ls.end], "epoch": ls.epoch}
-                    for ls in new_leases
-                ],
-            )
-        return new_leases
 
     @guarded
     def _retune_rates(self, job: Job, groups: list[int], now: float) -> None:
@@ -3751,406 +3098,45 @@ class JobQueue:
 
     @guarded
     def healthy_groups(self, job: Job, broken: set[str]) -> list[int]:
-        """Groups with no broken stage in them, and not already excused.
-
-        A group is whole or it is nothing: it holds a contiguous pipeline, so
-        one dead stage in the middle stops the group as surely as all of them.
-
-        An excused group is still in the plan until an outer close drops it,
-        and it is not training. Counted here, it let the last group standing
-        be excused on the strength of ones that had already gone, and a job
-        with nobody in it waited for the stall clock (the 2026-10-01
-        rehearsal).
-        """
-        out = []
-        for group_id, nodes in self.groups(job).items():
-            if group_id not in job.excused_groups and not set(nodes) & broken:
-                out.append(group_id)
-        return out
+        return regroup.healthy_groups(self, job, broken)
 
     @guarded
     def replan_group(
         self, job: Job, group_id: int, *, avoid: set[str] | None = None,
         resume_step: int = -1, now: float | None = None,
     ) -> tuple[bool, str]:
-        """Put one group back on new machines, leaving the others alone.
-
-        Returns `(replaced, why)`. The job's plan, progress and assignments are
-        updated for this group only; every other group keeps the machines,
-        layer split and stage ordering it already had, so nothing that is
-        currently training is disturbed.
-
-        The replacement is free to have a **different number of stages and a
-        different layer split** from the group it replaces, and that is not a
-        loophole - it is what lets a group come back on whatever is spare rather
-        than only on machines shaped like the ones that died. Nothing downstream
-        cares: groups meet only at the outer sync, and `diloco.average` keys on
-        the parameter name, so two groups that split the model differently
-        average correctly. This is the payoff for that decision.
-        """
-        if job.plan is None:
-            return False, "the job has no plan to replace a group in"
-        if not any(g.group_id == group_id for g in job.plan.groups):
-            return False, f"group {group_id} is not in this job"
-
-        avoid = set(avoid or ()) | self.evaluators()
-        # Machines the other groups are using. They are still training and must
-        # not be taken, whatever the solver would prefer; nor what other jobs
-        # hold (BACKLOG D25).
-        elsewhere = {
-            node
-            for g in job.plan.groups if g.group_id != group_id
-            for node in (s.node_id for s in g.stages)
-        } | set(self._held_elsewhere(job))
-        candidates = [
-            p for p in credit_own_footprint(job, self.registry.dispatchable_peers(now))
-            if p.node_id not in elsewhere and p.node_id not in avoid
-        ]
-        if not candidates:
-            return False, "nothing is left that is not already in this job"
-
-        try:
-            one, _ = self._fast_enough(job, candidates, lambda some: solve(
-                some,
-                self.registry.links(),
-                job.profile,
-                ports=self.registry.ports(),
-                # Group 0 keeps the submitter's pin when it is the one replaced
-                # (D12); a replacement planned without it dropped the pin.
-                submitter_id=job.submitter_id if group_id == 0 else None,
-                pinned_first_k=job.pinned_first_k if group_id == 0 else 0,
-                seq_len=job.seq_len,
-                max_groups=1,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                # D21. A full-weight stage pays for gradients and
-                # optimiser state; a LoRA stage does not. Passed at
-                # every call site rather than three of them, because
-                # `batch` reached three and the shrunken-pool fallback
-                # went on sizing against weights alone - the 42%
-                # undercount, on the one branch least able to absorb it.
-                mode=job.mode,
-                optimizer=job.optimizer,
-            ), keep_slow=False)
-        except TopologyError as exc:
-            return False, f"no replacement group fits: {exc}"
-        if not one.groups:
-            return False, "the solver returned no group"
-
-        before = {s.node_id for g in job.plan.groups if g.group_id == group_id
-                  for s in g.stages}
-        replacement = dataclasses.replace(one.groups[0], group_id=group_id)
-        after = {s.node_id for s in replacement.stages}
-        if after == before:
-            # The same machines, including whichever one just died. Restarting
-            # onto them would lose the interval since the last sync again, and
-            # again.
-            return False, "the solver returned the same machines"
-
-        # Before the plan moves: `before`'s stage rows and layer ranges are the
-        # only basis D14 has for what these machines ran, and both are about to
-        # be replaced.
-        self.settle_departed(job, before, at=now)
-        job.plan = dataclasses.replace(
-            job.plan,
-            groups=tuple(
-                replacement if g.group_id == group_id else g for g in job.plan.groups
-            ),
-        )
-        # Only this group's stage rows. The others are mid-run and their step
-        # counts, losses and credit basis are live data.
-        for node in before:
-            job.progress.stages.pop(node, None)
-        for i, stage in enumerate(replacement.stages):
-            job.progress.track(stage.node_id, group_id, i)
-        job.progress.relaunched |= set(before) & {s.node_id for s in replacement.stages}
-        # And out of the store, as `drop_group` does: a restart brought a
-        # replaced stage back, to be paid again and to count in its old
-        # group's median (review, 2026-11-08).
-        if self.store is not None:
-            self.store.delete_stages(job.job_id, sorted(set(before) - set(after)))
-
-        job.group_resume[group_id] = resume_step
-        # The old group's rollback skip is no offset for its replacement, which
-        # reads the lease from the boundary (review, 2026-11-08).
-        self._forget_skip(job, group_id)
-        job.group_restarts[group_id] = job.group_restarts.get(group_id, 0) + 1
-        # Its shards belong to a stage set that no longer exists and to a layer
-        # split that may have moved. The other groups' shards are untouched,
-        # which is the whole point.
-        self.clear_group_shards(job, before)
-        self._persist(job, progress=True)
-        return True, (
-            f"group {group_id} replaced {', '.join(sorted(before))} with "
-            f"{', '.join(sorted(after))}"
-        )
+        return regroup.replan_group(self, job, group_id, avoid=avoid, resume_step=resume_step, now=now)
 
     @guarded
     def clear_group_shards(self, job: Job, nodes: set[str]) -> None:
-        """Drop the adapter and sync shards of machines leaving a job.
-
-        Scoped to the nodes given, unlike `clear_shards`. The surviving groups'
-        shards are the thing that makes an outer sync possible while one group
-        is being replaced, so clearing all of them would turn a group failure
-        into a job-wide loss of exactly the state #32 exists to preserve.
-        """
-        if self.store is None:
-            return
-        for node in nodes:
-            self.store.drop_adapter(job.job_id, node)
+        regroup.clear_group_shards(self, job, nodes)
 
     @guarded
     def try_admit_group(self, job: Job, now: float | None = None) -> tuple[bool, str]:
-        """Admit a new data-parallel group to a running job at an outer-sync boundary (D17).
-
-        Zero mid-step disruption: existing groups keep training undisturbed.
-        The new group is assigned the current global weights and issued a fresh lease
-        from the Ledger.
-        """
-        if job.plan is None:
-            return False, "the job has no plan"
-        if job.state is not JobState.RUNNING:
-            return False, f"job is {job.state.value}, not running"
-        if job.sync_every <= 0:
-            return False, "job has no outer sync"
-        led = self.ledger_for(job)
-        if led is None:
-            return False, "job has no lease ledger"
-        # A group admitted where the run ends has nothing to train: it takes one
-        # microbatch, reports done, misses every sync after, and is dropped. On
-        # 2026-10-29 one was admitted at step 220 of a 200-step run, and again
-        # at 260.
-        if job.steps > 0 and self.sync_step(job) * job.sync_every >= job.steps:
-            return False, "the run ends at this boundary"
-
-        in_use = {
-            s.node_id
-            for g in job.plan.groups
-            for s in g.stages
-        }
-        # **`None`, not `now`.** Two clocks, and neither mentions the other:
-        # `now` here is `accept_sync`'s `time.time()`, because a lease is stamped
-        # in wall time, while the registry runs entirely on `time.monotonic()`.
-        # Handing it a wall-clock reading made every heartbeat look about fifty
-        # years old, so phi saturated, every node read as draining, and
-        # `dispatchable_peers` returned nothing. Admission could never fire and
-        # said only "no spare machines".
-        #
-        # It passed every unit test, because a test picks one number - 420.0 -
-        # and uses it for the heartbeats and the lease alike, so the two clocks
-        # agree in a test and disagree everywhere else. Found on hardware with
-        # three idle machines and `G` stuck at 2.
-        # Nor an evaluator, nor a machine another job holds (BACKLOG D25).
-        taken = in_use | self.evaluators() | set(self._held_elsewhere(job))
-        candidates = [
-            p for p in credit_own_footprint(job, self.registry.dispatchable_peers())
-            if p.node_id not in taken
-        ]
-        if not candidates:
-            return False, "no spare machines"
-
-        try:
-            one, _ = self._fast_enough(job, candidates, lambda some: solve(
-                some,
-                self.registry.links(),
-                job.profile,
-                ports=self.registry.ports(),
-                seq_len=job.seq_len,
-                max_groups=1,
-                batch=job.batch,
-                microbatches=job.microbatches,
-                recompute=job.recompute,
-                loss_chunk=job.loss_chunk,
-                tier1_only=job.tier1_only,
-                mode=job.mode,
-                optimizer=job.optimizer,
-            ), keep_slow=False)
-        except TopologyError as exc:
-            return False, f"no new group fits: {exc}"
-
-        if not one.groups:
-            return False, "the solver returned no group"
-
-        new_gid = max(g.group_id for g in job.plan.groups) + 1
-        new_group = dataclasses.replace(one.groups[0], group_id=new_gid)
-
-        job.plan = dataclasses.replace(
-            job.plan,
-            groups=tuple(list(job.plan.groups) + [new_group]),
-        )
-        obsolete_warning = job.plan.tier1_group_limit_warning
-        if obsolete_warning is not None:
-            job.plan = dataclasses.replace(
-                job.plan,
-                warnings=tuple(w for w in job.plan.warnings if w != obsolete_warning),
-                tier1_group_limit_warning=None,
-            )
-            job.warnings = tuple(w for w in job.warnings if w != obsolete_warning)
-
-        for i, stage in enumerate(new_group.stages):
-            job.progress.track(stage.node_id, new_gid, i)
-
-        resume_step = self.sync_step(job) * job.sync_every
-        job.group_resume[new_gid] = resume_step
-
-        first_node = new_group.stages[0].node_id
-        lease = self.lease_for(job, new_gid, first_node, at=now)
-
-        self._persist(job, progress=True)
-        log.info(
-            "admitted new group to running job",
-            job_id=job.job_id, group_id=new_gid,
-            stages=[s.node_id for s in new_group.stages],
-            total_groups=len(job.plan.groups),
-            resume_step=resume_step,
-            lease=lease.as_json() if lease else None,
-        )
-        audit().info(
-            "group admitted",
-            job_id=job.job_id, group_id=new_gid,
-            num_groups=len(job.plan.groups),
-            stages=[s.node_id for s in new_group.stages],
-            resume_step=resume_step,
-        )
-        return True, f"admitted group {new_gid} with {len(new_group.stages)} stages"
+        return regroup.try_admit_group(self, job, now)
 
     @guarded
     def _rest_done(self, job: Job) -> bool:
-        """Every stage done, not counting groups already excused.
-
-        An excused group is dropped at the next outer close, and a group lost
-        in a job's last interval has none: its stages stayed "running" forever,
-        the job could not complete, and the stall clock restarted a job whose
-        every other group had finished (the 2026-09-30 cable-pull drill).
-        """
-        rest = [s for s in job.progress.stages.values()
-                if s.group_id not in job.excused_groups]
-        return bool(rest) and all(s.state == "done" for s in rest)
+        return regroup._rest_done(self, job)
 
     @guarded
     def _complete(self, job: Job) -> None:
-        """Mark the job done, dropping (and paying) any group excused on the way."""
-        gone = sorted(g for g in job.excused_groups
-                      if any(s.group_id == g for s in job.progress.stages.values()))
-        for g in gone:
-            self.drop_group(job, g, why="it was excused and the job finished without it")
-        job.state = JobState.DONE
-        job.reason = "every stage reported done" + (
-            f"; {listed('group', gone)} left before the end" if gone else "")
-        log.info("job done", job_id=job.job_id, steps=_steps_done(job),
-                 restarts=job.restarts, left=gone)
-        if job.mode == "pretrain":
-            job.eval_unavailable = "full-weight evaluation is not built yet"
-            job.evaluator = None
-            job.eval_candidates = []
-        elif job.mode == "lora":
-            self._init_job_eval(job)
-        else:
-            job.eval_unavailable = None
-            job.evaluator = None
-            job.eval_candidates = []
+        regroup._complete(self, job)
 
     @guarded
     def finish_if_the_rest_are_done(self, job: Job) -> bool:
-        """After a group is excused: finish the job now if everyone else already has."""
-        if job.state in TERMINAL or not self._rest_done(job):
-            return False
-        self._complete(job)
-        self._audit_transition(job)
-        self.settle(job)
-        self._persist(job, progress=True)
-        return True
+        return regroup.finish_if_the_rest_are_done(self, job)
 
     @guarded
     def excuse_group(self, job: Job, group_id: int, why: str = "") -> bool:
-        """Excuse a group from the active outer step (Sprint D).
-
-        The group's outstanding lease is returned whole to Ledger.free immediately (D25),
-        and the DiLoCo sync barrier will not block waiting for it. Surviving groups
-        continue training without restarts.
-        """
-        if job.plan is None or not any(g.group_id == group_id for g in job.plan.groups):
-            return False
-        job.excused_groups.add(group_id)
-        released = self.release_lease(job, group_id)
-        self._persist(job, progress=True)
-        log.warning(
-            "group excused from outer step",
-            job_id=job.job_id, group_id=group_id, why=why,
-            released_leases=len(released),
-        )
-        audit().info(
-            "group excused",
-            job_id=job.job_id, group_id=group_id, why=why,
-            released_leases=len(released),
-        )
-        return True
+        return regroup.excuse_group(self, job, group_id, why)
 
     @guarded
     def drop_group(
         self, job: Job, group_id: int, why: str = "it missed consecutive outer syncs",
     ) -> bool:
-        """Drop a group permanently from the job: after N consecutive missed syncs
-        (Sprint D), when an excused one is left at the end, or when it is too
-        slow to sync (RELAYED_MACHINE 3.2). `why` says which, in the log.
+        return regroup.drop_group(self, job, group_id, why)
 
-        Removes the group from job.plan.groups without disturbing surviving groups.
-        G drops by 1. Zero restarts on surviving stages.
-        """
-        if job.plan is None:
-            return False
-        target = next((g for g in job.plan.groups if g.group_id == group_id), None)
-        if target is None:
-            return False
-
-        # Release any lingering lease back to the ledger (D25)
-        self.release_lease(job, group_id)
-
-        # Pay it first. `meter` reads this group's layer ranges out of `job.plan`
-        # and its step counts out of `job.progress.stages`, and the next two
-        # statements delete both.
-        self.settle_departed(job, {s.node_id for s in target.stages})
-
-        # Remove group from plan
-        remaining = tuple(g for g in job.plan.groups if g.group_id != group_id)
-        job.plan = dataclasses.replace(job.plan, groups=remaining)
-
-        # Drop its stages from progress tracking
-        dropped_nodes = [s.node_id for s in target.stages]
-        for node_id in dropped_nodes:
-            job.progress.stages.pop(node_id, None)
-        if self.store is not None:
-            self.store.delete_stages(job.job_id, dropped_nodes)
-
-        # Clean up per-group metadata
-        job.group_missed_syncs.pop(group_id, None)
-        job.group_resume.pop(group_id, None)
-        job.group_restarts.pop(group_id, None)
-        job.group_skip.pop(group_id, None)
-        job.group_rollbacks.pop(group_id, None)
-        job.group_spiked_at.pop(group_id, None)
-        job.excused_groups.discard(group_id)
-
-        # Drop stored shards for dropped nodes
-        self.clear_group_shards(job, set(dropped_nodes))
-
-        self._persist(job, progress=True)
-        log.warning(
-            "dropped group from job",
-            job_id=job.job_id, group_id=group_id, why=why,
-            remaining_groups=len(job.plan.groups),
-            dropped_nodes=dropped_nodes,
-        )
-        audit().info(
-            "group dropped",
-            job_id=job.job_id, group_id=group_id, why=why,
-            remaining_groups=len(job.plan.groups),
-            dropped_stages=dropped_nodes,
-        )
-        return True
 
     # ───────────────────────── outer sync (#31) ─────────────────────────
     #
@@ -4536,4 +3522,12 @@ def _within(frozen: _Frozen | None, kind: str, at_most: int | None) -> _Frozen |
 
 
 # Last: the modules import this one's names.
-from daemon.scheduler import checkpoints, spotchecks, sync_rounds  # noqa: E402
+from daemon.scheduler import (  # noqa: E402
+    checkpoints,
+    job_data,
+    job_evals,
+    regroup,
+    rollback,
+    spotchecks,
+    sync_rounds,
+)
