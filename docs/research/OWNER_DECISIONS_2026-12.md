@@ -6,7 +6,9 @@ Each one names the evidence, the options, a recommendation with its cost, and ho
 A "yes" to a recommendation becomes a sentence in [`../DECISIONS.md`](../DECISIONS.md) and a row fixed in [`../BACKLOG.md`](../BACKLOG.md).
 Nothing here is decided until the owner says so.
 
-**2026-12-08: the owner approved sections 2 to 5 as recommended (D119, D100/D111, D101/D103, D114), recorded as D43 in `../DECISIONS.md`.** Sections 6 to 8 are still open.
+**2026-12-08: the owner approved sections 2 to 5 as recommended (D119, D100/D111, D101/D103, D114), recorded as D43 in `../DECISIONS.md`.** All four are built, each with its end-to-end check (`../RESUME.md`).
+**2026-12-09: section 8 is closed.** 0.12.12 and then 0.12.13 were published on the owner's go-ahead; 0.12.11 stays unpublished.
+Sections 6 and 7 are still open. Antigravity's audit of 2026-12-09 recommends a yes to every row of both; that is its view, recorded in `../RESUME.md`, not a decision.
 
 ## 1. Ordered by what each would unblock
 
@@ -17,7 +19,7 @@ Nothing here is decided until the owner says so.
 | 3 | D101, D103 | Dial a cable before any measured or tunnel path | Yes: wired first, then direct addresses, tunnel last | half a day |
 | 4 | D114 | A group that never started fails the whole job | Drop that group and go on while another group trains | about 1 day |
 | 5 | D20, D81, D82 | Judge a bfloat16 claim at bfloat16's bound | Yes, with the dtype taken from the job | 1 day, mostly built |
-| 6 | release | Publish 0.12.11 or cut 0.12.12 | Cut 0.12.12 after 1 to 5 | half a day |
+| 6 | release | Publish 0.12.11 or cut 0.12.12 | Done: 0.12.12 and 0.12.13 public (2026-12-09) | |
 | 7 | I11, U20, U27, U28, U35, D62, S20, U52 | Smaller product calls | See section 7 | under a day each |
 
 ## 2. D119: what an ended job's files are kept for
@@ -107,7 +109,4 @@ The alternative is to leave bfloat16 jobs unverified, which today is what happen
 
 ## 8. The release
 
-0.12.11 is built, signed and on the pilot pool, and not public.
-Master since then carries the hickory 0.26 fix for a reachable DNS advisory, D118, T27 and the Next.js advisories, so publishing 0.12.11 would publish a build with a known advisory.
-**Recommendation:** cut 0.12.12 from master once the split is merged and whichever of sections 2 to 5 are approved are in, with the Windows and macOS runners green, and publish that.
-Publishing is the owner's step (`scripts/ops/release.sh`).
+Closed 2026-12-09: 0.12.12 was published from `9b844d37`, then 0.12.13 from `d75b357e` with D100's earlier speed reading and D121's fix (the desktop package now carries the signed worker). 0.12.11 is superseded and stays unpublished.
