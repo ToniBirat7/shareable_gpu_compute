@@ -115,18 +115,23 @@ SparseLoCo was simulated in the trainer (`DSCP_SIM_SPARSELOCO`): each group's ch
 | SparseLoCo | 25% | 0.95 | 6.4628, 6.4742 | +0.034 | 59.1 MB |
 | every value at 2 bits | 100% | 0.95 | 6.5283, 6.5154 | +0.087 | |
 | SparseLoCo | 12.5% | 1.0 | 6.4913, 6.4783 | +0.050 | 29.6 MB |
+| SparseLoCo | 3.12% | 1.0 | 6.6155, 6.5998 | +0.173 | 7.5 MB |
+| SparseLoCo | 6.25% | 1.0 | 6.5506, 6.5260 | +0.104 | 14.9 MB |
+| SparseLoCo | 25% | 1.0 | 6.4610, 6.4572 | +0.025 | 59.1 MB |
+| every value at 2 bits | 100% | 1.0 | 6.6020, 6.6110 | +0.172 | |
+| int8, 2,000 steps | | | 5.6675, 5.6758 | | about 143 MB |
+| SparseLoCo, 2,000 steps | 25% | 1.0 | 5.7015, 5.7029 | +0.031 | 59.1 MB |
 
-The two runs of each repeated arm agree to 0.014, inside the noise floor; the other rows are one run each, and the last two shared the card with an idle server (recorded in the results).
+The two runs of each repeated arm agree to 0.014, inside the noise floor; the other rows are one run each, and those from the 100% row at decay 0.95 on shared the card with an idle server (recorded in the results).
 
-**Read.** At this pool's regime SparseLoCo is not free: at the paper's 3.12% it costs ten times the noise floor, and no setting tried stays inside it. Two parts of the simulation carry most of the cost, and neither is top-k itself:
+**Read.** At this pool's regime SparseLoCo is not free, and no setting tried stays inside the noise floor. The best is 25% with no decay: +0.025 at 500 steps and +0.031 at 2,000, for a sync 2.4 times smaller than int8's. The gap does not close on a run four times as long.
 
-- **The quantiser.** Every value sent at 2 bits, nothing dropped, costs +0.087; top-k at 25% costs less (+0.034), because the values a chunk keeps are of more even size and two magnitudes fit them better. A better 2-bit scheme is the first thing to try.
-- **The error decay.** At 12.5%, decay 1.0 instead of 0.95 halves the cost (+0.050 against +0.115): a decay throws away the change the buffer exists to hold back, and at 50 steps an interval that is a lot of change. The paper searched 0.9 to 0.999.
+- **Below 25% the held-back change is the cost.** At 3.12% the decay hardly matters (+0.182 at 0.95, +0.173 at 1.0): each interval sends a thirtieth of what a group moved, and the rest waits in the buffer while the groups restart from weights that lack it.
+- **The decay and the quantiser trade against each other.** At 12.5% and 25%, decay 1.0 is better (+0.050 against +0.115, +0.025 against +0.034). With every value sent at 2 bits it is worse (+0.172 against +0.087): with no decay the rounding error of a two-magnitude quantiser keeps growing in the buffer. Top-k keeps the values of more even size, which two magnitudes fit, so 25% beats 100%.
 
-What this does not say: whether SparseLoCo's advantage appears on longer runs (the paper's are thousands of outer steps; these are nine, so a buffer's lag is a large share of the run), at its H=15, or with its own quantiser.
-On the bytes: 25% is 59 MB a sync against int8's 143 MB, so over the relay (0.5 MB/s) a 135M sync is about 2 minutes each way instead of about 5, and a 1B sync about 15 minutes instead of 35, for 0.034 of held-out loss.
-**Decision for now: int8 stays the sync (D34).** A machine behind the relay is handled by placement (3.2), and a direct path (3.1) removes the cost outright.
-**Next, if pursued:** decay 1.0 with a four-level quantiser, at 12.5% and 25%, on a run of 2,000 steps, two repeats each; and the error buffer's memory (four bytes a parameter on the host) priced against the laptops it would run on.
+What this does not say: whether it holds with the paper's own quantiser (not published), at its H=15, or over its thousands of outer steps; these runs have 9 and 39.
+On the bytes: 25% is 59 MB a sync against int8's 143 MB, so over the relay (0.5 MB/s) a 135M sync is about 2 minutes each way instead of about 5, and a 1B sync about 15 minutes instead of 35, for about 0.03 of held-out loss.
+**Decision for now: int8 stays the sync (D34).** A machine behind the relay is handled by placement (3.2), and a direct path (3.1) removes the cost outright. 25% with no decay is the setting to start from if a pool's relayed machines ever outnumber its direct ones; the error buffer is then four bytes a parameter on each host.
 
 ## 4. Order
 

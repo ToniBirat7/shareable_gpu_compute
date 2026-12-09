@@ -228,5 +228,168 @@
   "syncs_logged": 16,
   "sloco_bytes_per_sync": 29603700,
   "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "4db37ff8f399",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.615535,
+   "1": 6.599815
+  },
+  "wall_s": 780.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 0.0312,
+  "beta": 1.0,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 7499604,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "30f9b32c0dc1",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.460962,
+   "1": 6.457189
+  },
+  "wall_s": 800.2,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 0.25,
+  "beta": 1.0,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 59075828,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "ff5c5bccc89d",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.601972,
+   "1": 6.610992
+  },
+  "wall_s": 780.2,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 1.0,
+  "beta": 1.0,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 235908596,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "cd39cafa85c3",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 6.550643,
+   "1": 6.526001
+  },
+  "wall_s": 760.3,
+  "outer_steps": 9,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   499,
+   499
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 0.0625,
+  "beta": 1.0,
+  "syncs_logged": 16,
+  "sloco_bytes_per_sync": 14867636,
+  "upload_bytes_per_sync": 269060680
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "9434bbd4cee0",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 5.667532,
+   "1": 5.675817
+  },
+  "wall_s": 2820.8,
+  "outer_steps": 39,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   1999,
+   1999
+  ],
+  "arm": "int8",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB"
+ },
+ {
+  "mu": 0.0,
+  "inner_moments": "keep",
+  "job_id": "37bee81f48f0",
+  "state": "done",
+  "reason": "every stage reported done",
+  "held_out": {
+   "0": 5.701464,
+   "1": 5.702922
+  },
+  "wall_s": 2981.0,
+  "outer_steps": 39,
+  "excused_groups": [],
+  "group_restarts": {},
+  "restarts": 0,
+  "final_steps": [
+   1999,
+   1999
+  ],
+  "arm": "sloco",
+  "repeat": 0,
+  "shared_card": "3026366, 162 MiB",
+  "density": 0.25,
+  "beta": 1.0,
+  "syncs_logged": 76,
+  "sloco_bytes_per_sync": 59075828,
+  "upload_bytes_per_sync": 269060680
  }
 ]

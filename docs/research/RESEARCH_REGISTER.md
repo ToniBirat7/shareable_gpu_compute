@@ -566,7 +566,7 @@ Neither is measured at DSCP's relay rate (0.5 MB/s, 4 Mb/s), which is why (3) be
 
 **It is answered when** (1) has a verdict, (2) refuses a pre-training group to a machine whose sync would outlast its interval and says why, and (3) has either stayed inside the noise floor at a thirtieth of the bytes or been shown not to.
 
-(3) was measured on 2026-12-09 ([`RELAYED_MACHINE.md`](RELAYED_MACHINE.md) section 3.3, [`o16-results.json`](o16-results.json)): simulated SparseLoCo on O1's harness costs +0.182 held-out at 3.12% density (ten times the noise floor, two runs each arm agreeing to 0.014), +0.034 at 25% (59 MB a sync against int8's 143 MB), and no setting tried stayed inside the floor. Most of the cost is the simulation's 2-bit quantiser (+0.087 with nothing dropped) and its error decay of 0.95 (+0.115 at 12.5%, +0.050 at 1.0). int8 stays the sync; a better quantiser, decay 1.0 and longer runs are what is left to try.
+(3) was measured on 2026-12-09 and 10 ([`RELAYED_MACHINE.md`](RELAYED_MACHINE.md) section 3.3, [`o16-results.json`](o16-results.json)): simulated SparseLoCo on O1's harness costs +0.182 held-out at the paper's 3.12% (ten times the noise floor, two runs each arm agreeing to 0.014); the best setting tried, 25% with no error decay, costs +0.025 at 500 steps and +0.031 at 2,000, for a sync 2.4 times smaller than int8's. No setting stayed inside the floor, and the gap did not close on the longer run. int8 stays the sync; placement (3.2) handles a relayed machine. O16 is answered for this pool's regime.
 
 ---
 

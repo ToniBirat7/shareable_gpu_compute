@@ -50,7 +50,7 @@ Its recommendations on the owner's calls are recorded below as its view, not as 
    Left, optionally: `worker/trainer.py` (about 4,600 lines: training, generation and evaluation; `worker/build.rs` embeds every `.py`).
 2. **Dead code**: the clear cases removed 2026-12-09 (`dscp run`, three unread assignment fields, three helpers); what is left in BACKLOG's list is test-only code that a row says to wire, or waits on the owner.
 3. **0.12.13 is public** (2026-12-09): tag `v0.12.13` at `d75b357e`, Windows and macOS CI 48309678376 and release-build 48309686735 green, `netns_pilot.py` 13 of 13 on the split code, `verify.sh --fast` 16 of 16; eleven files archived in `dscp/releases/v0.12.13`; the .deb's worker is the signed one (D121), and the public `install.sh` installs it. Notes in `.convo/release-0.12.13-notes.md`. The pilot pool is still on 0.12.11 (node-c: the owner's word).
-4. **O16's 3.3 is measured** (2026-12-09, [`research/RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) section 3.3): simulated SparseLoCo costs +0.182 held-out at 3.12% and +0.034 at 25% against int8, outside the noise floor everywhere tried; int8 stays. If pursued: a four-level quantiser and error decay 1.0 on 2,000-step runs (`scripts/ops/o16_sloco.py --density --beta`).
+4. **O16 is answered** (2026-12-10, [`research/RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) section 3.3): simulated SparseLoCo costs +0.182 held-out at 3.12%; its best setting here, 25% with no error decay, +0.025 at 500 steps and +0.031 at 2,000, at 2.4 times fewer bytes than int8. int8 stays; placement (3.2) handles a relayed machine.
 
 ### Waiting on the owner
 
