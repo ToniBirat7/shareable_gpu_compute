@@ -562,7 +562,7 @@ Neither is measured at DSCP's relay rate (0.5 MB/s, 4 Mb/s), which is why (3) be
 
 **The experiments.** (1) A8: `netns_uplink.py`, master against `claude/sync-uplink-2`, two runs each, on a link shaped like the relay. (2) Placement by the uplink the sync itself measures, on namespaces. (3) O1's harness at 360M: int8 against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor.
 
-(2)'s measurement is built (2026-11-03): `/workers` reports each machine's `uplink_mb_s`, timed from its sync uploads, and the fleet card and the app's Network page show it. The refusal is not: it is a planner rule, and its threshold (sync time against the interval) waits for the measurement on the pilot's machines.
+(2) is built: the measurement on 2026-11-03 (`/workers` reports each machine's `uplink_mb_s`, timed from its sync uploads; the fleet card and the app's Network page show it), and the refusal on 2026-11-05 (`e2753bd7`, merged): a pre-training stage whose share of a sync, up and back at its measured uplink, outlasts what D35 lets the other groups cover is left out of a plan, refused by a replan or an admission, and its group dropped at a close while a group without such a machine remains; the worker raises `uplink-slow` from the sync reply. LoRA is never judged, and unknown is not slow. `netns_chaos.py --scenario 12` runs it with node-a's link shaped like the relay.
 
 **It is answered when** (1) has a verdict, (2) refuses a pre-training group to a machine whose sync would outlast its interval and says why, and (3) has either stayed inside the noise floor at a thirtieth of the bytes or been shown not to.
 
