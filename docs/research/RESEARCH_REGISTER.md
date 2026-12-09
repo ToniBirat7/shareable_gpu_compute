@@ -556,6 +556,9 @@ Opened 2026-11-03 by the pilot week; the full reading is [`RELAYED_MACHINE.md`](
 At that rate a LoRA sync of the pilot's job is about 10 s each way, its checkpoint 108 s, and a 1B pre-training sync about 35 minutes.
 The planner weighs links inside a group, never a machine's link to the coordinator.
 SparseLoCo reports a sync about thirty times smaller than DiLoCo's at no loss (17.21 MB against 512.40 MB at 512M), with an error-feedback buffer the size of the model.
+Since then (read 2026-12-09): Covenant-72B ([arXiv:2603.08163](https://arxiv.org/abs/2603.08163), March 2026) pre-trained 72B over the internet with SparseLoCo at top-64 of each 4,096 and 2 bits, more than 146 times smaller than a dense sync, at about 70 s of communication a round on 110 Mb/s uplinks; it reports no uncompressed baseline, so its loss cost is not measured.
+Heterogeneous low-bandwidth pre-training ([arXiv:2601.02360](https://arxiv.org/abs/2601.02360), January 2026) puts slow machines in pipeline replicas with compressed activations beside SparseLoCo's sync: at 512M the loss rose 3.3% with activations at 1/8 and 9.8% at 1/768, on simulated 100 Mb/s to 1 Gb/s links.
+Neither is measured at DSCP's relay rate (0.5 MB/s, 4 Mb/s), which is why (3) below is still the experiment.
 
 **The experiments.** (1) A8: `netns_uplink.py`, master against `claude/sync-uplink-2`, two runs each, on a link shaped like the relay. (2) Placement by the uplink the sync itself measures, on namespaces. (3) O1's harness at 360M: int8 against top-k at 3.12% and 2 bits with error feedback, held-out loss against O1's noise floor.
 

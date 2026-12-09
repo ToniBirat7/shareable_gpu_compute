@@ -1,4 +1,4 @@
-# Where we stopped: 2026-12-08, back after a three-week pause
+# Where we stopped: 2026-12-09
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) for what the backlog waits on, each with a recommendation.
@@ -16,28 +16,50 @@ GitHub's Windows and macOS CI runners are not those machines and stay in use.
 Three agents shared the work through `.convo/` (git-ignored, one file each): Claude operates the pool, fixes the backlog, merges and releases; Antigravity built the chaos and eval tooling and the first-user walkthrough; Codex took scoped feature slices (last on 2026-11-01).
 Claude's last session was 2026-11-18; Antigravity reconstructed the state and cleaned the workspace on 2026-12-08.
 
-## The repository (2026-12-08)
+## The repository (2026-12-09)
 
 - `master` is the only line of development and is pushed.
 - Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-2` (A8, measured and not merged: `research/RESEARCH_REGISTER.md`, `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines; tagged `v0.12.8` and `v0.12.9` on node-a, and neither tag nor `hotfix/0.12.9` is on GitHub), and the ten `research/*` branches (the only copy of the research corpus).
-- Proposed for deletion on GitHub, waiting on the owner's word (every commit is in master, or the same patch is): `claude/split`, `claude/next`, `claude/backlog-2`, `-3`, `-4`, `claude/ci-audit`, `claude/s14-locks`, `claude/i22`, `claude/uplink-placement`, `claude/mac-doctor`, `claude/multiplatform`, `claude/tools`, `claude/windows`, `claude/first-hour`, `claude/public-releases`, `claude/app-pool`, `claude/runtime-progress`, `claude/n6-lost-group`, `claude/n6-lost-group-2`, `ag/chaos`, `ag/evals`, `ag/first-user` (its one commit cherry-picked as `3aa529fd`), `copilot/create-detailed-readme-file`, and `claude/sync-uplink` and `claude/sync-uplink-3` (the same patch as `-2`).
-- Worktrees live in `$DATA/claude-wt/` and are removed once merged; build trees in `$DATA/dscp/` are rebuilt by the first `cargo build` or `test.sh` (a few minutes).
+- The 25 merged branches were deleted on GitHub on 2026-12-09, each checked first: 21 were ancestors of master, and four (`claude/n6-lost-group`, `-2`, `ag/evals`, `ag/first-user`) held only patches master has; `claude/sync-uplink` and `-3` held `claude/sync-uplink-2`'s one patch, which stays.
+- Worktrees live beside the repository as `$DATA/wt-<name>` (on New Volume, never under node-a's root) and are removed once merged; build trees in `$DATA/dscp/` are rebuilt by the first `cargo build` or `test.sh` (a few minutes).
 
-## The plan, in order
+## The plan, in order (replanned 2026-12-09)
+
+Antigravity audited the overnight work on 2026-12-09 (46 commits, `084096da..2610eaaa`).
+Each of its findings was checked in the code before it went in a row: two held and are fixed (D100's cold start, D121), and its research list is O16, O3 and D41, already in [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md), with O16 brought up to date.
+Its recommendations on the owner's calls are recorded below as its view, not as decisions.
+
+### Done since 2026-12-08
+
+- **D43 is built** (approved 2026-12-08): D101/D103 dial order (all 12 `netns_pair.py --scenario pipeline` checks pass), D114 (`netns_chaos.py --scenario 13` 4 of 4; it found the rule too narrow, fixed in `787ad183`), D119 retention (`netns_pair.py --scenario linger --reps 8` 5 of 5 after three races it found were fixed), D100/D111 speed-aware split (unit-tested; a live two-machine run is on the owner's word).
+- **D100's cold start** (`ec0eaabf`): a stage still training leaves its speed after three settled steps, so the first run of a model teaches the next plan even when cancelled. Serving still learns no speed.
+- **D121** (`6ce9be62`): the dashboard export is reproducible, so the desktop package carries the signed worker, and `release.sh` refuses one that does not.
+- **0.12.12 is public** (published 2026-12-09 on the owner's general go-ahead): tag `v0.12.12` at `9b844d37`, eleven assets, the downloaded copies verify, archived in `dscp/releases/v0.12.12`. Its .deb has D121's mismatch: a desktop agent that takes its pool over serves no release mirror until 0.12.13.
+
+### Next, no decision needed
 
 1. **W25, D23, M7: split the 3,000 to 7,000-line modules by service**, with the suites as the safety net.
    `daemon/api/orchestrator.py` is done (merged 2026-12-08): 5,492 to 2,736 lines, ten modules (`corpus`, `datasets`, `artefact`, `sync`, `replica`, `handover`, `devices`, `release`, and `transfer` with no routes).
    Pattern: a module with its own `router`, included beside the orchestrator's in `daemon/coordinator.py` and `daemon/api/server.py` and walked in `tests/integration/test_route_owners.py`; it imports `orchestrator as orch` and reads the coordinator's state as `orch.<name>` at call time (`reset_state` rebinds it); its own state is forgotten by a `reset()` that `reset_state` calls.
    Traps that each cost a red run: a test that reaches a moved name, or a name the moved code imports, in any of five forms (`orch.X = ...`, `setattr(orch, "X")`, `setattr("daemon.api.orchestrator.X")`, `patch("daemon.api.orchestrator.X")`, `from daemon.api.orchestrator import X`), and a Rust test that reads a Python constant by path (`worker/src/client.rs`); a reset kept where it was, in `reset_state` or in `configure_pool`; a name bound locally in the moved code is not the module's.
-   `daemon/scheduler/jobs.py` begun: 6,995 to 6,232 lines, its module-level tail out as `assignments.py` (what a worker runs) and `outer.py` (outer sync's lock-free work, which imports the queue; the queue never imports it). What is left is `JobQueue`, one 5,400-line class: splitting it needs a decision first (mixins would make mypy refuse every cross-section call; a `Protocol` of the shared state, or moving each section's arithmetic to free functions over plain data, leaving thin methods), so it waits.
+   `daemon/scheduler/jobs.py` begun: 6,995 to 6,232 lines, its module-level tail out as `assignments.py` (what a worker runs) and `outer.py` (outer sync's lock-free work, which imports the queue; the queue never imports it).
    `daemon/api/server.py`: 3,280 to 1,613 lines, its 38 stats and history routes out as `inference_stats.py` and `shard_stats.py`; the rest are closures over `create_app`'s settings and peers.
-   `worker/src/client.rs`: 4,710 to 3,730 lines (`host.rs`: the card, driver and `nvidia-smi`; `assignment.rs`: what the orchestrator sends, with the tests of its shape). `worker/src/main.rs`: 7,284 to 5,777 (`provision.rs`, `doctor.rs`), each reading the crate root through `use crate::*` and taken back the same way, so call sites and tests are unchanged; a struct's fields read outside it need `pub(crate)`.
-   Left: `JobQueue` (above), and `main.rs`'s agent loop and trainer supervision (about 3,500 lines), the next cut there.
-2. **D43 is built** (approved 2026-12-08): D101/D103 dial order (all 12 `netns_pair.py --scenario pipeline` checks pass), D114 (`netns_chaos.py --scenario 13` 4 of 4; it found the rule too narrow, fixed in `787ad183`), D119 retention (`netns_pair.py --scenario linger --reps 8` 5 of 5 after three races it found were fixed), D100/D111 speed-aware split (unit-tested; a live two-machine run is on the owner's word).
-   Still open with the owner: D20 (bfloat16 verification) and the smaller calls in [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) sections 6 to 8.
-3. **0.12.12 is built and signed, not published** (2026-12-09): tag `v0.12.12` at `9b844d37`; Windows and macOS CI 48295109708 and release-build 48295117379 green on it; the eleven files in `dist/` and `dscp/releases/v0.12.12` (all `sha256sum -c` OK), notes in `.convo/release-0.12.12-notes.md`. Publishing is the owner's step: `cd dist && gh release create v0.12.12 * --repo ToniBirat7/dscp --title v0.12.12 --notes-file ../.convo/release-0.12.12-notes.md`. The desktop package's worker is a byte-different build of the same commit, since `release.sh` re-exports the dashboard (a new Next build id) on each pass. 0.12.11 is superseded and stays unpublished.
-4. Two-machine GPU runs on node-a and node-c, beside the pilot, only on the owner's word: node-c's card is the pilot's.
-5. Everything parked below, when node-b or the Mac is back.
+   `worker/src/client.rs`: 4,710 to 3,730 lines (`host.rs`, `assignment.rs`). `worker/src/main.rs`: 7,284 to 5,777 (`provision.rs`, `doctor.rs`), each reading the crate root through `use crate::*` and taken back the same way; a struct's fields read outside it need `pub(crate)`. Its agent loop and trainer supervision are being cut on `claude/w25-agent`.
+   **`JobQueue` (5,400 lines) is split as free functions over plain data, with thin `@guarded` methods left on the class** (chosen 2026-12-09; Antigravity's audit recommended the same). Mixins would make mypy refuse every call between sections, and a `Protocol` of the shared state is a hundred lines of stubs; this way the lock and `_persist` stay in one class, where the rules in CLAUDE.md can see them. Order: retention and reclaim, speeds, admission and disk, recovery, each a module under `daemon/scheduler/` with its own tests unchanged.
+2. **Dead code** (BACKLOG, "Dead code to remove"), all but the two items that wait on the owner (the commitments route is D20's; the inference-era app is documented in COMMANDS.md).
+3. **0.12.13**, once 1 and 2 are merged: D121's fix, so the desktop agent's mirror works, and D100's cold start. The recipe is in [`reference/COMMANDS.md`](reference/COMMANDS.md); publishing follows the owner's 2026-12-09 go-ahead.
+4. **O16's experiment (3)** on node-a's card alone, in namespaces: int8 against SparseLoCo's top-k at 3.12% and 2 bits with error feedback, O1's harness at 360M, about three hours. It needs the codec built first (a trainer change); the two 2026 papers in O16 make it more pressing, since neither measured the relay's 4 Mb/s.
+
+### Waiting on the owner
+
+| Item | What is asked | Antigravity's view (2026-12-09) |
+|---|---|---|
+| node-c | Upgrade the pilot's units to 0.12.12, then a live two-machine D100/D111 run on node-a and node-c | Approve; node-c is idle |
+| D20, D81, D82 | bfloat16 spot checks at bfloat16's bound, dtype from the coordinator, the coordinator sets the commit cadence ([`OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) section 6) | Approve as recommended |
+| Section 7 | I11, U20, U27, U28, U35, D62, S20, U52 | Approve all eight as recommended |
+| The pilot's acceptance run | A clean multi-day run on node-a and node-c ([`design/PILOT.md`](design/PILOT.md)); the dry run of 2026-11-01 failed three rows, each traced to a cause fixed since | Run it, shortened to one or three nights |
+| D110 | Windows pages a stage that outgrows its card: fail as Linux does, or run slowly and say so | Not covered |
+| The inference-era app | Remove `daemon/api/server.py`'s legacy app, `daemon/main.py` and their Docker service (D9, M1, M2) | Not covered |
 
 ## Parked until node-b or the Mac is back
 
