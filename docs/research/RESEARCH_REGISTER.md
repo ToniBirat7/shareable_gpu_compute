@@ -220,6 +220,35 @@ outer steps, or the answer is that an overnight return is always a re-seed.
 without correction, compare held-out loss against the control at `k in {1, 2, 4, 8, 16}`.
 Depends on O1 for the correction to be defined.
 
+### Measured 2026-12-10, in simulation: the damping is right, the bound is cautious, and neither moves a run's end
+
+`scripts/ops/o3_staleness.py` runs the outer step exactly as the pool does at `mu = 0` (D33): the new global weights are the mean of the groups that made the step, and a group late by `k` is folded in as `- w(k) / G * (base - its weights)`.
+Four groups of `moments_rejoin.py`'s small transformer on its noisy Markov chain, 20 inner AdamW steps an outer step, moments kept (D33 and D31), 30 outer steps, five seeds, on node-a's RTX 3060.
+Group 0's interval at one outer step arrives `k` steps late, and at that close four arms leave one state: refuse it (`drop`, which is what a re-seed gives), merge at weight 1 (`full`), merge at `w(k)` (`damped`), and what the pool does (`damped` inside `MAX_STALENESS` and a non-negative cosine, else `drop`).
+Every number is the arm minus `drop`, paired by seed; negative is better.
+Raw record in [`o3-results.json`](o3-results.json).
+
+While the model is still learning (late at outer step 3, inner learning rate 3e-4, held-out 2.04 falling to 1.70):
+
+| k | cos | `w(k)` | `full`, just after | `damped`, just after | `damped`, at the end | pool |
+|---|---|---|---|---|---|---|
+| 1 | 0.94 | 0.57 | -0.0207 (5 of 5) | -0.0131 (5 of 5) | -0.00003 | merges |
+| 2 | 0.93 | 0.42 | -0.0125 (5 of 5) | -0.0063 (5 of 5) | -0.00002 | merges |
+| 4 | 0.91 | 0.28 | -0.0057 (5 of 5) | -0.0023 (5 of 5) | -0.00003 | merges |
+| 8 | 0.86 | 0.17 | -0.0009 (4 of 5) | -0.0006 (5 of 5) | -0.00002 | refuses |
+| 16 | 0.80 | 0.10 | **+0.0015** (0 of 5) | -0.0001 (5 of 5) | -0.00003 | refuses |
+
+On a plateau (late at outer step 8, learning rate 3e-3, held-out 1.71 to 1.70), the cosine falls to 0.15 to 0.20, still positive, so the pool merges inside the bound: `full` costs +0.003 to +0.006 just after the merge at every `k` (0 of 5 seeds better), and `damped` +0.0015 at `k = 1`, shrinking to nothing by `k = 16`.
+
+What this says:
+- **The damping earns its place.** Weight 1 is the larger gain while the model learns and the only measured harm on a plateau and at `k = 16`; `w(k)` kept between a half and two thirds of the gain and never cost more than 0.0015.
+- **The bound of 4 is cautious, not wrong.** A damped merge 8 and 16 steps late still helped in every seed, by under 0.001. Raising the bound would buy that and cost disk: the coordinator keeps the global weights of the last `MAX_STALENESS` outer steps for exactly this merge (`prune_step_weights`), a gigabyte or more each at D21's 1-2B. It stays 4.
+- **A late interval does not move where a run ends.** Eleven or more outer steps on, merge or refuse differ by under 0.0003 in every arm, and losing the interval altogether costs under 0.0007 against the group never being late. The choice matters for the next few steps' curve, not for the model.
+- **The cosine test is not what refuses a stale update here.** It stayed positive at every `k` in both regimes; it guards a group whose weights went somewhere else (a different data mix, a fault), which this workload never produces.
+
+Not measured: real data and a real model (O1's 135M harness on FineWeb-Edu is the next check, with one group delayed), several late groups at once, and returns hundreds of outer steps late, which the bound re-seeds and this does not reach.
+Reproduce the plateau run with `--lr 3e-3 --late-at 8`; the defaults give the learning run.
+
 ### O4. Does a returning device's inner optimiser state survive?
 
 **Blocks:** the resume path for a device that comes back on day 4.

@@ -56,7 +56,7 @@ class TinyLM(nn.Module):
         self.head = nn.Linear(WIDTH, VOCAB)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        mask = nn.Transformer.generate_square_subsequent_mask(x.shape[1])
+        mask = nn.Transformer.generate_square_subsequent_mask(x.shape[1], device=x.device)
         h = self.embed(x) + self.position[: x.shape[1]]
         return self.head(self.blocks(h, mask=mask, is_causal=True))
 

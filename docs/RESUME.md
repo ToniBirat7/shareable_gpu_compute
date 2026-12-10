@@ -56,6 +56,7 @@ Its recommendations on the owner's calls are recorded below as its view, not as 
    The same job previewed again: node-c alone, node-a left out, "about 19.2 steps a minute against 12.8" (D111). At 4096 by 2, which node-c cannot hold alone, the split moved from 19 and 13 layers to 24 and 8 (D100), and that plan trained (`212664de531f`).
    The first attempt, at int8, found an int8 stage loading the whole model (INCIDENTS, 2026-12-10), fixed in `c4db4e1f`, which reaches the pool with the next release.
    After: node-a back to Tier 2, every pilot unit stopped. node-a's agent was killed at stop: omarchy gives every user unit 2 s (`/etc/systemd/user.conf.d/10-faster-shutdown.conf`), so node-a's `dscp-pilot-worker.service` now sets `TimeoutStopSec=30` (still disabled).
+6. **O3 measured in simulation** (2026-12-10, [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) O3): the pool's late merge, run exactly, on four small groups with one late by 1 to 16 outer steps. The damping `w(k)` is the safe weight (weight 1 is the only arm that measurably hurt), the bound of 4 refuses merges that still helped by under 0.001 and stays for the disk it saves, and no arm moves a run's end by more than 0.0003. No code change. Next, if pursued: one delayed group on O1's 135M FineWeb-Edu harness.
 
 ### Waiting on the owner
 
