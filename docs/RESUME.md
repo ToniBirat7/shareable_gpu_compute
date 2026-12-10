@@ -58,7 +58,7 @@ Its recommendations on the owner's calls are recorded below as its view, not as 
    After: node-a back to Tier 2, every pilot unit stopped. node-a's agent was killed at stop: omarchy gives every user unit 2 s (`/etc/systemd/user.conf.d/10-faster-shutdown.conf`), so node-a's `dscp-pilot-worker.service` now sets `TimeoutStopSec=30` (still disabled).
 6. **O3 measured in simulation** (2026-12-10, [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) O3): the pool's late merge, run exactly, on four small groups with one late by 1 to 16 outer steps. The damping `w(k)` is the safe weight (weight 1 is the only arm that measurably hurt), the bound of 4 refuses merges that still helped by under 0.001 and stays for the disk it saves, and no arm moves a run's end by more than 0.0003. No code change. Next, if pursued: one delayed group on O1's 135M FineWeb-Edu harness.
 7. **0.12.14 is public** (2026-12-10): tag `v0.12.14` at `ff9d80fa`, carrying the int8 fix; Windows and macOS CI 48592780293 and release-build 48592787355 green, `verify.sh --fast` 16 of 16, `netns_pilot.py` 13 of 13 on the signed worker; eleven files archived in `dscp/releases/v0.12.14`, the downloaded copies verify, and the public `install.sh` installs 0.12.14. Notes in `.convo/release-0.12.14-notes.md`.
-   The pilot pool still runs 0.12.13: upgrading it writes to node-c and waits on the owner's word (the recipe is item 3's).
+   The pilot pool still runs 0.12.13. The owner approved its upgrade to 0.12.14 on 2026-12-10, to be done on 2026-12-11: node-c's coordinator and agent and node-a's agent, by item 3's recipe, units stopped after as found.
 
 ### Waiting on the owner
 
