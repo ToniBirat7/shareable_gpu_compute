@@ -5,6 +5,15 @@ Moved out of `CLAUDE.md` on 2026-09-16 to keep the per-session instructions smal
 [`GOTCHAS.md`](GOTCHAS.md) is the same material organised by topic for someone operating the pool;
 this one is organised by when it was learned, which is the order the reasons make sense in.
 
+## An int8 stage loaded the whole model to keep a third of it (2026-12-10)
+
+**The first live D100 run (`b2d0151ff301`, Yi-1.5-6B-Chat LoRA at int8 on node-c and node-a) failed before step 1: node-a's stage, layers 19 to 32, planned at 3.34 GB, ran its 6 GB card out of memory at 5.4 GB while loading.**
+`load_stage` streamed only a stage's own tensors for the plain dtypes and nf4; int8 still went through `from_pretrained`, which quantises the whole model onto the card before a stage can drop a layer.
+So an int8 job whose whole model did not fit one card failed on every machine that could not hold it all, however the planner split it, and the plan said it fit.
+int8 now streams as nf4 does (`c4db4e1f`): the owned linears become `Linear8bitLt` on meta and each weight is quantised on its way to the card, by transformers' own step.
+The same stage then peaked at 2.86 GB on node-a, and a streamed int8 model equals `from_pretrained`'s to the bit (`test_a_streamed_quantised_stage_is_from_pretrained_to_the_bit`, run on node-a's GPU).
+It reaches the pool with the next release; until then, on 0.12.13, a split int8 job fails on any machine whose card cannot hold the whole model.
+
 ## A one-package repair broke the runtime it repaired (2026-11-07)
 
 **After node-c's reboot its pilot agent added `datasets` to its runtime, and `import transformers` then failed: "huggingface-hub>=1.5.0,<2.0 is required".**
