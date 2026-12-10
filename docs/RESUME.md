@@ -1,4 +1,4 @@
-# Where we stopped: 2026-12-09
+# Where we stopped: 2026-12-10
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) for what the backlog waits on, each with a recommendation.
@@ -7,7 +7,7 @@ What each earlier session did, dated, is in [`reference/SESSION_LOG.md`](referen
 
 ## Hardware now (2026-12-08)
 
-Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are not touched).
+Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are touched only on the owner's word).
 Not available: node-b (the Windows laptop, GTX 1650 Ti), the owner's Mac, and the external Toshiba drive (no DSCP file lives on it since 2026-09-07).
 GitHub's Windows and macOS CI runners are not those machines and stay in use.
 
@@ -49,14 +49,18 @@ Its recommendations on the owner's calls are recorded below as its view, not as 
    `worker/src/client.rs`: 3,730 to 1,711 on 2026-12-09, its transfers, standby state and corpus tests in child modules (`client/transfer.rs`, `client/standby.rs`, `client/corpus_tests.rs`), which see `Client`'s private fields without any change to them.
    Left, optionally: `worker/trainer.py` (about 4,600 lines: training, generation and evaluation). Not split on 2026-12-10 for what it touches beyond the file: `worker/build.rs` packs `worker/trainer.py` by name and `worker/src/embedded.rs` tests for it, the deploy step copies that one file (a `main.rs` test reads the `cp` line), `scripts/ops/pool.sh` sets `DSCP_TRAINER` to it, and `scripts/ops/sync_node_b.sh` copies it. A split carries sibling modules through all five, and runs `netns_pilot.py` after.
 2. **Dead code**: the clear cases removed 2026-12-09 (`dscp run`, three unread assignment fields, three helpers); what is left in BACKLOG's list is test-only code that a row says to wire, or waits on the owner.
-3. **0.12.13 is public** (2026-12-09): tag `v0.12.13` at `d75b357e`, Windows and macOS CI 48309678376 and release-build 48309686735 green, `netns_pilot.py` 13 of 13 on the split code, `verify.sh --fast` 16 of 16; eleven files archived in `dscp/releases/v0.12.13`; the .deb's worker is the signed one (D121), and the public `install.sh` installs it. Notes in `.convo/release-0.12.13-notes.md`. The pilot pool is still on 0.12.11 (node-c: the owner's word).
+3. **0.12.13 is public** (2026-12-09): tag `v0.12.13` at `d75b357e`, Windows and macOS CI 48309678376 and release-build 48309686735 green, `netns_pilot.py` 13 of 13 on the split code, `verify.sh --fast` 16 of 16; eleven files archived in `dscp/releases/v0.12.13`; the .deb's worker is the signed one (D121), and the public `install.sh` installs it. Notes in `.convo/release-0.12.13-notes.md`. The pilot pool runs it since 2026-12-10 (the owner's word): node-c's coordinator and agent and node-a's agent, each by plain `upgrade` from a `file://` copy of the release.
 4. **O16 is answered** (2026-12-10, [`research/RELAYED_MACHINE.md`](research/RELAYED_MACHINE.md) section 3.3): simulated SparseLoCo costs +0.182 held-out at 3.12%; its best setting here, 25% with no error decay, +0.025 at 500 steps and +0.031 at 2,000, at 2.4 times fewer bytes than int8. int8 stays; placement (3.2) handles a relayed machine.
+5. **D100 and D111 checked live** (2026-12-10, the owner's word), on the pilot pool with node-a made Tier 1 for the run (the pilot admits only a job Tier 1 alone can hold, and node-c was its only anchor), over Tailscale's relay.
+   Yi-1.5-6B-Chat, LoRA at nf4, 2048 tokens by 2: planned by memory, node-c layers 0 to 19 and node-a 19 to 32 (`94e85a73a45a`); each stage left its speed after three settled steps, running (node-c 0.098 s a layer a step, node-a 0.263), and the job was cancelled at step 22.
+   The same job previewed again: node-c alone, node-a left out, "about 19.2 steps a minute against 12.8" (D111). At 4096 by 2, which node-c cannot hold alone, the split moved from 19 and 13 layers to 24 and 8 (D100), and that plan trained (`212664de531f`).
+   The first attempt, at int8, found an int8 stage loading the whole model (INCIDENTS, 2026-12-10), fixed in `c4db4e1f`, which reaches the pool with the next release.
+   After: node-a back to Tier 2, every pilot unit stopped. node-a's agent was killed at stop: omarchy gives every user unit 2 s (`/etc/systemd/user.conf.d/10-faster-shutdown.conf`), so node-a's `dscp-pilot-worker.service` now sets `TimeoutStopSec=30` (still disabled).
 
 ### Waiting on the owner
 
 | Item | What is asked | Antigravity's view (2026-12-09) |
 |---|---|---|
-| node-c | Upgrade the pilot's units to 0.12.12, then a live two-machine D100/D111 run on node-a and node-c | Approve; node-c is idle |
 | D20, D81, D82 | bfloat16 spot checks at bfloat16's bound, dtype from the coordinator, the coordinator sets the commit cadence ([`OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) section 6) | Approve as recommended |
 | Section 7 | I11, U20, U27, U28, U35, D62, S20, U52 | Approve all eight as recommended |
 | The pilot's acceptance run | A clean multi-day run on node-a and node-c ([`design/PILOT.md`](design/PILOT.md)); the dry run of 2026-11-01 failed three rows, each traced to a cause fixed since | Run it, shortened to one or three nights |
