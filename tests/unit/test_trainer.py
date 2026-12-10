@@ -2552,11 +2552,13 @@ def test_a_later_stage_warms_up_in_the_precision_it_will_be_sent(tmp_path, dtype
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="bitsandbytes quantises on a GPU")
-def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
-    """nf4 used to go through `from_pretrained`, which quantises the whole model
-    onto the card before a stage can drop a layer: every machine needed every
-    shard, and a 6 GB card could not hold the tail of a 7B. Streamed now, and
-    it has to be the same model - weights, quantisation statistics and logits."""
+@pytest.mark.parametrize("dtype", ["nf4", "int8"])
+def test_a_streamed_quantised_stage_is_from_pretrained_to_the_bit(tmp_path, dtype):
+    """nf4 and int8 used to go through `from_pretrained`, which quantises the
+    whole model onto the card before a stage can drop a layer: every machine
+    needed every shard, and a 6 GB card could not hold the tail of a 7B (int8
+    until 2026-12-10, Yi-1.5-6B's tail on node-a). Streamed now, and it has to
+    be the same model - weights, quantisation statistics and logits."""
     pytest.importorskip("bitsandbytes")
     import json
 
@@ -2574,13 +2576,15 @@ def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
     (out / "config.json").write_text(json.dumps(cfg.to_dict()))
     dev = torch.device("cuda")
 
-    streamed, _, _ = trainer.load_stage(out, dev, 0, 4, "nf4")
+    streamed, _, _ = trainer.load_stage(out, dev, 0, 4, dtype)
     reference = AutoModelForCausalLM.from_pretrained(
         out, device_map={"": 0}, attn_implementation=trainer.ATTENTION_IMPL,
         quantization_config=BitsAndBytesConfig(
-            load_in_4bit=True, bnb_4bit_quant_type="nf4",
+            load_in_4bit=dtype == "nf4", load_in_8bit=dtype == "int8",
+            bnb_4bit_quant_type="nf4",
             bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True),
     ).eval()
+    assert getattr(streamed, f"is_loaded_in_{4 if dtype == 'nf4' else 8}bit")
     trainer.pin_attention(reference)
     a, b = streamed.state_dict(), reference.state_dict()
     assert set(a) == set(b)
@@ -2589,7 +2593,7 @@ def test_a_streamed_nf4_stage_is_from_pretrained_to_the_bit(tmp_path):
     with torch.no_grad():
         assert torch.equal(streamed(input_ids=ids).logits, reference(input_ids=ids).logits)
 
-    back, layers, _ = trainer.load_stage(out, dev, 2, 4, "nf4")
+    back, layers, _ = trainer.load_stage(out, dev, 2, 4, dtype)
     assert isinstance(layers[0], torch.nn.Identity) and not isinstance(layers[3], torch.nn.Identity)
 
 

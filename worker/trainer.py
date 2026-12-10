@@ -848,9 +848,10 @@ def _stream_weights(
     memory is one tensor, not one model: the reason a 12 GB card behind 7 GB of
     system RAM can hold a stage at all.
 
-    `quantised` maps a weight's key to the bitsandbytes `Linear4bit` it belongs
-    to; that weight is quantised on its way to the device, exactly as
-    `from_pretrained` does it, and everything else is cast to `dtype`.
+    `quantised` maps a weight's key to the bitsandbytes `Linear4bit` or
+    `Linear8bitLt` it belongs to; that weight is quantised on its way to the
+    device, exactly as `from_pretrained` does it, and everything else is cast
+    to `dtype`.
     """
     from safetensors import safe_open
 
@@ -902,14 +903,21 @@ def _stream_weights(
                 if quantised and name in quantised:
                     import bitsandbytes as bnb
 
-                    # transformers' own step (`Bnb4bitQuantize.convert`): the
-                    # checkpoint's tensor on the device, wrapped with the meta
-                    # parameter's settings, quantised by the move.
-                    old = quantised[name].weight
-                    value = f.get_tensor(key).to(device)
-                    quantised[name].weight = bnb.nn.Params4bit(
-                        value, requires_grad=False, **old.__dict__
-                    ).to(device)
+                    # transformers' own steps (`Bnb4bitQuantize.convert`,
+                    # `Bnb8bitQuantize.convert`): the checkpoint's tensor
+                    # wrapped with the meta parameter's settings, quantised by
+                    # the move to the device.
+                    module = quantised[name]
+                    settings = dict(module.weight.__dict__)
+                    if isinstance(module, bnb.nn.Linear8bitLt):
+                        settings.pop("SCB", None)
+                        module.weight = bnb.nn.Int8Params(
+                            f.get_tensor(key), requires_grad=False, **settings
+                        ).to(device)
+                    else:
+                        module.weight = bnb.nn.Params4bit(
+                            f.get_tensor(key).to(device), requires_grad=False, **settings
+                        ).to(device)
                 else:
                     _set_tensor(model, name, f.get_tensor(key).to(device=device, dtype=dtype))
                 seen.add(name)
@@ -928,11 +936,13 @@ def _load_stage_streaming(
 ) -> tuple[Any, Any, int] | None:
     """Build on meta, drop unowned layers there, then materialise what is left.
 
-    For nf4 too: the owned linears become bitsandbytes `Linear4bit` on meta and
-    are quantised as they stream in. `from_pretrained` quantises the *whole*
-    model onto the card before a stage can drop anything, so every machine
-    needed every shard and a 6 GB card could not hold the tail of a 7B - which
-    is D21's QLoRA-at-7-40B case, and was unreachable.
+    For nf4 and int8 too: the owned linears become bitsandbytes `Linear4bit` or
+    `Linear8bitLt` on meta and are quantised as they stream in.
+    `from_pretrained` quantises the *whole* model onto the card before a stage
+    can drop anything, so every machine needed every shard and a 6 GB card
+    could not hold the tail of a 7B - which is D21's QLoRA-at-7-40B case, and
+    was unreachable. int8 stayed on that path until 2026-12-10, when the tail
+    of Yi-1.5-6B, planned at 3.3 GB, ran a 6 GB card out of memory loading.
 
     `from_pretrained` builds the whole model in host memory and only then can it
     be sliced, so host RAM, not VRAM, sets the ceiling. Node C is the proof: a
@@ -950,10 +960,10 @@ def _load_stage_streaming(
     ).exists():
         return None  # a .bin checkpoint; let from_pretrained deal with it
 
-    nf4 = dtype in ("nf4", "4bit")
-    if nf4 and device.type != "cuda":
+    quant = dtype in QUANTISED
+    if quant and device.type != "cuda":
         return None  # bitsandbytes quantises on the GPU
-    torch_dtype = torch.bfloat16 if nf4 else TORCH_DTYPES[dtype]
+    torch_dtype = torch.bfloat16 if quant else TORCH_DTYPES[dtype]
     cfg = AutoConfig.from_pretrained(model_dir)
     cfg._attn_implementation = ATTENTION_IMPL
     with init_empty_weights():
@@ -975,20 +985,17 @@ def _load_stage_streaming(
     need_embed = start == 0 or (tied and need_head)
     skip = _unused_embedding_keys(model, need_embed=need_embed, need_head=need_head)
     quantised: dict[str, Any] | None = None
-    if nf4:
+    if quant:
         import bitsandbytes as bnb
-        from transformers import BitsAndBytesConfig
         from transformers.integrations.bitsandbytes import replace_with_bnb_linear
 
         # The configuration `load_stage` hands `from_pretrained`, and the head
         # left unquantised as `from_pretrained` leaves it.
-        replace_with_bnb_linear(model, modules_to_not_convert=["lm_head"], quantization_config=BitsAndBytesConfig(
-            load_in_4bit=True, bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True,
-        ))
+        replace_with_bnb_linear(model, modules_to_not_convert=["lm_head"],
+                                quantization_config=_bnb_config(dtype))
         quantised = {
             f"{name}.weight": m for name, m in model.named_modules()
-            if isinstance(m, bnb.nn.Linear4bit)
+            if isinstance(m, bnb.nn.Linear4bit | bnb.nn.Linear8bitLt)
         }
     missing = _stream_weights(model, model_dir, device, torch_dtype, skip, quantised)
     if missing:
@@ -1010,8 +1017,9 @@ def _load_stage_streaming(
         if buf.device != device:
             _set_tensor(model, name, buf.to(device=device))
 
-    if nf4:
-        model.is_loaded_in_4bit = True
+    if quant:
+        model.is_loaded_in_4bit = dtype in ("nf4", "4bit")
+        model.is_loaded_in_8bit = dtype in ("int8", "8bit")
     model.eval()
     for p in model.parameters():
         p.requires_grad_(False)
@@ -1123,6 +1131,21 @@ def _from_scratch(model_dir: Path, kwargs: dict[str, Any]) -> Any:
     return model
 
 
+def _bnb_config(dtype: str) -> Any:
+    """The bitsandbytes configuration a quantised stage loads with, streamed or not."""
+    try:
+        from transformers import BitsAndBytesConfig
+    except ImportError as exc:  # pragma: no cover - environment dependent
+        raise SystemExit(f"{dtype} needs bitsandbytes: {exc}") from exc
+    return BitsAndBytesConfig(
+        load_in_4bit=dtype in ("nf4", "4bit"),
+        load_in_8bit=dtype in ("int8", "8bit"),
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_use_double_quant=True,
+    )
+
+
 def load_stage(
     model_dir: Path, device: torch.device, start: int, end: int, dtype: str,
     init: str = "pretrained",
@@ -1145,7 +1168,7 @@ def load_stage(
     # The streaming loader exists to read a checkpoint one tensor at a time.
     # There is no checkpoint to read from scratch, and letting it run would load
     # the trained weights this run is meant not to have.
-    if (dtype in TORCH_DTYPES or dtype in ("nf4", "4bit")) and init != "random":
+    if (dtype in TORCH_DTYPES or dtype in QUANTISED) and init != "random":
         streamed = _load_stage_streaming(model_dir, device, start, end, dtype)
         if streamed is not None:
             return streamed
@@ -1159,17 +1182,7 @@ def load_stage(
         # QLoRA (D2). bitsandbytes keeps the base in 4-bit and the adapters in
         # a compute dtype, which is the whole reason an 8B model fits on
         # laptops at all.
-        try:
-            from transformers import BitsAndBytesConfig
-        except ImportError as exc:  # pragma: no cover - environment dependent
-            raise SystemExit(f"{dtype} needs bitsandbytes: {exc}") from exc
-        kwargs["quantization_config"] = BitsAndBytesConfig(
-            load_in_4bit=dtype in ("nf4", "4bit"),
-            load_in_8bit=dtype in ("int8", "8bit"),
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16,
-            bnb_4bit_use_double_quant=True,
-        )
+        kwargs["quantization_config"] = _bnb_config(dtype)
         kwargs["device_map"] = {"": device.index or 0} if device.type == "cuda" else None
     elif dtype in TORCH_DTYPES:
         kwargs["dtype"] = TORCH_DTYPES[dtype]
