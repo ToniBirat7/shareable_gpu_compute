@@ -54,9 +54,11 @@ Its recommendations on the owner's calls are recorded below as its view, not as 
 5. **D100 and D111 checked live** (2026-12-10, the owner's word), on the pilot pool with node-a made Tier 1 for the run (the pilot admits only a job Tier 1 alone can hold, and node-c was its only anchor), over Tailscale's relay.
    Yi-1.5-6B-Chat, LoRA at nf4, 2048 tokens by 2: planned by memory, node-c layers 0 to 19 and node-a 19 to 32 (`94e85a73a45a`); each stage left its speed after three settled steps, running (node-c 0.098 s a layer a step, node-a 0.263), and the job was cancelled at step 22.
    The same job previewed again: node-c alone, node-a left out, "about 19.2 steps a minute against 12.8" (D111). At 4096 by 2, which node-c cannot hold alone, the split moved from 19 and 13 layers to 24 and 8 (D100), and that plan trained (`212664de531f`).
-   The first attempt, at int8, found an int8 stage loading the whole model (INCIDENTS, 2026-12-10), fixed in `c4db4e1f`, which reaches the pool with the next release.
+   The first attempt, at int8, found an int8 stage loading the whole model (INCIDENTS, 2026-12-10), fixed in `c4db4e1f` and released in 0.12.14 (item 7).
    After: node-a back to Tier 2, every pilot unit stopped. node-a's agent was killed at stop: omarchy gives every user unit 2 s (`/etc/systemd/user.conf.d/10-faster-shutdown.conf`), so node-a's `dscp-pilot-worker.service` now sets `TimeoutStopSec=30` (still disabled).
 6. **O3 measured in simulation** (2026-12-10, [`research/RESEARCH_REGISTER.md`](research/RESEARCH_REGISTER.md) O3): the pool's late merge, run exactly, on four small groups with one late by 1 to 16 outer steps. The damping `w(k)` is the safe weight (weight 1 is the only arm that measurably hurt), the bound of 4 refuses merges that still helped by under 0.001 and stays for the disk it saves, and no arm moves a run's end by more than 0.0003. No code change. Next, if pursued: one delayed group on O1's 135M FineWeb-Edu harness.
+7. **0.12.14 is public** (2026-12-10): tag `v0.12.14` at `ff9d80fa`, carrying the int8 fix; Windows and macOS CI 48592780293 and release-build 48592787355 green, `verify.sh --fast` 16 of 16, `netns_pilot.py` 13 of 13 on the signed worker; eleven files archived in `dscp/releases/v0.12.14`, the downloaded copies verify, and the public `install.sh` installs 0.12.14. Notes in `.convo/release-0.12.14-notes.md`.
+   The pilot pool still runs 0.12.13: upgrading it writes to node-c and waits on the owner's word (the recipe is item 3's).
 
 ### Waiting on the owner
 

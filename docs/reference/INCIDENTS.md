@@ -12,7 +12,7 @@ this one is organised by when it was learned, which is the order the reasons mak
 So an int8 job whose whole model did not fit one card failed on every machine that could not hold it all, however the planner split it, and the plan said it fit.
 int8 now streams as nf4 does (`c4db4e1f`): the owned linears become `Linear8bitLt` on meta and each weight is quantised on its way to the card, by transformers' own step.
 The same stage then peaked at 2.86 GB on node-a, and a streamed int8 model equals `from_pretrained`'s to the bit (`test_a_streamed_quantised_stage_is_from_pretrained_to_the_bit`, run on node-a's GPU).
-It reaches the pool with the next release; until then, on 0.12.13, a split int8 job fails on any machine whose card cannot hold the whole model.
+It is released in 0.12.14 (2026-12-10); a pool still on 0.12.13 or older fails a split int8 job on any machine whose card cannot hold the whole model.
 
 ## A one-package repair broke the runtime it repaired (2026-11-07)
 
