@@ -1,14 +1,31 @@
-# Where we stopped: 2026-12-10
+# Where we stopped: 2026-12-24 (paused for a few days)
 
 Read [`DECISIONS.md`](DECISIONS.md) for what is settled and why.
 Read [`research/OWNER_DECISIONS_2026-12.md`](research/OWNER_DECISIONS_2026-12.md) for what the backlog waits on, each with a recommendation.
 Read [`reference/GOTCHAS.md`](reference/GOTCHAS.md) before touching the pool.
 What each earlier session did, dated, is in [`reference/SESSION_LOG.md`](reference/SESSION_LOG.md).
 
+## Paused 2026-12-24: read this first
+
+The owner paused the project for a few days and asked for a deep clean of every machine and drive first.
+Everything below was true on 2026-12-24; the cleanup itself is recorded in the next section.
+
+**Critical, before anything else is wiped:**
+- **The release-signing key** is `~/.dscp-signing/release.key` on node-a and nowhere else (fingerprint `2e747fb6476a8047`). Losing it means every installed machine needs a hand reinstall under a new key. Back it up offline (a password manager or an encrypted USB stick) before any reinstall of node-a; nothing in the cleanup touches it.
+- **Every git ref is on GitHub.** `hotfix/0.12.9`, `v0.12.8` and `v0.12.9` were the last local-only refs and were pushed on 2026-12-24.
+- **Unpublished signed releases** live only in `$DATA/dscp/releases` (`v0.12.8`, `v0.12.9`, `v0.12.11`); kept.
+- **The pilot pool's upgrade to 0.12.14 was approved on 2026-12-10 and not done.** node-c's coordinator and agent and node-a's agent still run 0.12.13; every unit is stopped. Do it first when work resumes (item 7 below).
+- **Model weights are gone from node-a and node-c.** `$DATA/dscp/models` was emptied on 2026-12-11 and node-c's model weights went too, by someone other than Claude; on 2026-12-18 `TOSHIBA_EXT/gpu-vm-archive` kept their configs, tokenisers and weight checksums (`dscp-models-sha256.txt`; its rsync stopped with code 20). Before any training, fetch the weights again from the Hub: `HuggingFaceTB/SmolLM2-135M`, `-360M`, `-1.7B`, `Qwen/Qwen3-4B`, `01-ai/Yi-1.5-6B-Chat`, and check them against that file. `TOSHIBA_EXT/dscp/models` still holds SmolLM2 and Qwen3-4B from September.
+- **`ssh nworks-second` times out** on its configured public address (port 6363); Tailscale reaches node-c: `ssh -o HostName=100.110.244.74 -o Port=22 nworks-second`.
+- **node-c's disk is at 95%** (5.2 GB free on 2026-12-24, 9.9 GB on 2026-12-10), the growth other projects' (`clipnepal`, `fyp-street-change`, `birat-studio-worker`).
+- **`.pulse/` is deleted in the working tree** and not by Claude; the deletion is left uncommitted for the owner to confirm or restore (`git checkout -- .pulse`).
+- **Left for the owner:** node-c's standing stack from September (`~/.dscp`, 9.9 GB, with `dscp-orchestrator.service`, `dscp-worker.service` and the `dscp-backup` and `dscp-snapshot` timers, still active and snapshotting a stopped orchestrator hourly) is outside every cleanup by the owner's rule; it is the largest DSCP item on node-c and can go when the owner says so.
+
 ## Hardware now (2026-12-08)
 
 Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are touched only on the owner's word).
-Not available: node-b (the Windows laptop, GTX 1650 Ti), the owner's Mac, and the external Toshiba drive (no DSCP file lives on it since 2026-09-07).
+Not available: node-b (the Windows laptop, GTX 1650 Ti) and the owner's Mac.
+The external Toshiba drive is attached again (2026-12-24) and holds DSCP files: `TOSHIBA_EXT/dscp` (the home used until 2026-09-07: models, adapters, a corpus) and `TOSHIBA_EXT/gpu-vm-archive` (see above).
 GitHub's Windows and macOS CI runners are not those machines and stay in use.
 
 ## Who works on what
@@ -19,7 +36,7 @@ Claude's last session was 2026-11-18; Antigravity reconstructed the state and cl
 ## The repository (2026-12-09)
 
 - `master` is the only line of development and is pushed.
-- Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-2` (A8, measured and not merged: `research/RESEARCH_REGISTER.md`, `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines; tagged `v0.12.8` and `v0.12.9` on node-a, and neither tag nor `hotfix/0.12.9` is on GitHub), and the ten `research/*` branches (the only copy of the research corpus).
+- Kept on purpose: `claude/d20` (D20's producer, merged on the owner's yes), `claude/sync-uplink-2` (A8, measured and not merged: `research/RESEARCH_REGISTER.md`, `spikes/PILOT_DRY_RUN_RESULTS.md`), `hotfix/0.12.8` and `hotfix/0.12.9` (the pilot's release lines, tagged `v0.12.8` and `v0.12.9`; all on GitHub since 2026-12-24), and the ten `research/*` branches (the only copy of the research corpus).
 - The 25 merged branches were deleted on GitHub on 2026-12-09, each checked first: 21 were ancestors of master, and four (`claude/n6-lost-group`, `-2`, `ag/evals`, `ag/first-user`) held only patches master has; `claude/sync-uplink` and `-3` held `claude/sync-uplink-2`'s one patch, which stays.
 - Worktrees live beside the repository as `$DATA/wt-<name>` (on New Volume, never under node-a's root) and are removed once merged; build trees in `$DATA/dscp/` are rebuilt by the first `cargo build` or `test.sh` (a few minutes).
 
