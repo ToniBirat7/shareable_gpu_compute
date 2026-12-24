@@ -15,11 +15,11 @@ Everything below was true on 2026-12-24; the cleanup itself is recorded in the n
 - **Every git ref is on GitHub.** `hotfix/0.12.9`, `v0.12.8` and `v0.12.9` were the last local-only refs and were pushed on 2026-12-24.
 - **Unpublished signed releases** live only in `$DATA/dscp/releases` (`v0.12.8`, `v0.12.9`, `v0.12.11`); kept.
 - **The pilot pool's upgrade to 0.12.14 was approved on 2026-12-10 and not done.** node-c's coordinator and agent and node-a's agent still run 0.12.13; every unit is stopped. Do it first when work resumes (item 7 below).
-- **Model weights are gone from node-a and node-c.** `$DATA/dscp/models` was emptied on 2026-12-11 and node-c's model weights went too, by someone other than Claude; on 2026-12-18 `TOSHIBA_EXT/gpu-vm-archive` kept their configs, tokenisers and weight checksums (`dscp-models-sha256.txt`; its rsync stopped with code 20). Before any training, fetch the weights again from the Hub: `HuggingFaceTB/SmolLM2-135M`, `-360M`, `-1.7B`, `Qwen/Qwen3-4B`, `01-ai/Yi-1.5-6B-Chat`, and check them against that file. `TOSHIBA_EXT/dscp/models` still holds SmolLM2 and Qwen3-4B from September.
+- **Model weights are gone from node-a and node-c.** `$DATA/dscp/models` was emptied on 2026-12-11 and node-c's model weights went too, by someone other than Claude; on 2026-12-18 `TOSHIBA_EXT/gpu-vm-archive` kept their configs, tokenisers and weight checksums (`dscp-models-sha256.txt`; its rsync stopped with code 20). Before any training, fetch the weights again from the Hub: `HuggingFaceTB/SmolLM2-135M`, `-360M`, `-1.7B`, `Qwen/Qwen3-4B`, `01-ai/Yi-1.5-6B-Chat`, and check them against that file. `TOSHIBA_EXT/dscp/models` still holds SmolLM2 (135M, 360M, 1.7B) and Qwen3-4B from September, the only local copy: copy those from there instead of downloading them.
 - **`ssh nworks-second` times out** on its configured public address (port 6363); Tailscale reaches node-c: `ssh -o HostName=100.110.244.74 -o Port=22 nworks-second`.
-- **node-c's disk is at 95%** (5.2 GB free on 2026-12-24, 9.9 GB on 2026-12-10), the growth other projects' (`clipnepal`, `fyp-street-change`, `birat-studio-worker`).
-- **`.pulse/` is deleted in the working tree** and not by Claude; the deletion is left uncommitted for the owner to confirm or restore (`git checkout -- .pulse`).
-- **Left for the owner:** node-c's standing stack from September (`~/.dscp`, 9.9 GB, with `dscp-orchestrator.service`, `dscp-worker.service` and the `dscp-backup` and `dscp-snapshot` timers, still active and snapshotting a stopped orchestrator hourly) is outside every cleanup by the owner's rule; it is the largest DSCP item on node-c and can go when the owner says so.
+- **node-c's disk** was at 95% (5.2 GB free on 2026-12-24, 9.9 GB on 2026-12-10), the growth other projects' (`clipnepal`, `fyp-street-change`, `birat-studio-worker`); after this clean it has 14 GB free.
+- **`.pulse/`** (the Pulse dashboard's state) was found deleted in the working tree, not by Claude; restored from git on 2026-12-24.
+- **node-c's standing stack from September** (`~/.dscp`, with `dscp-orchestrator.service`, `dscp-worker.service` and the `dscp-backup` and `dscp-snapshot` timers): on the owner's word (2026-12-24) its training runtime and uv cache went (9.8 GB to 2.1 GB); its database, backups, corpus, identity, repository and units are kept and untouched. The timers are still active, taking an hourly snapshot of a stopped orchestrator; they are the owner's to disable.
 
 ## The deep clean of 2026-12-24, and how to rebuild
 
@@ -34,12 +34,13 @@ Every item removed rebuilds by itself or from a documented command; nothing remo
 | New Volume `dscp/releases/v0.12.12`, `v0.12.13` | copies of published releases | `gh release download v0.12.1x --repo ToniBirat7/dscp` |
 | The repository | `.venv`, `dashboard/node_modules`, `desktop/node_modules`, `dashboard/out`, `desktop/dist`, lint and type caches | `uv sync --extra dev`, `npm ci` in `dashboard/` and `desktop/`, `DSCP_EXPORT=1 npx next build` |
 | node-a home | `~/.local/share/dscp-office/coordinator/venv`, `~/.cargo/registry` | the coordinator's first start ("building the coordinator's runtime"); the first `cargo build` |
+| node-c `~/.dscp/runtime/py312` (7.5 GB), `~/.dscp/uv-cache` | the training runtime shared by `~/.dscp`, `~/.dscp-office` and `~/.dscp-g6` (their `runtime` links to `~/.dscp/runtime`, kept, empty) | the first agent start, or `provision` with that agent's `DSCP_HOME` |
 | node-c | the coordinator venvs of `.dscp-office-pool`, `.dscp-office` and `.dscp-g6`, `.dscp-g6/pip-cache`, `dscp-office-bin/release-0.12.11` (logged in `~/.dscp-office-pool/interventions.log`) | the pilot coordinator's first start, a few tens of MB |
-| Toshiba `dscp/` | the September runtime (12 GB), its uv cache, old binary, repository copy and logs; `dscp-e2e-n8` (a November end-to-end run) | nothing needs them |
+| Toshiba `dscp/` | the September runtime (12 GB), its uv cache, old binary, repository copy and logs; `dscp-e2e-n8` (a November end-to-end run); `hf-cache` (a test model), `datasets` (copies of New Volume's, and a token cache), and the adapters of the August and September spikes no document names | nothing needs them; a corpus's token cache rebuilds from its JSONL |
 | Docker on node-a | `dscp-test` | the first `test.sh` (`--torch` builds `dscp-test-torch`, about 4 GB on `/`) |
 
-Kept: `dscp/datasets` (the 127M-token FineWeb-Edu corpus), `dscp/releases/v0.12.8`, `v0.12.9`, `v0.12.11` (unpublished) and `v0.12.14` (the approved upgrade's source), `dscp/bin` and `dscp/repo` (node-a's September unit), every pilot home's identity, secrets, database, shards and release mirror, and on the Toshiba drive `dscp/models`, `dscp/adapters`, `dscp/datasets`, `dscp/hf-cache` and `gpu-vm-archive`.
-Not this project's and left alone: Docker's images, volumes and build cache (JobPilot and others), `$DATA/uv-cache` (16 GB, about 4.4 GB not shared with any venv), `$DATA/.pnpm-store`, `~/.cache/ms-playwright` (the page tests use it, with other tools), node-c's `bench`, `clipnepal`, `fyp-street-change`, `birat-studio-worker`, `nepali-v6` and `~/bin`.
+Kept: `dscp/datasets` (the 127M-token FineWeb-Edu corpus), `dscp/releases/v0.12.8`, `v0.12.9`, `v0.12.11` (unpublished) and `v0.12.14` (the approved upgrade's source), `dscp/bin` and `dscp/repo` (node-a's September unit), every pilot home's identity, secrets, database, shards and release mirror, and on the Toshiba drive `dscp/models`, the adapters of jobs `80517fa859eb` and `61dccaecc08d` (the acceptance runs in `DECISIONS.md`) and `gpu-vm-archive`.
+Not this project's and left alone: Docker's images, volumes and build cache (JobPilot and others), `$DATA/uv-cache` (16 GB, about 4.4 GB not shared with any venv), `$DATA/.pnpm-store`, `TOSHIBA_EXT/restic-laptop` (the owner's daily laptop backup, `restic-backup.timer`), `~/.cache/ms-playwright` (the page tests use it, with other tools), node-c's `bench`, `clipnepal`, `fyp-street-change`, `birat-studio-worker`, `nepali-v6` and `~/bin`.
 
 **Order to resume:** `uv sync --extra dev` and `npm ci` (dashboard, desktop); `./scripts/ops/verify.sh --fast`; the pilot upgrade to 0.12.14 (the coordinator rebuilds its venv on start); fetch model weights before any training run.
 
@@ -47,7 +48,7 @@ Not this project's and left alone: Docker's images, volumes and build cache (Job
 
 Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are touched only on the owner's word).
 Not available: node-b (the Windows laptop, GTX 1650 Ti) and the owner's Mac.
-The external Toshiba drive is attached again (2026-12-24) and holds DSCP files: `TOSHIBA_EXT/dscp` (the home used until 2026-09-07: models, adapters, a corpus) and `TOSHIBA_EXT/gpu-vm-archive` (see above).
+The external Toshiba drive is attached again (2026-12-24) and holds DSCP files: `TOSHIBA_EXT/dscp` (the home used until 2026-09-07, now its models and two adapters) and `TOSHIBA_EXT/gpu-vm-archive` (see above).
 GitHub's Windows and macOS CI runners are not those machines and stay in use.
 
 ## Who works on what

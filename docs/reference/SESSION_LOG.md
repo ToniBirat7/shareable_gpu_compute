@@ -11,6 +11,8 @@ Found on the way: `$DATA/dscp/models` and node-c's model weights deleted on 2026
 Pushed: `hotfix/0.12.9`, `v0.12.8` and `v0.12.9`, the last refs that were only on node-a.
 Removed: about 10 GB on New Volume (the training runtime, the cross-compile kit, O1's second home, caches, the repository's environments), about 0.7 GB on node-a's root, 1.1 GB on node-c, 12 GB on the Toshiba drive; the table and the order to resume are in RESUME.
 Not done: the pilot's upgrade to 0.12.14, approved on 2026-12-10, waits for the restart.
+Second pass, on the owner's word: node-c's September stack lost its training runtime and uv cache (node-c 5.8 GB free to 14 GB; database, backups, units and timers kept); the Toshiba drive's `dscp/` kept only the models and the two acceptance runs' adapters (135 GB free to 138 GB); `.pulse/` restored from git.
+`TOSHIBA_EXT/restic-laptop` is not this project's: the owner's daily laptop backup.
 
 ## 2026-12-08, back after three weeks
 
