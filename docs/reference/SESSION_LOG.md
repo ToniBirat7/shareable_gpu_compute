@@ -4,6 +4,14 @@ Moved out of [`../RESUME.md`](../RESUME.md) on 2026-12-08, unchanged, so that RE
 These are dated working notes: a figure or a plan here is as of its date, and [`../DECISIONS.md`](../DECISIONS.md) wins over anything in them.
 Incidents with their lessons are in [`INCIDENTS.md`](INCIDENTS.md); open defects in [`../BACKLOG.md`](../BACKLOG.md).
 
+## 2026-12-24, paused, and a deep clean
+
+The owner paused the project for a few days and asked for every machine and drive to be cleaned after the critical facts were written down (RESUME, *Paused 2026-12-24*).
+Found on the way: `$DATA/dscp/models` and node-c's model weights deleted on 2026-12-11 and archived in part to the Toshiba drive on 2026-12-18, both by someone other than Claude; `.pulse/` deleted in the working tree; `ssh nworks-second` timing out on its public address while Tailscale works; node-c at 95%, from other projects.
+Pushed: `hotfix/0.12.9`, `v0.12.8` and `v0.12.9`, the last refs that were only on node-a.
+Removed: about 10 GB on New Volume (the training runtime, the cross-compile kit, O1's second home, caches, the repository's environments), about 0.7 GB on node-a's root, 1.1 GB on node-c, 12 GB on the Toshiba drive; the table and the order to resume are in RESUME.
+Not done: the pilot's upgrade to 0.12.14, approved on 2026-12-10, waits for the restart.
+
 ## 2026-12-08, back after three weeks
 
 node-b, the Mac and the external Toshiba drive were away; node-a and node-c were here.

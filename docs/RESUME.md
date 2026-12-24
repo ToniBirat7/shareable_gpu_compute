@@ -21,6 +21,28 @@ Everything below was true on 2026-12-24; the cleanup itself is recorded in the n
 - **`.pulse/` is deleted in the working tree** and not by Claude; the deletion is left uncommitted for the owner to confirm or restore (`git checkout -- .pulse`).
 - **Left for the owner:** node-c's standing stack from September (`~/.dscp`, 9.9 GB, with `dscp-orchestrator.service`, `dscp-worker.service` and the `dscp-backup` and `dscp-snapshot` timers, still active and snapshotting a stopped orchestrator hourly) is outside every cleanup by the owner's rule; it is the largest DSCP item on node-c and can go when the owner says so.
 
+## The deep clean of 2026-12-24, and how to rebuild
+
+Every item removed rebuilds by itself or from a documented command; nothing removed is a result, a key, an identity, a database or a release that exists nowhere else.
+
+| Where | Removed | Rebuilt by |
+|---|---|---|
+| New Volume `dscp/runtime/py312` (6.9 GB) | the training runtime node-a's pilot agent uses (`~/.local/share/dscp-office/runtime` links to `dscp/runtime`, which is kept, empty) | the agent's first start, or `DSCP_HOME=~/.local/share/dscp-office ~/dscp-office-bin/dscp-worker provision` (downloads PyTorch, several GB, minutes) |
+| New Volume `dscp/rust` (2.7 GB) | the cross-compile kit for Windows and macOS checks | CI does those checks; to check locally again, `reference/DEPLOYMENT.md` *Building for Windows and macOS* |
+| New Volume `o1-b` (680 MB) | O1's second worker home (O1 is answered, `research/o1-results.json`) | "How to pick up O1" below |
+| New Volume `dscp/tmp/pilot-coordinator`, `dscp/cargo-home`, `dscp/cache`, `dscp/pip-cache`, `dscp/npm-cache` | `netns_pilot.py`'s coordinator venv, download caches, the integration tests' offline caches | the first run of each |
+| New Volume `dscp/releases/v0.12.12`, `v0.12.13` | copies of published releases | `gh release download v0.12.1x --repo ToniBirat7/dscp` |
+| The repository | `.venv`, `dashboard/node_modules`, `desktop/node_modules`, `dashboard/out`, `desktop/dist`, lint and type caches | `uv sync --extra dev`, `npm ci` in `dashboard/` and `desktop/`, `DSCP_EXPORT=1 npx next build` |
+| node-a home | `~/.local/share/dscp-office/coordinator/venv`, `~/.cargo/registry` | the coordinator's first start ("building the coordinator's runtime"); the first `cargo build` |
+| node-c | the coordinator venvs of `.dscp-office-pool`, `.dscp-office` and `.dscp-g6`, `.dscp-g6/pip-cache`, `dscp-office-bin/release-0.12.11` (logged in `~/.dscp-office-pool/interventions.log`) | the pilot coordinator's first start, a few tens of MB |
+| Toshiba `dscp/` | the September runtime (12 GB), its uv cache, old binary, repository copy and logs; `dscp-e2e-n8` (a November end-to-end run) | nothing needs them |
+| Docker on node-a | `dscp-test` | the first `test.sh` (`--torch` builds `dscp-test-torch`, about 4 GB on `/`) |
+
+Kept: `dscp/datasets` (the 127M-token FineWeb-Edu corpus), `dscp/releases/v0.12.8`, `v0.12.9`, `v0.12.11` (unpublished) and `v0.12.14` (the approved upgrade's source), `dscp/bin` and `dscp/repo` (node-a's September unit), every pilot home's identity, secrets, database, shards and release mirror, and on the Toshiba drive `dscp/models`, `dscp/adapters`, `dscp/datasets`, `dscp/hf-cache` and `gpu-vm-archive`.
+Not this project's and left alone: Docker's images, volumes and build cache (JobPilot and others), `$DATA/uv-cache` (16 GB, about 4.4 GB not shared with any venv), `$DATA/.pnpm-store`, `~/.cache/ms-playwright` (the page tests use it, with other tools), node-c's `bench`, `clipnepal`, `fyp-street-change`, `birat-studio-worker`, `nepali-v6` and `~/bin`.
+
+**Order to resume:** `uv sync --extra dev` and `npm ci` (dashboard, desktop); `./scripts/ops/verify.sh --fast`; the pilot upgrade to 0.12.14 (the coordinator rebuilds its venv on start); fetch model weights before any training run.
+
 ## Hardware now (2026-12-08)
 
 Available: node-a (this machine, RTX 3060 Laptop, 6 GB) and node-c (`gpu-vm` over Tailscale, RTX 5070, 12 GB; the pilot's units run there and are touched only on the owner's word).

@@ -603,6 +603,14 @@ CARGO_TARGET_DIR="$R/target-mac" cargo-zigbuild clippy --target aarch64-apple-da
 ```
 
 Separate target directories, so the Linux build that every harness runs is never rebuilt by a cross build.
+The kit was removed from node-a on 2026-12-24 (CI checks both platforms); to make it again:
+
+```bash
+R="/run/media/tonibirat/New Volume/dscp/rust"
+curl -sSf https://sh.rustup.rs | RUSTUP_HOME="$R/rustup" CARGO_HOME="$R/cargo" sh -s -- -y --no-modify-path
+RUSTUP_HOME="$R/rustup" "$R/cargo/bin/rustup" target add x86_64-pc-windows-gnu aarch64-apple-darwin
+uv venv "$R/zig" && uv pip install --python "$R/zig" ziglang cargo-zigbuild
+```
 A macOS binary is checked and not linked: that needs Apple's SDK.
 The desktop app is checked the same way from `desktop/src-tauri`, with an empty file standing in for the sidecar (`binaries/dscp-worker-x86_64-pc-windows-gnu.exe`) and `llvm-windres` on `PATH` as `x86_64-w64-mingw32-windres`, which the icon resource needs.
 Its macOS check needs Apple's SDK too: `mac-notification-sys` compiles Objective-C against `Cocoa.h`.
